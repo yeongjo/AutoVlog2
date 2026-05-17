@@ -163,6 +163,8 @@ class Renderer {
     await _ffmpeg([
       '-loop',
       '1',
+      '-r',
+      '30',
       '-i',
       imagePath,
       '-t',

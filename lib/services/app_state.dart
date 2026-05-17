@@ -7,6 +7,7 @@ import '../services/frame_extractor.dart';
 import '../services/media_scanner.dart';
 import '../services/audio_analyzer.dart';
 import '../services/renderer.dart';
+import '../services/motion_analyzer.dart';
 import '../services/whisper_transcriber.dart';
 
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
@@ -27,6 +28,7 @@ class AppState extends ChangeNotifier {
   final _analyzer = AiAnalyzer();
   final _extractor = FrameExtractor();
   final _audioAnalyzer = AudioAnalyzer();
+  final _motionAnalyzer = MotionAnalyzer();
   final _transcriber = WhisperTranscriber();
   final _decider = EditDecision();
   final _renderer = Renderer();
@@ -319,7 +321,22 @@ class AppState extends ChangeNotifier {
         }
       }
 
-      // 2c. Whisper 자막 생성 (활성화된 경우, 비디오 클립만)
+      // 2c. Motion score detection for video clips
+      for (var i = 0; i < videoAnalyses.length; i++) {
+        final a = videoAnalyses[i];
+        statusMessage =
+            '모션 분석 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
+        notifyListeners();
+        try {
+          final score = await _motionAnalyzer.analyze(a.item.path);
+          final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
+          analyses[idx] = analyses[idx].copyWith(motionScore: score);
+        } catch (_) {
+          // motionScore stays null → edit_decision falls back to score-only
+        }
+      }
+
+      // 2d. Whisper 자막 생성 (활성화된 경우, 비디오 클립만)
       if (_subtitleEnabled) {
         for (var i = 0; i < videoAnalyses.length; i++) {
           final a = analyses[analyses.indexWhere(

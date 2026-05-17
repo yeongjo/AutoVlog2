@@ -80,6 +80,8 @@ class ClipAnalysis {
   final int sampleCount;
   String? thumbnailPath;
   final List<SubtitleSegment> subtitles;
+  // 0.0 = 완전 정지, 1.0 = 변화 많음. null = 미분석
+  final double? motionScore;
 
   ClipAnalysis({
     required this.item,
@@ -95,6 +97,7 @@ class ClipAnalysis {
     this.sampleCount = 1,
     this.thumbnailPath,
     this.subtitles = const [],
+    this.motionScore,
   });
 
   bool get isUsable => score >= 4 && !isBlurry && !isDark;
@@ -125,6 +128,7 @@ class ClipAnalysis {
     int? sampleCount,
     String? thumbnailPath,
     List<SubtitleSegment>? subtitles,
+    double? motionScore,
   }) {
     return ClipAnalysis(
       item: item,
@@ -140,6 +144,7 @@ class ClipAnalysis {
       sampleCount: sampleCount ?? this.sampleCount,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       subtitles: subtitles ?? this.subtitles,
+      motionScore: motionScore ?? this.motionScore,
     );
   }
 

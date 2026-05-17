@@ -64,9 +64,18 @@ class EditDecision {
     final sourceMax = _min(clip.item.duration ?? maxDuration, maxDuration);
     if (sourceMax <= minDuration) return sourceMax;
 
-    final normalized = (clip.score.clamp(0, 10)) / 10.0;
+    // AI 점수 기반 가중치 (제곱으로 낮은 점수 페널티 강화)
+    final scoreNorm = (clip.score.clamp(0, 10)) / 10.0;
+    final scoreWeight = scoreNorm * scoreNorm;
+
+    // 모션 점수 기반 가중치: 정적 클립 페널티
+    // null이면 중립(0.5), 0.0이면 최소, 1.0이면 최대
+    final motionWeight = clip.motionScore ?? 0.5;
+
+    // 둘 다 낮으면 minDuration에 가깝게 (지루하고 정적인 클립)
+    final combined = scoreWeight * 0.6 + motionWeight * 0.4;
     final spanMs = sourceMax.inMilliseconds - minDuration.inMilliseconds;
-    return minDuration + Duration(milliseconds: (spanMs * normalized).round());
+    return minDuration + Duration(milliseconds: (spanMs * combined).round());
   }
 
   Duration _highlightStartFor(ClipAnalysis clip, Duration duration) {
