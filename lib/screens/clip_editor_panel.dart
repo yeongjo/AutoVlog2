@@ -36,6 +36,7 @@ class ClipEditorPanel extends StatelessWidget {
             return _ClipCard(
               key: ValueKey(editor.clips[i].analysis.item.path),
               clip: editor.clips[i],
+              chapterLabel: editor.chapterLabel(editor.clips[i]),
               canDelete: editor.clips.length > 1,
               onDelete: () => appState.removeClip(i),
               onTrim: (start, duration) => appState.trimClip(i, start, duration),
@@ -67,6 +68,7 @@ class ClipEditorPanel extends StatelessWidget {
 
 class _ClipCard extends StatefulWidget {
   final EditClip clip;
+  final String? chapterLabel;
   final bool canDelete;
   final VoidCallback onDelete;
   final void Function(Duration start, Duration duration) onTrim;
@@ -74,6 +76,7 @@ class _ClipCard extends StatefulWidget {
   const _ClipCard({
     super.key,
     required this.clip,
+    this.chapterLabel,
     required this.canDelete,
     required this.onDelete,
     required this.onTrim,
@@ -103,10 +106,30 @@ class _ClipCardState extends State<_ClipCard> {
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             leading: _Thumbnail(path: clip.analysis.thumbnailPath ?? clip.analysis.item.path),
-            title: Text(
-              clip.analysis.item.name,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              overflow: TextOverflow.ellipsis,
+            title: Row(
+              children: [
+                if (widget.chapterLabel != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.deepPurple,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      widget.chapterLabel!,
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Text(
+                    clip.analysis.item.name,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
             subtitle: Text(
               _durationLabel(clip.duration),

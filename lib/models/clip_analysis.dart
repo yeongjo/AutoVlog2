@@ -252,11 +252,25 @@ class EditPlanEditor {
   final StoryPlan story;
   final Duration targetDuration;
 
+  late final Map<String, String> _chapterLabels;
+
   EditPlanEditor({
     required List<EditClip> clips,
     required this.story,
     required this.targetDuration,
-  }) : clips = List.of(clips);
+  }) : clips = List.of(clips) {
+    final map = <String, String>{};
+    for (final chapter in story.chapters) {
+      for (final idx in chapter.clipIndices) {
+        if (idx < this.clips.length) {
+          map[this.clips[idx].analysis.item.path] = chapter.label;
+        }
+      }
+    }
+    _chapterLabels = map;
+  }
+
+  String? chapterLabel(EditClip clip) => _chapterLabels[clip.analysis.item.path];
 
   factory EditPlanEditor.from(EditPlan plan) => EditPlanEditor(
         clips: plan.clips,

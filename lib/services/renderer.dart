@@ -42,7 +42,6 @@ class Renderer {
 
     // Step 1: Prepare individual clip segments
     final segmentPaths = <String>[];
-    final subtitleEntries = <_SubEntry>[];
     var timeOffset = Duration.zero;
 
     for (var i = 0; i < plan.clips.length; i++) {
@@ -62,17 +61,10 @@ class Renderer {
           editClip.duration,
           aspectRatio,
         );
-        final dur = editClip.duration;
         segmentPaths.add(segPath);
-
-        final chapter = _chapterForClip(plan.story, i);
-        if (chapter != null && chapter.clipIndices.first == i) {
-          subtitleEntries.add(_SubEntry(timeOffset, chapter.label));
-        }
-        timeOffset += dur;
+        timeOffset += editClip.duration;
       } else {
         final clipDur = editClip.duration;
-        // Optionally stabilize source video before trimming
         String sourcePath = clip.item.path;
         if (stabilizationEnabled && StabilizerService.isAvailable) {
           try {
@@ -86,7 +78,6 @@ class Renderer {
               ),
             );
           } catch (e) {
-            // Fall back to original if stabilization fails
             sourcePath = clip.item.path;
           }
         }
@@ -98,11 +89,6 @@ class Renderer {
           aspectRatio,
         );
         segmentPaths.add(segPath);
-
-        final chapter = _chapterForClip(plan.story, i);
-        if (chapter != null && chapter.clipIndices.first == i) {
-          subtitleEntries.add(_SubEntry(timeOffset, chapter.label));
-        }
         timeOffset += clipDur;
       }
     }
@@ -115,7 +101,7 @@ class Renderer {
         .join();
     await File(concatFile).writeAsString(concatLines);
 
-    // Build global SRT from clip subtitles
+    // Build global SRT from clip subtitles (Whisper)
     String? srtPath;
     final globalSrt = _buildGlobalSrt(plan);
     if (globalSrt != null) {
@@ -125,14 +111,13 @@ class Renderer {
 
     // Step 3: Concat + subtitle overlay + bgm
     onProgress?.call(0.85, '렌더링 중...');
-    final chapterFilter = _buildSubtitleFilter(subtitleEntries);
     await _concatAndRender(
       concatFile,
       outputPath,
       bgmPath,
       bgmStartOffset,
       keepOriginalAudio,
-      chapterFilter,
+      null,
       timeOffset,
       srtPath: srtPath,
     );
@@ -320,59 +305,6 @@ class Renderer {
     return '$h:$m:$s,$ms';
   }
 
-  String? _buildSubtitleFilter(List<_SubEntry> entries) {
-    if (entries.isEmpty) return null;
-    final fontOption = _subtitleFontOption();
-    final parts = entries
-        .map((e) {
-          final start = e.offset.inSeconds;
-          final end = start + 3;
-          return "drawtext=${fontOption}text='${_escapeText(e.text)}':fontsize=48:fontcolor=white:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h-100:enable='between(t,$start,$end)'";
-        })
-        .join(',');
-    return parts;
-  }
-
-  String _subtitleFontOption() {
-    if (Platform.isWindows) {
-      return "font='Malgun Gothic':";
-    }
-
-    final fontFile = _subtitleFontFile();
-    if (fontFile == null) return '';
-    return "fontfile='${_escapeFilterValue(fontFile)}':";
-  }
-
-  String? _subtitleFontFile() {
-    const candidates = [
-      r'C:\Windows\Fonts\malgun.ttf',
-      r'C:\Windows\Fonts\malgunbd.ttf',
-      '/System/Library/Fonts/AppleSDGothicNeo.ttc',
-      '/System/Library/Fonts/AppleGothic.ttf',
-      '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-      '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
-      '/usr/share/fonts/truetype/nanum/NanumGothic.ttf',
-      '/system/fonts/NotoSansCJK-Regular.ttc',
-      '/system/fonts/NotoSansKR-Regular.otf',
-    ];
-
-    for (final path in candidates) {
-      if (File(path).existsSync()) return path;
-    }
-    return null;
-  }
-
-  String _escapeText(String text) {
-    return text
-        .replaceAll(r'\', r'\\')
-        .replaceAll("'", r"\'")
-        .replaceAll(':', r'\:')
-        .replaceAll('[', r'\[')
-        .replaceAll(']', r'\]')
-        .replaceAll('%', r'\%')
-        .replaceAll('\n', ' ');
-  }
-
   String _escapeFilterValue(String value) {
     return value
         .replaceAll(r'\', '/')
@@ -380,12 +312,7 @@ class Renderer {
         .replaceAll("'", r"\'");
   }
 
-  StoryChapter? _chapterForClip(StoryPlan story, int clipIndex) {
-    for (final ch in story.chapters) {
-      if (ch.clipIndices.contains(clipIndex)) return ch;
-    }
-    return null;
-  }
+
 
   Future<String> _tmpDir() async {
     final base = await getTemporaryDirectory();
@@ -413,8 +340,3 @@ class Renderer {
   }
 }
 
-class _SubEntry {
-  final Duration offset;
-  final String text;
-  const _SubEntry(this.offset, this.text);
-}
