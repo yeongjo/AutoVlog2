@@ -410,8 +410,6 @@ class _MediaThumbnailTile extends StatelessWidget {
 }
 
 class _MediaThumbnail extends StatelessWidget {
-  static final _videoThumbs = <String, Future<String?>>{};
-
   final MediaItem item;
   final bool muted;
 
@@ -436,21 +434,9 @@ class _MediaThumbnail extends StatelessWidget {
         errorBuilder: (_, _, _) => placeholder,
       );
     } else {
-      final future = _videoThumbs.putIfAbsent(
-        item.path,
-        () => FrameExtractor().extractThumbnail(item.path),
-      );
-      image = FutureBuilder<String?>(
-        future: future,
-        builder: (context, snapshot) {
-          final path = snapshot.data;
-          if (path == null) return placeholder;
-          return Image.file(
-            File(path),
-            fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => placeholder,
-          );
-        },
+      image = _VideoScrubThumbnail(
+        item: item,
+        placeholder: placeholder,
       );
     }
 
@@ -474,6 +460,117 @@ class _MediaThumbnail extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _VideoScrubThumbnail extends StatefulWidget {
+  final MediaItem item;
+  final Widget placeholder;
+
+  const _VideoScrubThumbnail({
+    required this.item,
+    required this.placeholder,
+  });
+
+  @override
+  State<_VideoScrubThumbnail> createState() => _VideoScrubThumbnailState();
+}
+
+class _VideoScrubThumbnailState extends State<_VideoScrubThumbnail> {
+  static final _frameFutures = <String, Future<String?>>{};
+
+  int? _previewSecond;
+
+  int get _maxSecond {
+    final durationMs = widget.item.duration?.inMilliseconds;
+    if (durationMs == null || durationMs <= 1000) return 0;
+    return ((durationMs - 1) / 1000).floor();
+  }
+
+  Future<String?> _frameAt(int second) {
+    final safeSecond = second.clamp(0, _maxSecond);
+    final key = '${widget.item.path}#$safeSecond';
+    return _frameFutures.putIfAbsent(
+      key,
+      () => FrameExtractor().extractThumbnail(
+        widget.item.path,
+        atSecond: safeSecond.toDouble(),
+      ),
+    );
+  }
+
+  void _setPreviewFromX(double x, double width) {
+    if (width <= 0) return;
+    final ratio = (x / width).clamp(0.0, 1.0);
+    final second = (ratio * _maxSecond).round().clamp(0, _maxSecond);
+    if (_previewSecond == second) return;
+    setState(() => _previewSecond = second);
+  }
+
+  void _clearPreview() {
+    if (_previewSecond == null) return;
+    setState(() => _previewSecond = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final second = _previewSecond ?? (_maxSecond >= 1 ? 1 : 0);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        return MouseRegion(
+          onHover: (event) => _setPreviewFromX(event.localPosition.dx, width),
+          onExit: (_) => _clearPreview(),
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragStart: (details) {
+              _setPreviewFromX(details.localPosition.dx, width);
+            },
+            onHorizontalDragUpdate: (details) {
+              _setPreviewFromX(details.localPosition.dx, width);
+            },
+            onHorizontalDragEnd: (_) {
+              _clearPreview();
+            },
+            onHorizontalDragCancel: () {
+              _clearPreview();
+            },
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                FutureBuilder<String?>(
+                  future: _frameAt(second),
+                  builder: (context, snapshot) {
+                    final path = snapshot.data;
+                    if (path == null) return widget.placeholder;
+                    return Image.file(
+                      File(path),
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => widget.placeholder,
+                    );
+                  },
+                ),
+                if (_previewSecond != null)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(
+                      minHeight: 3,
+                      value: _maxSecond == 0 ? 0 : second / _maxSecond,
+                      backgroundColor: Colors.white24,
+                      valueColor: const AlwaysStoppedAnimation(
+                        Colors.deepPurpleAccent,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
