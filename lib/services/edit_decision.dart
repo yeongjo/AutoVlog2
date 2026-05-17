@@ -4,6 +4,7 @@ class EditDecision {
   /// Select best clips to fill [targetDuration].
   /// Photos get [photoDuration] each; videos are trimmed around their best
   /// sampled highlight and can shrink to [minClipDuration].
+  /// [bpm] — BGM의 BPM. 제공 시 클립 길이를 비트 단위로 스냅.
   EditPlan decide({
     required List<ClipAnalysis> analyses,
     required StoryPlan story,
@@ -11,6 +12,7 @@ class EditDecision {
     Duration photoDuration = const Duration(seconds: 3),
     Duration maxClipDuration = const Duration(seconds: 8),
     Duration minClipDuration = const Duration(seconds: 1),
+    double? bpm,
   }) {
     final usable = analyses.where((a) => a.isUsable).toList();
 
@@ -39,9 +41,12 @@ class EditDecision {
       final remaining = targetDuration - accumulated;
       if (remaining < minClipDuration) break;
 
-      final desiredDuration = clip.item.type == MediaType.photo
+      var desiredDuration = clip.item.type == MediaType.photo
           ? photoDuration
           : _scoreBasedDuration(clip, minClipDuration, maxClipDuration);
+      if (bpm != null) {
+        desiredDuration = _snapToBeat(desiredDuration, bpm, minClipDuration, maxClipDuration);
+      }
       final clipDuration = _min(desiredDuration, remaining);
       final start = clip.item.type == MediaType.video
           ? _highlightStartFor(clip, clipDuration)
@@ -55,6 +60,31 @@ class EditDecision {
   }
 
   Duration _min(Duration a, Duration b) => a < b ? a : b;
+
+  /// desiredDuration을 BPM 비트 배수로 가장 가까운 값으로 스냅.
+  /// 1, 2, 4비트 후보 중 desiredDuration에 가장 가까운 것 선택.
+  Duration _snapToBeat(
+    Duration desired,
+    double bpm,
+    Duration minDuration,
+    Duration maxDuration,
+  ) {
+    final beatMs = 60000.0 / bpm;
+    // 비트 배수 후보: 1, 2, 4비트
+    final candidates = [1, 2, 4].map((n) {
+      final ms = (beatMs * n).round();
+      return Duration(milliseconds: ms);
+    }).where((d) => d >= minDuration && d <= maxDuration).toList();
+
+    if (candidates.isEmpty) return desired;
+
+    // desired에 가장 가까운 후보 선택
+    return candidates.reduce((a, b) {
+      final da = (a.inMilliseconds - desired.inMilliseconds).abs();
+      final db = (b.inMilliseconds - desired.inMilliseconds).abs();
+      return da <= db ? a : b;
+    });
+  }
 
   Duration _scoreBasedDuration(
     ClipAnalysis clip,

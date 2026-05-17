@@ -9,6 +9,7 @@ import '../services/audio_analyzer.dart';
 import '../services/renderer.dart';
 import '../services/motion_analyzer.dart';
 import '../services/whisper_transcriber.dart';
+import '../services/bpm_analyzer.dart';
 
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
@@ -362,6 +363,14 @@ class AppState extends ChangeNotifier {
       progress = 0.9;
       notifyListeners();
 
+      // BGM BPM 분석
+      double? bgmBpm;
+      if (_bgmPath != null) {
+        statusMessage = 'BGM BPM 분석 중...';
+        notifyListeners();
+        bgmBpm = await BpmAnalyzer().analyze(_bgmPath!, startOffset: bgmStartOffset);
+      }
+
       // 핀된 항목은 AI 점수 무시하고 강제 포함
       final usable = analyses
           .where((a) => a.isUsable || a.item.pinned)
@@ -371,6 +380,7 @@ class AppState extends ChangeNotifier {
         analyses: analyses,
         story: story,
         targetDuration: targetDuration,
+        bpm: bgmBpm,
       );
       editPlanEditor = EditPlanEditor.from(editPlan!);
 
