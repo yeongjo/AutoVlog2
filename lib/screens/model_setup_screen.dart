@@ -21,6 +21,7 @@ class _ModelSetupScreenState extends State<ModelSetupScreen> {
   double _mmprojProgress = 0;
   String? _errorMsg;
   bool _loadingModel = false;
+  bool _autoLoadAttempted = false;
 
   late ModelManager _mgr;
 
@@ -34,11 +35,16 @@ class _ModelSetupScreenState extends State<ModelSetupScreen> {
   Future<void> _checkExisting() async {
     final modelExists = await File(await _mgr.modelPath()).exists();
     final mmprojExists = await File(await _mgr.mmprojPath()).exists();
-    if (mounted) {
-      setState(() {
-        if (modelExists) _modelState = _FileState.done;
-        if (mmprojExists) _mmprojState = _FileState.done;
-      });
+    if (!mounted) return;
+
+    setState(() {
+      if (modelExists) _modelState = _FileState.done;
+      if (mmprojExists) _mmprojState = _FileState.done;
+    });
+
+    if (modelExists && mmprojExists && !_autoLoadAttempted) {
+      _autoLoadAttempted = true;
+      await _loadModel();
     }
   }
 
@@ -143,7 +149,10 @@ class _ModelSetupScreenState extends State<ModelSetupScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Text('AI 모델 설정', style: TextStyle(color: Colors.grey[400], fontSize: 16)),
+                Text(
+                  'AI 모델 설정',
+                  style: TextStyle(color: Colors.grey[400], fontSize: 16),
+                ),
                 const SizedBox(height: 40),
                 _FileRow(
                   title: 'gemma-4-E2B-it-Q4_K_M.gguf',
@@ -160,11 +169,19 @@ class _ModelSetupScreenState extends State<ModelSetupScreen> {
                 ),
                 if (_errorMsg != null) ...[
                   const SizedBox(height: 12),
-                  Text(_errorMsg!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+                  Text(
+                    _errorMsg!,
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 12,
+                    ),
+                  ),
                 ],
                 const SizedBox(height: 32),
                 if (_loadingModel) ...[
-                  LinearProgressIndicator(value: context.watch<AppState>().progress),
+                  LinearProgressIndicator(
+                    value: context.watch<AppState>().progress,
+                  ),
                   const SizedBox(height: 12),
                   Text(
                     context.watch<AppState>().statusMessage,
@@ -180,7 +197,10 @@ class _ModelSetupScreenState extends State<ModelSetupScreen> {
                       ),
                       onPressed: _loadModel,
                       icon: const Icon(Icons.play_arrow),
-                      label: const Text('모델 로드', style: TextStyle(fontSize: 16)),
+                      label: const Text(
+                        '모델 로드',
+                        style: TextStyle(fontSize: 16),
+                      ),
                     ),
                   )
                 else
@@ -188,7 +208,9 @@ class _ModelSetupScreenState extends State<ModelSetupScreen> {
                     width: double.infinity,
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _anyDownloading ? Colors.grey[800] : Colors.deepPurple,
+                        backgroundColor: _anyDownloading
+                            ? Colors.grey[800]
+                            : Colors.deepPurple,
                         padding: const EdgeInsets.symmetric(vertical: 16),
                       ),
                       onPressed: _anyDownloading ? null : _downloadAll,
@@ -196,7 +218,10 @@ class _ModelSetupScreenState extends State<ModelSetupScreen> {
                           ? const SizedBox(
                               width: 18,
                               height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white54,
+                              ),
                             )
                           : const Icon(Icons.download),
                       label: Text(
@@ -241,8 +266,12 @@ class _FileRow extends StatelessWidget {
           Row(
             children: [
               Icon(
-                state == _FileState.done ? Icons.check_circle : Icons.file_present,
-                color: state == _FileState.done ? Colors.green : Colors.deepPurple,
+                state == _FileState.done
+                    ? Icons.check_circle
+                    : Icons.file_present,
+                color: state == _FileState.done
+                    ? Colors.green
+                    : Colors.deepPurple,
                 size: 20,
               ),
               const SizedBox(width: 12),
@@ -250,8 +279,14 @@ class _FileRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: const TextStyle(color: Colors.white, fontSize: 12)),
-                    Text(desc, style: TextStyle(color: Colors.grey[500], fontSize: 11)),
+                    Text(
+                      title,
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                    ),
+                    Text(
+                      desc,
+                      style: TextStyle(color: Colors.grey[500], fontSize: 11),
+                    ),
                   ],
                 ),
               ),
@@ -269,7 +304,9 @@ class _FileRow extends StatelessWidget {
               child: LinearProgressIndicator(
                 value: progress,
                 backgroundColor: Colors.grey[800],
-                valueColor: const AlwaysStoppedAnimation<Color>(Colors.deepPurple),
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  Colors.deepPurple,
+                ),
                 minHeight: 6,
               ),
             ),
