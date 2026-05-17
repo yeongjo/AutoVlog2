@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/clip_analysis.dart';
 import '../services/ai_analyzer.dart';
 import '../services/edit_decision.dart';
@@ -11,6 +12,17 @@ import '../services/whisper_transcriber.dart';
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
 class AppState extends ChangeNotifier {
+  static const _kLastFolder = 'last_folder';
+  static const _kTargetDurationS = 'target_duration_s';
+  static const _kAspectRatioIdx = 'aspect_ratio_idx';
+  static const _kBgmPath = 'bgm_path';
+  static const _kBgmStartS = 'bgm_start_s';
+  static const _kKeepOriginalAudio = 'keep_original_audio';
+  static const _kSubtitleEnabled = 'subtitle_enabled';
+  static const _kSubtitleLanguage = 'subtitle_language';
+  static const _kStabilizationEnabled = 'stabilization_enabled';
+  static const _kStabilizationSmoothness = 'stabilization_smoothness';
+
   final _scanner = MediaScanner();
   final _analyzer = AiAnalyzer();
   final _extractor = FrameExtractor();
@@ -19,6 +31,8 @@ class AppState extends ChangeNotifier {
   final _decider = EditDecision();
   final _renderer = Renderer();
   final modelManager = ModelManager();
+
+  SharedPreferences? _prefs;
 
   AppStatus status = AppStatus.idle;
   double progress = 0.0;
@@ -31,22 +45,47 @@ class AppState extends ChangeNotifier {
   EditPlanEditor? editPlanEditor;
   String? outputPath;
 
-  Duration targetDuration = const Duration(seconds: 60);
-  VideoAspectRatio aspectRatio = VideoAspectRatio.portrait;
+  String? _lastFolder;
+  String? get lastFolder => _lastFolder;
+
+  Duration _targetDuration = const Duration(seconds: 60);
+  Duration get targetDuration => _targetDuration;
+  set targetDuration(Duration v) {
+    _targetDuration = v;
+    _prefs?.setInt(_kTargetDurationS, v.inSeconds);
+  }
+
+  VideoAspectRatio _aspectRatio = VideoAspectRatio.portrait;
+  VideoAspectRatio get aspectRatio => _aspectRatio;
+  set aspectRatio(VideoAspectRatio v) {
+    _aspectRatio = v;
+    _prefs?.setInt(_kAspectRatioIdx, v.index);
+  }
 
   String? _bgmPath;
   String? get bgmPath => _bgmPath;
   void setBgmPath(String? path) {
     _bgmPath = path;
+    if (path == null) {
+      _prefs?.remove(_kBgmPath);
+    } else {
+      _prefs?.setString(_kBgmPath, path);
+    }
     notifyListeners();
   }
 
-  Duration bgmStartOffset = Duration.zero;
+  Duration _bgmStartOffset = Duration.zero;
+  Duration get bgmStartOffset => _bgmStartOffset;
+  set bgmStartOffset(Duration v) {
+    _bgmStartOffset = v;
+    _prefs?.setInt(_kBgmStartS, v.inSeconds);
+  }
 
   bool _keepOriginalAudio = true;
   bool get keepOriginalAudio => _keepOriginalAudio;
   void setKeepOriginalAudio(bool value) {
     _keepOriginalAudio = value;
+    _prefs?.setBool(_kKeepOriginalAudio, value);
     notifyListeners();
   }
 
@@ -54,6 +93,7 @@ class AppState extends ChangeNotifier {
   bool get subtitleEnabled => _subtitleEnabled;
   void setSubtitleEnabled(bool value) {
     _subtitleEnabled = value;
+    _prefs?.setBool(_kSubtitleEnabled, value);
     notifyListeners();
   }
 
@@ -61,6 +101,7 @@ class AppState extends ChangeNotifier {
   String get subtitleLanguage => _subtitleLanguage;
   void setSubtitleLanguage(String value) {
     _subtitleLanguage = value;
+    _prefs?.setString(_kSubtitleLanguage, value);
     notifyListeners();
   }
 
@@ -68,6 +109,7 @@ class AppState extends ChangeNotifier {
   bool get stabilizationEnabled => _stabilizationEnabled;
   void setStabilizationEnabled(bool value) {
     _stabilizationEnabled = value;
+    _prefs?.setBool(_kStabilizationEnabled, value);
     notifyListeners();
   }
 
@@ -75,7 +117,27 @@ class AppState extends ChangeNotifier {
   double get stabilizationSmoothness => _stabilizationSmoothness;
   void setStabilizationSmoothness(double value) {
     _stabilizationSmoothness = value;
+    _prefs?.setDouble(_kStabilizationSmoothness, value);
     notifyListeners();
+  }
+
+  Future<void> loadPreferences() async {
+    _prefs = await SharedPreferences.getInstance();
+    _lastFolder = _prefs!.getString(_kLastFolder);
+    _targetDuration = Duration(seconds: _prefs!.getInt(_kTargetDurationS) ?? 60);
+    _aspectRatio = VideoAspectRatio.values[_prefs!.getInt(_kAspectRatioIdx) ?? VideoAspectRatio.portrait.index];
+    _bgmPath = _prefs!.getString(_kBgmPath);
+    _bgmStartOffset = Duration(seconds: _prefs!.getInt(_kBgmStartS) ?? 0);
+    _keepOriginalAudio = _prefs!.getBool(_kKeepOriginalAudio) ?? true;
+    _subtitleEnabled = _prefs!.getBool(_kSubtitleEnabled) ?? false;
+    _subtitleLanguage = _prefs!.getString(_kSubtitleLanguage) ?? 'ko';
+    _stabilizationEnabled = _prefs!.getBool(_kStabilizationEnabled) ?? false;
+    _stabilizationSmoothness = _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
+    notifyListeners();
+
+    if (_lastFolder != null) {
+      await scanFolder(_lastFolder!);
+    }
   }
 
   bool _whisperAvailable = false;
@@ -112,6 +174,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> scanFolder(String folderPath) async {
+    _lastFolder = folderPath;
+    _prefs?.setString(_kLastFolder, folderPath);
     status = AppStatus.scanning;
     statusMessage = '사진 필터링 중...';
     progress = 0.0;

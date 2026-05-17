@@ -17,9 +17,21 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   String? _selectedFolder;
-  Duration _targetDuration = const Duration(seconds: 60);
-  VideoAspectRatio _aspectRatio = VideoAspectRatio.portrait;
   final _bgmStartController = TextEditingController(text: '0');
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final state = context.read<AppState>();
+      await state.loadPreferences();
+      if (!mounted) return;
+      setState(() {
+        _selectedFolder = state.lastFolder;
+        _bgmStartController.text = state.bgmStartOffset.inSeconds.toString();
+      });
+    });
+  }
 
   @override
   void dispose() {
@@ -56,13 +68,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 const _StabilizationPanel(),
                 const SizedBox(height: 24),
                 _DurationSelector(
-                  value: _targetDuration,
-                  onChange: (d) => setState(() => _targetDuration = d),
+                  value: context.watch<AppState>().targetDuration,
+                  onChange: (d) {
+                    context.read<AppState>().targetDuration = d;
+                    setState(() {});
+                  },
                 ),
                 const SizedBox(height: 24),
                 _AspectRatioSelector(
-                  value: _aspectRatio,
-                  onChange: (ratio) => setState(() => _aspectRatio = ratio),
+                  value: context.watch<AppState>().aspectRatio,
+                  onChange: (ratio) {
+                    context.read<AppState>().aspectRatio = ratio;
+                    setState(() {});
+                  },
                 ),
                 const SizedBox(height: 40),
                 SizedBox(
@@ -109,8 +127,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _startPipeline() {
     final state = context.read<AppState>();
-    state.targetDuration = _targetDuration;
-    state.aspectRatio = _aspectRatio;
     final bgmSecs = int.tryParse(_bgmStartController.text) ?? 0;
     state.bgmStartOffset = Duration(seconds: bgmSecs.clamp(0, 3600));
 
