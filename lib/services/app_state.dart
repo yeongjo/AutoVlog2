@@ -18,6 +18,7 @@ class AppState extends ChangeNotifier {
   static const _kLastFolder = 'last_folder';
   static const _kTargetDurationS = 'target_duration_s';
   static const _kAspectRatioIdx = 'aspect_ratio_idx';
+  static const _kRenderFitModeIdx = 'render_fit_mode_idx';
   static const _kBgmPath = 'bgm_path';
   static const _kBgmStartS = 'bgm_start_s';
   static const _kKeepOriginalAudio = 'keep_original_audio';
@@ -65,6 +66,13 @@ class AppState extends ChangeNotifier {
   set aspectRatio(VideoAspectRatio v) {
     _aspectRatio = v;
     _prefs?.setInt(_kAspectRatioIdx, v.index);
+  }
+
+  RenderFitMode _renderFitMode = RenderFitMode.crop;
+  RenderFitMode get renderFitMode => _renderFitMode;
+  set renderFitMode(RenderFitMode v) {
+    _renderFitMode = v;
+    _prefs?.setInt(_kRenderFitModeIdx, v.index);
   }
 
   String? _bgmPath;
@@ -135,6 +143,8 @@ class AppState extends ChangeNotifier {
     _aspectRatio =
         VideoAspectRatio.values[_prefs!.getInt(_kAspectRatioIdx) ??
             VideoAspectRatio.portrait.index];
+    _renderFitMode = RenderFitMode
+        .values[_prefs!.getInt(_kRenderFitModeIdx) ?? RenderFitMode.crop.index];
     _bgmPath = _prefs!.getString(_kBgmPath);
     _bgmStartOffset = Duration(seconds: _prefs!.getInt(_kBgmStartS) ?? 0);
     _keepOriginalAudio = _prefs!.getBool(_kKeepOriginalAudio) ?? true;
@@ -454,6 +464,7 @@ class AppState extends ChangeNotifier {
         bgmStartOffset: bgmStartOffset,
         keepOriginalAudio: _keepOriginalAudio,
         aspectRatio: aspectRatio,
+        fitMode: renderFitMode,
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,
         onProgress: (p, msg) {
@@ -508,6 +519,7 @@ class AppState extends ChangeNotifier {
         bgmStartOffset: bgmStartOffset,
         keepOriginalAudio: _keepOriginalAudio,
         aspectRatio: aspectRatio,
+        fitMode: renderFitMode,
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,
         onProgress: (p, msg) {

@@ -21,8 +21,27 @@ enum VideoAspectRatio {
   });
 }
 
+enum RenderFitMode {
+  crop(label: 'Crop'),
+  pad(label: 'Pad'),
+  blurBackground(label: 'Blur BG'),
+  smartCrop(label: 'Smart Crop');
+
+  final String label;
+
+  const RenderFitMode({required this.label});
+}
+
+class _VideoEncoder {
+  final String name;
+  final List<String> args;
+
+  const _VideoEncoder(this.name, this.args);
+}
+
 class Renderer {
   final _stabilizer = StabilizerService();
+  _VideoEncoder? _encoder;
 
   /// Renders [plan] to an MP4 file. Returns output path.
   Future<String> render(
@@ -31,6 +50,7 @@ class Renderer {
     Duration bgmStartOffset = Duration.zero,
     bool keepOriginalAudio = true,
     VideoAspectRatio aspectRatio = VideoAspectRatio.portrait,
+    RenderFitMode fitMode = RenderFitMode.crop,
     bool stabilizationEnabled = false,
     double stabilizationSmoothness = 0.5,
     ProgressCallback? onProgress,
@@ -39,6 +59,7 @@ class Renderer {
 
     final tmpDir = await _tmpDir();
     final outputPath = await _outputPath();
+    final encoder = await _probeEncoder();
 
     // Step 1: Prepare individual clip segments
     final segmentPaths = <String>[];
@@ -60,6 +81,8 @@ class Renderer {
           segPath,
           editClip.duration,
           aspectRatio,
+          fitMode,
+          encoder,
         );
         segmentPaths.add(segPath);
         timeOffset += editClip.duration;
@@ -87,6 +110,8 @@ class Renderer {
           editClip.start,
           clipDur,
           aspectRatio,
+          fitMode,
+          encoder,
         );
         segmentPaths.add(segPath);
         timeOffset += clipDur;
@@ -120,6 +145,7 @@ class Renderer {
       null,
       timeOffset,
       srtPath: srtPath,
+      encoder: encoder,
     );
 
     // Cleanup tmp
@@ -140,9 +166,11 @@ class Renderer {
     String output,
     Duration duration,
     VideoAspectRatio aspectRatio,
+    RenderFitMode fitMode,
+    _VideoEncoder encoder,
   ) async {
     final seconds = duration.inMilliseconds / 1000.0;
-    await _ffmpeg([
+    await _ffmpegWithEncoderFallback([
       '-loop',
       '1',
       '-framerate',
@@ -150,15 +178,10 @@ class Renderer {
       '-i',
       imagePath,
       '-vf',
-      _fitFilter(aspectRatio),
+      _fitFilter(aspectRatio, fitMode),
       '-t',
       seconds.toStringAsFixed(3),
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '18',
+      ...encoder.args,
       '-pix_fmt',
       'yuv420p',
       '-r',
@@ -166,7 +189,7 @@ class Renderer {
       '-an',
       '-y',
       output,
-    ]);
+    ], encoder);
   }
 
   Future<void> _trimVideo(
@@ -175,10 +198,12 @@ class Renderer {
     Duration start,
     Duration dur,
     VideoAspectRatio aspectRatio,
+    RenderFitMode fitMode,
+    _VideoEncoder encoder,
   ) async {
     final startSeconds = start.inMilliseconds / 1000.0;
     final seconds = dur.inMilliseconds / 1000.0;
-    await _ffmpeg([
+    await _ffmpegWithEncoderFallback([
       '-ss',
       startSeconds.toStringAsFixed(3),
       '-i',
@@ -186,13 +211,8 @@ class Renderer {
       '-t',
       seconds.toStringAsFixed(3),
       '-vf',
-      _fitFilter(aspectRatio),
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '18',
+      _fitFilter(aspectRatio, fitMode),
+      ...encoder.args,
       '-c:a',
       'aac',
       '-pix_fmt',
@@ -201,7 +221,7 @@ class Renderer {
       '30',
       '-y',
       output,
-    ]);
+    ], encoder);
   }
 
   Future<void> _concatAndRender(
@@ -213,6 +233,7 @@ class Renderer {
     String? chapterFilter,
     Duration totalDur, {
     String? srtPath,
+    required _VideoEncoder encoder,
   }) async {
     final args = <String>['-f', 'concat', '-safe', '0', '-i', concatFile];
 
@@ -267,12 +288,7 @@ class Renderer {
     }
 
     args.addAll([
-      '-c:v',
-      'libx264',
-      '-preset',
-      'medium',
-      '-crf',
-      '20',
+      ...encoder.args,
       '-c:a',
       'aac',
       '-b:a',
@@ -286,7 +302,7 @@ class Renderer {
       output,
     ]);
 
-    await _ffmpeg(args);
+    await _ffmpegWithEncoderFallback(args, encoder);
   }
 
   String? _buildGlobalSrt(EditPlan plan) {
@@ -339,10 +355,139 @@ class Renderer {
         .replaceAll("'", r"\'");
   }
 
-  String _fitFilter(VideoAspectRatio aspectRatio) {
+  String _fitFilter(VideoAspectRatio aspectRatio, RenderFitMode fitMode) {
     final width = aspectRatio.width;
     final height = aspectRatio.height;
-    return 'scale=$width:$height:force_original_aspect_ratio=increase,crop=$width:$height';
+    return switch (fitMode) {
+      RenderFitMode.crop =>
+        'scale=$width:$height:force_original_aspect_ratio=increase,crop=$width:$height',
+      RenderFitMode.pad =>
+        'scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black',
+      RenderFitMode.blurBackground =>
+        'split=2[base][fg];[base]scale=$width:$height:force_original_aspect_ratio=increase,crop=$width:$height,boxblur=24:1[bg];[fg]scale=$width:$height:force_original_aspect_ratio=decrease[front];[bg][front]overlay=(W-w)/2:(H-h)/2',
+      RenderFitMode.smartCrop =>
+        'scale=$width:$height:force_original_aspect_ratio=increase,crop=$width:$height:(in_w-out_w)/2:(in_h-out_h)/2',
+    };
+  }
+
+  static const _libx264Encoder = _VideoEncoder('libx264', [
+    '-c:v',
+    'libx264',
+    '-preset',
+    'medium',
+    '-crf',
+    '20',
+  ]);
+
+  Future<_VideoEncoder> _probeEncoder() async {
+    if (_encoder != null) return _encoder!;
+
+    final candidates = Platform.isWindows
+        ? const ['h264_nvenc', 'h264_qsv', 'h264_amf']
+        : Platform.isMacOS
+        ? const ['h264_videotoolbox']
+        : const <String>[];
+
+    final available = <String>{};
+    try {
+      final result = await Process.run('ffmpeg', ['-hide_banner', '-encoders']);
+      if (result.exitCode == 0) {
+        final output = '${result.stdout}\n${result.stderr}';
+        for (final candidate in candidates) {
+          if (output.contains(candidate)) available.add(candidate);
+        }
+      }
+    } catch (_) {
+      // Use software encoding if ffmpeg cannot be probed.
+    }
+
+    for (final candidate in candidates) {
+      if (available.contains(candidate)) {
+        _encoder = _encoderFor(candidate);
+        return _encoder!;
+      }
+    }
+
+    _encoder = _libx264Encoder;
+    return _encoder!;
+  }
+
+  _VideoEncoder _encoderFor(String name) {
+    return switch (name) {
+      'h264_nvenc' => const _VideoEncoder('h264_nvenc', [
+        '-c:v',
+        'h264_nvenc',
+        '-preset',
+        'p4',
+        '-cq',
+        '20',
+      ]),
+      'h264_qsv' => const _VideoEncoder('h264_qsv', [
+        '-c:v',
+        'h264_qsv',
+        '-global_quality',
+        '20',
+      ]),
+      'h264_amf' => const _VideoEncoder('h264_amf', [
+        '-c:v',
+        'h264_amf',
+        '-quality',
+        'balanced',
+        '-qp_i',
+        '20',
+        '-qp_p',
+        '20',
+      ]),
+      'h264_videotoolbox' => const _VideoEncoder('h264_videotoolbox', [
+        '-c:v',
+        'h264_videotoolbox',
+        '-q:v',
+        '65',
+      ]),
+      _ => _libx264Encoder,
+    };
+  }
+
+  List<String> _replaceEncoder(List<String> args, _VideoEncoder fallback) {
+    final output = <String>[];
+    const encoderOptions = {
+      '-c:v',
+      '-preset',
+      '-crf',
+      '-cq',
+      '-global_quality',
+      '-quality',
+      '-qp_i',
+      '-qp_p',
+      '-q:v',
+    };
+    for (var i = 0; i < args.length; i++) {
+      if (encoderOptions.contains(args[i])) {
+        i++;
+      } else {
+        output.add(args[i]);
+      }
+    }
+
+    final insertAt = output.indexOf('-c:a');
+    if (insertAt >= 0) {
+      output.insertAll(insertAt, fallback.args);
+    } else {
+      output.addAll(fallback.args);
+    }
+    return output;
+  }
+
+  Future<void> _ffmpegWithEncoderFallback(
+    List<String> args,
+    _VideoEncoder encoder,
+  ) async {
+    try {
+      await _ffmpeg(args);
+    } catch (_) {
+      if (encoder.name == 'libx264') rethrow;
+      await _ffmpeg(_replaceEncoder(args, _libx264Encoder));
+    }
   }
 
   Future<String> _tmpDir() async {

@@ -82,6 +82,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     setState(() {});
                   },
                 ),
+                const SizedBox(height: 24),
+                _FitModeSelector(
+                  value: context.watch<AppState>().renderFitMode,
+                  onChange: (mode) {
+                    context.read<AppState>().renderFitMode = mode;
+                    setState(() {});
+                  },
+                ),
                 const SizedBox(height: 40),
                 SizedBox(
                   width: double.infinity,
@@ -123,7 +131,6 @@ class _HomeScreenState extends State<HomeScreen> {
       await context.read<AppState>().scanFolder(path);
     }
   }
-
 
   void _startPipeline() {
     final state = context.read<AppState>();
@@ -235,11 +242,13 @@ class _AutoSelectionPanel extends StatelessWidget {
                   return _DateHeader(label: _dateLabel(row));
                 }
                 final item = row as MediaItem;
-                final isLast = index == rows.length - 1 || rows[index + 1] is String;
+                final isLast =
+                    index == rows.length - 1 || rows[index + 1] is String;
                 return Column(
                   children: [
                     _MediaCheckTile(item: item),
-                    if (!isLast) const Divider(height: 1, color: Color(0xFF2A2A2A)),
+                    if (!isLast)
+                      const Divider(height: 1, color: Color(0xFF2A2A2A)),
                   ],
                 );
               },
@@ -261,7 +270,11 @@ class _DateHeader extends StatelessWidget {
       padding: const EdgeInsets.only(top: 10, bottom: 4),
       child: Row(
         children: [
-          const Icon(Icons.calendar_today, size: 12, color: Colors.deepPurpleAccent),
+          const Icon(
+            Icons.calendar_today,
+            size: 12,
+            color: Colors.deepPurpleAccent,
+          ),
           const SizedBox(width: 6),
           Text(
             label,
@@ -380,7 +393,11 @@ class _QualityBadge extends StatelessWidget {
       ),
       child: Text(
         '$pct',
-        style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold),
+        style: TextStyle(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+        ),
       ),
     );
   }
@@ -457,6 +474,75 @@ class _AspectRatioSelector extends StatelessWidget {
                           style: TextStyle(
                             color: selected ? Colors.white : Colors.grey[500],
                             fontSize: 13,
+                            fontWeight: selected
+                                ? FontWeight.bold
+                                : FontWeight.normal,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+}
+
+class _FitModeSelector extends StatelessWidget {
+  final RenderFitMode value;
+  final ValueChanged<RenderFitMode> onChange;
+
+  const _FitModeSelector({required this.value, required this.onChange});
+
+  @override
+  Widget build(BuildContext context) {
+    final options = [
+      (RenderFitMode.crop, Icons.crop, 'Crop'),
+      (RenderFitMode.pad, Icons.fit_screen, 'Pad'),
+      (RenderFitMode.blurBackground, Icons.blur_on, 'Blur'),
+      (RenderFitMode.smartCrop, Icons.center_focus_strong, 'Smart'),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('화면 맞춤', style: TextStyle(color: Colors.grey[400], fontSize: 13)),
+        const SizedBox(height: 8),
+        Row(
+          children: options.map((opt) {
+            final selected = opt.$1 == value;
+            return Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: GestureDetector(
+                  onTap: () => onChange(opt.$1),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? Colors.deepPurple
+                          : const Color(0xFF1E1E1E),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          opt.$2,
+                          size: 17,
+                          color: selected ? Colors.white : Colors.grey[500],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          opt.$3,
+                          style: TextStyle(
+                            color: selected ? Colors.white : Colors.grey[500],
+                            fontSize: 11,
                             fontWeight: selected
                                 ? FontWeight.bold
                                 : FontWeight.normal,
@@ -552,7 +638,10 @@ class _AudioPanel extends StatelessWidget {
               const Expanded(
                 child: Text(
                   '소리 설정',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
@@ -561,7 +650,10 @@ class _AudioPanel extends StatelessWidget {
           Row(
             children: [
               const Expanded(
-                child: Text('원본 영상 소리 유지', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                child: Text(
+                  '원본 영상 소리 유지',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
               ),
               Switch(
                 value: state.keepOriginalAudio,
@@ -596,8 +688,15 @@ class _AudioPanel extends StatelessWidget {
                     state.setBgmPath(result.files.single.path);
                   }
                 },
-                icon: Icon(hasBgm ? Icons.music_note : Icons.add, size: 16, color: Colors.white70),
-                label: Text(hasBgm ? 'BGM 변경' : 'BGM 추가', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                icon: Icon(
+                  hasBgm ? Icons.music_note : Icons.add,
+                  size: 16,
+                  color: Colors.white70,
+                ),
+                label: Text(
+                  hasBgm ? 'BGM 변경' : 'BGM 추가',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
               ),
               if (hasBgm)
                 GestureDetector(
@@ -610,7 +709,10 @@ class _AudioPanel extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
-                const Text('BGM 시작 위치', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const Text(
+                  'BGM 시작 위치',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
                 const SizedBox(width: 8),
                 SizedBox(
                   width: 64,
@@ -620,7 +722,10 @@ class _AudioPanel extends StatelessWidget {
                     style: const TextStyle(color: Colors.white, fontSize: 13),
                     decoration: const InputDecoration(
                       isDense: true,
-                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
                       filled: true,
                       fillColor: Color(0xFF2A2A2A),
                       border: OutlineInputBorder(borderSide: BorderSide.none),
@@ -628,7 +733,10 @@ class _AudioPanel extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                const Text('초', style: TextStyle(color: Colors.white54, fontSize: 13)),
+                const Text(
+                  '초',
+                  style: TextStyle(color: Colors.white54, fontSize: 13),
+                ),
               ],
             ),
           ],
@@ -670,7 +778,10 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
               const Expanded(
                 child: Text(
                   '자동 자막',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
               Switch(
@@ -692,13 +803,31 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             const Divider(height: 16, color: Color(0xFF2A2A2A)),
             Row(
               children: [
-                const Text('언어', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const Text(
+                  '언어',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
                 const SizedBox(width: 12),
-                _LangChip(label: '한국어', value: 'ko', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                _LangChip(
+                  label: '한국어',
+                  value: 'ko',
+                  group: state.subtitleLanguage,
+                  onTap: state.setSubtitleLanguage,
+                ),
                 const SizedBox(width: 6),
-                _LangChip(label: 'English', value: 'en', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                _LangChip(
+                  label: 'English',
+                  value: 'en',
+                  group: state.subtitleLanguage,
+                  onTap: state.setSubtitleLanguage,
+                ),
                 const SizedBox(width: 6),
-                _LangChip(label: '自動', value: 'auto', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                _LangChip(
+                  label: '自動',
+                  value: 'auto',
+                  group: state.subtitleLanguage,
+                  onTap: state.setSubtitleLanguage,
+                ),
               ],
             ),
           ],
@@ -761,7 +890,10 @@ class _StabilizationPanel extends StatelessWidget {
               const Expanded(
                 child: Text(
                   '손떨림 보정 (Gyroflow)',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
               Switch(
@@ -775,7 +907,10 @@ class _StabilizationPanel extends StatelessWidget {
             const Divider(height: 16, color: Color(0xFF2A2A2A)),
             Row(
               children: [
-                const Text('부드러움', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const Text(
+                  '부드러움',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
                 Expanded(
                   child: Slider(
                     value: state.stabilizationSmoothness,
