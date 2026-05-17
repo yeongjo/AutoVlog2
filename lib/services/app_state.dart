@@ -371,10 +371,9 @@ class AppState extends ChangeNotifier {
         bgmBpm = await BpmAnalyzer().analyze(_bgmPath!, startOffset: bgmStartOffset);
       }
 
-      // 핀된 항목은 AI 점수 무시하고 강제 포함
-      final usable = analyses
-          .where((a) => a.isUsable || a.item.pinned)
-          .toList();
+      // generateStory와 decide가 동일한 순서의 리스트를 사용해야
+      // clip_indices가 실제 영상 순서와 일치함
+      final usable = _decider.sortUsable(analyses);
       final story = await _analyzer.generateStory(usable);
       editPlan = _decider.decide(
         analyses: analyses,

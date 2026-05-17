@@ -5,6 +5,28 @@ class EditDecision {
   /// Photos get [photoDuration] each; videos are trimmed around their best
   /// sampled highlight and can shrink to [minClipDuration].
   /// [bpm] — BGM의 BPM. 제공 시 클립 길이를 비트 단위로 스냅.
+  static const _timeOrder = [
+    TimeOfDay.morning,
+    TimeOfDay.afternoon,
+    TimeOfDay.evening,
+    TimeOfDay.night,
+    TimeOfDay.unknown,
+  ];
+
+  /// Returns the filtered + sorted clip list that [decide] will use.
+  /// Pass this same list to AI story generation so clip_indices match.
+  List<ClipAnalysis> sortUsable(List<ClipAnalysis> analyses) {
+    final usable = analyses.where((a) => a.isUsable || a.item.pinned).toList();
+    usable.sort((a, b) {
+      final timeCmp = _timeOrder
+          .indexOf(a.timeOfDay)
+          .compareTo(_timeOrder.indexOf(b.timeOfDay));
+      if (timeCmp != 0) return timeCmp;
+      return b.score.compareTo(a.score);
+    });
+    return usable;
+  }
+
   EditPlan decide({
     required List<ClipAnalysis> analyses,
     required StoryPlan story,
@@ -14,23 +36,7 @@ class EditDecision {
     Duration minClipDuration = const Duration(seconds: 1),
     double? bpm,
   }) {
-    final usable = analyses.where((a) => a.isUsable).toList();
-
-    // Sort by time_of_day order then score
-    final order = [
-      TimeOfDay.morning,
-      TimeOfDay.afternoon,
-      TimeOfDay.evening,
-      TimeOfDay.night,
-      TimeOfDay.unknown,
-    ];
-    usable.sort((a, b) {
-      final timeCmp = order
-          .indexOf(a.timeOfDay)
-          .compareTo(order.indexOf(b.timeOfDay));
-      if (timeCmp != 0) return timeCmp;
-      return b.score.compareTo(a.score); // higher score first within same time
-    });
+    final usable = sortUsable(analyses);
 
     final clips = <EditClip>[];
     var accumulated = Duration.zero;
