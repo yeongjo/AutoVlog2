@@ -4,17 +4,24 @@ import 'package:path_provider/path_provider.dart';
 import '../models/clip_analysis.dart';
 
 class WhisperTranscriber {
-  static const _candidates = ['whisper', 'faster-whisper'];
+  static const _candidates = <List<String>>[
+    ['whisper'],
+    ['faster-whisper'],
+    ['python', '-m', 'whisper'],
+  ];
 
-  String? _availableCmd;
+  List<String>? _availableCmd;
 
   Future<bool> isAvailable() async {
     if (_availableCmd != null) return true;
-    for (final cmd in _candidates) {
+    for (final candidate in _candidates) {
       try {
-        final result = await Process.run(cmd, ['--help']);
+        final result = await Process.run(candidate.first, [
+          ...candidate.skip(1),
+          '--help',
+        ]);
         if (result.exitCode == 0 || result.exitCode == 1) {
-          _availableCmd = cmd;
+          _availableCmd = candidate;
           return true;
         }
       } catch (_) {}
@@ -51,7 +58,7 @@ class WhisperTranscriber {
       '--output_dir', outDir,
     ];
 
-    final result = await Process.run(cmd, args);
+    final result = await Process.run(cmd.first, [...cmd.skip(1), ...args]);
     if (result.exitCode != 0) return [];
 
     final srtPath = p.join(outDir, '${p.basenameWithoutExtension(wavPath)}.srt');
