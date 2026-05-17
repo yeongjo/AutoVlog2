@@ -5,6 +5,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
 import '../services/app_state.dart';
+import '../services/frame_extractor.dart';
 import '../services/renderer.dart';
 import 'progress_screen.dart';
 
@@ -159,19 +160,13 @@ class _AutoSelectionPanel extends StatelessWidget {
     return '${parts[0]}년 ${int.parse(parts[1])}월 ${int.parse(parts[2])}일';
   }
 
-  // Returns flat list of either String (date header) or MediaItem.
-  static List<Object> _buildRows(List<MediaItem> items) {
-    final rows = <Object>[];
-    String? lastKey;
+  static Map<String, List<MediaItem>> _groupByDate(List<MediaItem> items) {
+    final grouped = <String, List<MediaItem>>{};
     for (final item in items) {
       final key = _dateKey(item.takenAt);
-      if (key != lastKey) {
-        rows.add(key);
-        lastKey = key;
-      }
-      rows.add(item);
+      grouped.putIfAbsent(key, () => []).add(item);
     }
-    return rows;
+    return grouped;
   }
 
   @override
@@ -207,7 +202,7 @@ class _AutoSelectionPanel extends StatelessWidget {
       );
     }
 
-    final rows = _buildRows(items);
+    final groupedItems = _groupByDate(items);
 
     return _PanelShell(
       child: Column(
@@ -232,26 +227,16 @@ class _AutoSelectionPanel extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 280),
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: rows.length,
-              itemBuilder: (context, index) {
-                final row = rows[index];
-                if (row is String) {
-                  return _DateHeader(label: _dateLabel(row));
-                }
-                final item = row as MediaItem;
-                final isLast =
-                    index == rows.length - 1 || rows[index + 1] is String;
-                return Column(
-                  children: [
-                    _MediaCheckTile(item: item),
-                    if (!isLast)
-                      const Divider(height: 1, color: Color(0xFF2A2A2A)),
+            constraints: const BoxConstraints(maxHeight: 430),
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  for (final entry in groupedItems.entries) ...[
+                    _DateHeader(label: _dateLabel(entry.key)),
+                    _MediaThumbnailGrid(items: entry.value),
                   ],
-                );
-              },
+                ],
+              ),
             ),
           ),
         ],
@@ -293,80 +278,293 @@ class _DateHeader extends StatelessWidget {
   }
 }
 
-class _MediaCheckTile extends StatelessWidget {
+class _MediaThumbnailGrid extends StatelessWidget {
+  final List<MediaItem> items;
+
+  const _MediaThumbnailGrid({required this.items});
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.only(bottom: 6),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 150,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+        childAspectRatio: 0.78,
+      ),
+      itemCount: items.length,
+      itemBuilder: (context, index) => _MediaThumbnailTile(item: items[index]),
+    );
+  }
+}
+
+class _MediaThumbnailTile extends StatelessWidget {
   final MediaItem item;
 
-  const _MediaCheckTile({required this.item});
+  const _MediaThumbnailTile({required this.item});
 
   @override
   Widget build(BuildContext context) {
     final muted = !item.selected && !item.pinned;
-    return CheckboxListTile(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      value: item.selected,
-      activeColor: item.pinned ? Colors.amber : Colors.deepPurple,
-      onChanged: (value) {
-        context.read<AppState>().setItemSelected(item.path, value ?? false);
-      },
-      title: GestureDetector(
-        onTap: () => OpenFilex.open(item.path),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                item.name,
-                style: TextStyle(
-                  color: muted ? Colors.grey[600] : Colors.white70,
-                  fontSize: 13,
-                  decoration: TextDecoration.underline,
-                  decorationColor: muted ? Colors.grey[700] : Colors.white38,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
+    final borderColor = item.pinned
+        ? Colors.amber
+        : item.selected
+        ? Colors.deepPurpleAccent
+        : const Color(0xFF303030);
+
+    return Material(
+      color: const Color(0xFF171717),
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          context.read<AppState>().setItemSelected(item.path, !item.selected);
+        },
+        onLongPress: () => OpenFilex.open(item.path),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: borderColor,
+              width: item.selected ? 1.5 : 1,
             ),
-            if (item.qualityScore != null && item.type == MediaType.photo)
-              _QualityBadge(score: item.qualityScore!),
-          ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _MediaThumbnail(item: item, muted: muted),
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: _SelectionMark(
+                        selected: item.selected,
+                        pinned: item.pinned,
+                      ),
+                    ),
+                    Positioned(top: 6, right: 6, child: _PinButton(item: item)),
+                    Positioned(
+                      left: 6,
+                      right: 6,
+                      bottom: 6,
+                      child: Row(
+                        children: [
+                          _TypeBadge(item: item),
+                          const Spacer(),
+                          if (item.qualityScore != null &&
+                              item.type == MediaType.photo)
+                            _QualityBadge(score: item.qualityScore!),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: muted ? Colors.grey[600] : Colors.white70,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      item.pinned
+                          ? '핀 고정'
+                          : item.filterReason ??
+                                (item.type == MediaType.photo ? '사진' : '영상'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: item.pinned
+                            ? Colors.amber
+                            : item.filterReason != null
+                            ? Colors.orangeAccent
+                            : Colors.grey[600],
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
-      subtitle: item.pinned
-          ? const Text(
-              '핀 고정 — AI 점수 무시',
-              style: TextStyle(color: Colors.amber, fontSize: 11),
-            )
-          : item.filterReason == null
-          ? Text(
-              item.type == MediaType.photo ? '사진' : '영상',
-              style: TextStyle(color: Colors.grey[600], fontSize: 11),
-            )
-          : Text(
-              item.filterReason!,
-              style: const TextStyle(color: Colors.orangeAccent, fontSize: 11),
-              overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+class _MediaThumbnail extends StatelessWidget {
+  static final _videoThumbs = <String, Future<String?>>{};
+
+  final MediaItem item;
+  final bool muted;
+
+  const _MediaThumbnail({required this.item, required this.muted});
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder = ColoredBox(
+      color: const Color(0xFF252525),
+      child: Icon(
+        item.type == MediaType.photo ? Icons.image : Icons.movie,
+        color: Colors.white24,
+        size: 30,
+      ),
+    );
+
+    Widget image;
+    if (item.type == MediaType.photo) {
+      image = Image.file(
+        item.file,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => placeholder,
+      );
+    } else {
+      final future = _videoThumbs.putIfAbsent(
+        item.path,
+        () => FrameExtractor().extractThumbnail(item.path),
+      );
+      image = FutureBuilder<String?>(
+        future: future,
+        builder: (context, snapshot) {
+          final path = snapshot.data;
+          if (path == null) return placeholder;
+          return Image.file(
+            File(path),
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => placeholder,
+          );
+        },
+      );
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        image,
+        if (muted) Container(color: Colors.black.withValues(alpha: 0.55)),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.black.withValues(alpha: 0.42),
+                Colors.transparent,
+                Colors.black.withValues(alpha: 0.55),
+              ],
+              stops: const [0, 0.45, 1],
             ),
-      secondary: Row(
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SelectionMark extends StatelessWidget {
+  final bool selected;
+  final bool pinned;
+
+  const _SelectionMark({required this.selected, required this.pinned});
+
+  @override
+  Widget build(BuildContext context) {
+    return Icon(
+      selected ? Icons.check_circle : Icons.radio_button_unchecked,
+      color: pinned
+          ? Colors.amber
+          : selected
+          ? Colors.deepPurpleAccent
+          : Colors.white70,
+      size: 22,
+    );
+  }
+}
+
+class _PinButton extends StatelessWidget {
+  final MediaItem item;
+
+  const _PinButton({required this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () {
+        context.read<AppState>().setItemPinned(item.path, !item.pinned);
+      },
+      child: Container(
+        width: 26,
+        height: 26,
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.45),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          item.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+          color: item.pinned ? Colors.amber : Colors.white70,
+          size: 15,
+        ),
+      ),
+    );
+  }
+}
+
+class _TypeBadge extends StatelessWidget {
+  final MediaItem item;
+
+  const _TypeBadge({required this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = item.duration;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.58),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          GestureDetector(
-            onTap: () {
-              context.read<AppState>().setItemPinned(item.path, !item.pinned);
-            },
-            child: Icon(
-              item.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-              color: item.pinned ? Colors.amber : Colors.grey[600],
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 6),
           Icon(
-            item.type == MediaType.photo ? Icons.image : Icons.movie,
-            color: muted ? Colors.grey[700] : Colors.white70,
+            item.type == MediaType.photo ? Icons.image : Icons.play_arrow,
+            color: Colors.white,
+            size: 12,
           ),
+          if (duration != null && item.type == MediaType.video) ...[
+            const SizedBox(width: 3),
+            Text(
+              _formatDuration(duration),
+              style: const TextStyle(color: Colors.white, fontSize: 10),
+            ),
+          ],
         ],
       ),
-      controlAffinity: ListTileControlAffinity.leading,
     );
+  }
+
+  static String _formatDuration(Duration duration) {
+    final minutes = duration.inMinutes;
+    final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
   }
 }
 
