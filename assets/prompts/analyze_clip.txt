@@ -1,0 +1,17 @@
+Analyze this image/video frame and respond ONLY with valid JSON, no other text:
+{
+  "score": <0-10 integer, 10=best>,
+  "keywords": ["keyword1", "keyword2"],
+  "scene": "<one short sentence describing the scene>",
+  "time_of_day": "<morning|afternoon|evening|night|unknown>",
+  "has_people": <true|false>,
+  "is_blurry": <true|false>,
+  "is_dark": <true|false>
+}
+
+Score guidelines:
+- 9-10: Great composition, sharp, well-lit, interesting subject
+- 7-8: Good shot, minor issues
+- 5-6: Average, usable
+- 3-4: Poor quality but might be useful for story
+- 0-2: Blurry, dark, duplicate, or otherwise unusable

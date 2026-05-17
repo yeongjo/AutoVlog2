@@ -1,0 +1,396 @@
+import 'package:flutter/foundation.dart';
+import '../models/clip_analysis.dart';
+import '../services/ai_analyzer.dart';
+import '../services/edit_decision.dart';
+import '../services/frame_extractor.dart';
+import '../services/media_scanner.dart';
+import '../services/audio_analyzer.dart';
+import '../services/renderer.dart';
+import '../services/whisper_transcriber.dart';
+
+enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
+
+class AppState extends ChangeNotifier {
+  final _scanner = MediaScanner();
+  final _analyzer = AiAnalyzer();
+  final _extractor = FrameExtractor();
+  final _audioAnalyzer = AudioAnalyzer();
+  final _transcriber = WhisperTranscriber();
+  final _decider = EditDecision();
+  final _renderer = Renderer();
+  final modelManager = ModelManager();
+
+  AppStatus status = AppStatus.idle;
+  double progress = 0.0;
+  String statusMessage = '';
+  String? errorMessage;
+
+  List<MediaItem> scannedItems = [];
+  List<ClipAnalysis> analyses = [];
+  EditPlan? editPlan;
+  EditPlanEditor? editPlanEditor;
+  String? outputPath;
+
+  Duration targetDuration = const Duration(seconds: 60);
+  VideoAspectRatio aspectRatio = VideoAspectRatio.portrait;
+
+  String? _bgmPath;
+  String? get bgmPath => _bgmPath;
+  void setBgmPath(String? path) {
+    _bgmPath = path;
+    notifyListeners();
+  }
+
+  Duration bgmStartOffset = Duration.zero;
+
+  bool _keepOriginalAudio = true;
+  bool get keepOriginalAudio => _keepOriginalAudio;
+  void setKeepOriginalAudio(bool value) {
+    _keepOriginalAudio = value;
+    notifyListeners();
+  }
+
+  bool _subtitleEnabled = false;
+  bool get subtitleEnabled => _subtitleEnabled;
+  void setSubtitleEnabled(bool value) {
+    _subtitleEnabled = value;
+    notifyListeners();
+  }
+
+  String _subtitleLanguage = 'ko';
+  String get subtitleLanguage => _subtitleLanguage;
+  void setSubtitleLanguage(String value) {
+    _subtitleLanguage = value;
+    notifyListeners();
+  }
+
+  bool _stabilizationEnabled = false;
+  bool get stabilizationEnabled => _stabilizationEnabled;
+  void setStabilizationEnabled(bool value) {
+    _stabilizationEnabled = value;
+    notifyListeners();
+  }
+
+  double _stabilizationSmoothness = 0.5;
+  double get stabilizationSmoothness => _stabilizationSmoothness;
+  void setStabilizationSmoothness(double value) {
+    _stabilizationSmoothness = value;
+    notifyListeners();
+  }
+
+  bool _whisperAvailable = false;
+  bool get whisperAvailable => _whisperAvailable;
+
+  Future<void> checkWhisper() async {
+    _whisperAvailable = await _transcriber.isAvailable();
+    notifyListeners();
+  }
+
+  bool get modelLoaded => _analyzer.isLoaded;
+  String get computeBackend => _analyzer.computeBackend;
+
+  int get selectedItemCount =>
+      scannedItems.where((item) => item.selected).length;
+  int get excludedItemCount => scannedItems.length - selectedItemCount;
+
+  Future<void> loadModel() async {
+    final modelPath = await modelManager.modelPath();
+    final mmprojPath = await modelManager.mmprojPath();
+
+    await _analyzer.loadModel(
+      modelPath: modelPath,
+      mmprojPath: mmprojPath,
+      onProgress: (p) {
+        progress = p;
+        final backend = _analyzer.computeBackend;
+        final backendSuffix = backend == 'CPU' ? '' : ' ($backend)';
+        statusMessage = 'AI 모델 로딩 중$backendSuffix... ${(p * 100).toInt()}%';
+        notifyListeners();
+      },
+    );
+    notifyListeners();
+  }
+
+  Future<void> scanFolder(String folderPath) async {
+    status = AppStatus.scanning;
+    statusMessage = '사진 필터링 중...';
+    progress = 0.0;
+    errorMessage = null;
+    scannedItems = [];
+    analyses = [];
+    editPlan = null;
+    editPlanEditor = null;
+    outputPath = null;
+    notifyListeners();
+
+    try {
+      scannedItems = await _scanner.scanFolder(folderPath);
+      if (scannedItems.isEmpty) {
+        throw Exception('폴더에 사진/영상이 없습니다.');
+      }
+      status = AppStatus.idle;
+      progress = 0.0;
+      statusMessage = '선택된 미디어 $selectedItemCount개';
+      notifyListeners();
+    } catch (e) {
+      status = AppStatus.error;
+      errorMessage = e.toString();
+      notifyListeners();
+    }
+  }
+
+  void setItemSelected(String path, bool selected) {
+    scannedItems = scannedItems
+        .map(
+          (item) => item.path == path
+              ? item.copyWith(selected: selected, clearFilterReason: selected)
+              : item,
+        )
+        .toList();
+    notifyListeners();
+  }
+
+  void setItemPinned(String path, bool pinned) {
+    scannedItems = scannedItems
+        .map(
+          (item) => item.path == path
+              ? item.copyWith(
+                  pinned: pinned,
+                  selected: true,
+                  clearFilterReason: pinned,
+                )
+              : item,
+        )
+        .toList();
+    notifyListeners();
+  }
+
+  Future<void> runPipeline(String folderPath) async {
+    try {
+      errorMessage = null;
+
+      if (scannedItems.isEmpty) {
+        status = AppStatus.scanning;
+        statusMessage = '사진 필터링 중...';
+        progress = 0.0;
+        notifyListeners();
+
+        scannedItems = await _scanner.scanFolder(folderPath);
+      }
+      if (scannedItems.isEmpty) {
+        throw Exception('폴더에 사진/영상이 없습니다.');
+      }
+
+      final selectedItems = scannedItems
+          .where((item) => item.selected)
+          .toList();
+      if (selectedItems.isEmpty) {
+        throw Exception('선택된 사진/영상이 없습니다.');
+      }
+
+      // 2. Analyze
+      status = AppStatus.analyzing;
+      analyses = [];
+      notifyListeners();
+
+      for (var i = 0; i < selectedItems.length; i++) {
+        final item = selectedItems[i];
+        statusMessage =
+            'AI 분석 중 ${i + 1}/${selectedItems.length}: ${item.name}';
+        progress = i / selectedItems.length;
+        notifyListeners();
+
+        if (item.type == MediaType.video) {
+          final samples = item.duration == null
+              ? <FrameSample>[]
+              : await _extractor.extractSamples(item.path, item.duration!);
+          if (samples.isNotEmpty) {
+            ClipAnalysis? best;
+            FrameSample? bestSample;
+
+            for (var j = 0; j < samples.length; j++) {
+              statusMessage =
+                  'AI 분석 중 ${i + 1}/${selectedItems.length}: ${item.name} (${j + 1}/${samples.length})';
+              notifyListeners();
+
+              final sample = samples[j];
+              final analysis = await _analyzer.analyzeClip(
+                item,
+                thumbnailPath: sample.path,
+              );
+              if (best == null || analysis.score > best.score) {
+                best = analysis;
+                bestSample = sample;
+              }
+            }
+
+            final analysis = best!.copyWith(
+              highlightStart: bestSample!.offset,
+              sampleCount: samples.length,
+              thumbnailPath: bestSample.path,
+            );
+            analyses.add(analysis);
+            continue;
+          }
+        }
+
+        final analysis = await _analyzer.analyzeClip(item);
+        analysis.thumbnailPath = item.path;
+        analyses.add(analysis);
+      }
+
+      // 2b. Audio highlight detection for video clips
+      final videoAnalyses = analyses
+          .where((a) => a.item.type == MediaType.video)
+          .toList();
+      for (var i = 0; i < videoAnalyses.length; i++) {
+        final a = videoAnalyses[i];
+        statusMessage =
+            '오디오 분석 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
+        notifyListeners();
+        final audioTs = await _audioAnalyzer.detectHighlight(a.item.path);
+        if (audioTs != null) {
+          final idx = analyses.indexOf(a);
+          analyses[idx] = a.copyWith(audioHighlightStart: audioTs);
+        }
+      }
+
+      // 2c. Whisper 자막 생성 (활성화된 경우, 비디오 클립만)
+      if (_subtitleEnabled) {
+        for (var i = 0; i < videoAnalyses.length; i++) {
+          final a = analyses[analyses.indexWhere(
+            (x) => x.item.path == videoAnalyses[i].item.path,
+          )];
+          statusMessage =
+              '자막 생성 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
+          notifyListeners();
+          final segments = await _transcriber.transcribe(
+            a.item.path,
+            language: _subtitleLanguage,
+          );
+          if (segments.isNotEmpty) {
+            final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
+            analyses[idx] = analyses[idx].copyWith(subtitles: segments);
+          }
+        }
+      }
+
+      // 3. Story plan
+      status = AppStatus.planning;
+      statusMessage = '스토리 구성 중...';
+      progress = 0.9;
+      notifyListeners();
+
+      // 핀된 항목은 AI 점수 무시하고 강제 포함
+      final usable = analyses
+          .where((a) => a.isUsable || a.item.pinned)
+          .toList();
+      final story = await _analyzer.generateStory(usable);
+      editPlan = _decider.decide(
+        analyses: analyses,
+        story: story,
+        targetDuration: targetDuration,
+      );
+      editPlanEditor = EditPlanEditor.from(editPlan!);
+
+      // 4. Render
+      status = AppStatus.rendering;
+      notifyListeners();
+
+      outputPath = await _renderer.render(
+        editPlan!,
+        bgmPath: _bgmPath,
+        bgmStartOffset: bgmStartOffset,
+        keepOriginalAudio: _keepOriginalAudio,
+        aspectRatio: aspectRatio,
+        stabilizationEnabled: _stabilizationEnabled,
+        stabilizationSmoothness: _stabilizationSmoothness,
+        onProgress: (p, msg) {
+          progress = p;
+          statusMessage = msg;
+          notifyListeners();
+        },
+      );
+
+      status = AppStatus.done;
+      statusMessage = '완성!';
+      notifyListeners();
+    } catch (e) {
+      status = AppStatus.error;
+      errorMessage = e.toString();
+      notifyListeners();
+    }
+  }
+
+  void reorderClip(int oldIndex, int newIndex) {
+    editPlanEditor?.reorder(oldIndex, newIndex);
+    notifyListeners();
+  }
+
+  void removeClip(int index) {
+    editPlanEditor?.remove(index);
+    notifyListeners();
+  }
+
+  void trimClip(int index, Duration start, Duration duration) {
+    editPlanEditor?.trimClip(index, start, duration);
+    notifyListeners();
+  }
+
+  void beginRerender(EditPlan updatedPlan) {
+    editPlan = updatedPlan;
+    editPlanEditor = EditPlanEditor.from(updatedPlan);
+    status = AppStatus.rendering;
+    outputPath = null;
+    errorMessage = null;
+    progress = 0.0;
+    statusMessage = '렌더링 준비 중...';
+    notifyListeners();
+    _doRender();
+  }
+
+  Future<void> _doRender() async {
+    try {
+      outputPath = await _renderer.render(
+        editPlan!,
+        bgmPath: _bgmPath,
+        bgmStartOffset: bgmStartOffset,
+        keepOriginalAudio: _keepOriginalAudio,
+        aspectRatio: aspectRatio,
+        stabilizationEnabled: _stabilizationEnabled,
+        stabilizationSmoothness: _stabilizationSmoothness,
+        onProgress: (p, msg) {
+          progress = p;
+          statusMessage = msg;
+          notifyListeners();
+        },
+      );
+      status = AppStatus.done;
+      statusMessage = '완성!';
+      notifyListeners();
+    } catch (e) {
+      status = AppStatus.error;
+      errorMessage = e.toString();
+      notifyListeners();
+    }
+  }
+
+  void reset() {
+    status = AppStatus.idle;
+    progress = 0.0;
+    statusMessage = '';
+    errorMessage = null;
+    scannedItems = [];
+    analyses = [];
+    editPlan = null;
+    editPlanEditor = null;
+    outputPath = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _analyzer.dispose();
+    super.dispose();
+  }
+}

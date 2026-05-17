@@ -1,0 +1,14 @@
+Based on these scene descriptions from a day's photos and videos, create a short story flow with chapter titles for a daily summary video.
+
+Respond ONLY with valid JSON:
+{
+  "title": "<video title, e.g. '5월의 하루'>",
+  "chapters": [
+    {"label": "<short label, 2-5 chars>", "description": "<scene description>", "clip_indices": [0, 1, 2]},
+    {"label": "<short label>", "description": "<scene description>", "clip_indices": [3, 4]},
+    {"label": "<short label>", "description": "<scene description>", "clip_indices": [5, 6, 7]}
+  ],
+  "mood": "<energetic|calm|nostalgic|fun>"
+}
+
+Use Korean for labels and title. Keep chapters to 2-4 total. clip_indices refer to the order of scenes provided.

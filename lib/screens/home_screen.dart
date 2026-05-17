@@ -1,0 +1,851 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:provider/provider.dart';
+import '../models/clip_analysis.dart';
+import '../services/app_state.dart';
+import '../services/renderer.dart';
+import 'progress_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  String? _selectedFolder;
+  Duration _targetDuration = const Duration(seconds: 60);
+  VideoAspectRatio _aspectRatio = VideoAspectRatio.portrait;
+  final _bgmStartController = TextEditingController(text: '0');
+
+  @override
+  void dispose() {
+    _bgmStartController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF1A1A2E),
+        title: const Text('AutoVlog', style: TextStyle(color: Colors.white)),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 600),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              children: [
+                _FolderPicker(
+                  selectedPath: _selectedFolder,
+                  onTap: _pickFolder,
+                ),
+                const SizedBox(height: 20),
+                const _AutoSelectionPanel(),
+                const SizedBox(height: 24),
+                _AudioPanel(bgmStartController: _bgmStartController),
+                const SizedBox(height: 24),
+                const _SubtitlePanel(),
+                const SizedBox(height: 24),
+                const _StabilizationPanel(),
+                const SizedBox(height: 24),
+                _DurationSelector(
+                  value: _targetDuration,
+                  onChange: (d) => setState(() => _targetDuration = d),
+                ),
+                const SizedBox(height: 24),
+                _AspectRatioSelector(
+                  value: _aspectRatio,
+                  onChange: (ratio) => setState(() => _aspectRatio = ratio),
+                ),
+                const SizedBox(height: 40),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.deepPurple,
+                      padding: const EdgeInsets.symmetric(vertical: 18),
+                    ),
+                    onPressed: _canStart(context) ? _startPipeline : null,
+                    icon: const Icon(Icons.auto_awesome),
+                    label: const Text(
+                      '자동 편집 시작',
+                      style: TextStyle(fontSize: 16),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _canStart(BuildContext context) {
+    final state = context.watch<AppState>();
+    return _selectedFolder != null &&
+        state.status != AppStatus.scanning &&
+        state.selectedItemCount > 0;
+  }
+
+  Future<void> _pickFolder() async {
+    final path = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: '사진/영상 폴더 선택',
+    );
+    if (path != null) {
+      setState(() => _selectedFolder = path);
+      if (!mounted) return;
+      await context.read<AppState>().scanFolder(path);
+    }
+  }
+
+
+  void _startPipeline() {
+    final state = context.read<AppState>();
+    state.targetDuration = _targetDuration;
+    state.aspectRatio = _aspectRatio;
+    final bgmSecs = int.tryParse(_bgmStartController.text) ?? 0;
+    state.bgmStartOffset = Duration(seconds: bgmSecs.clamp(0, 3600));
+
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const ProgressScreen()));
+
+    state.runPipeline(_selectedFolder!);
+  }
+}
+
+class _AutoSelectionPanel extends StatelessWidget {
+  const _AutoSelectionPanel();
+
+  static String _dateKey(DateTime? dt) {
+    if (dt == null) return '0000-00-00';
+    return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+  }
+
+  static String _dateLabel(String key) {
+    if (key == '0000-00-00') return '날짜 미상';
+    final parts = key.split('-');
+    return '${parts[0]}년 ${int.parse(parts[1])}월 ${int.parse(parts[2])}일';
+  }
+
+  // Returns flat list of either String (date header) or MediaItem.
+  static List<Object> _buildRows(List<MediaItem> items) {
+    final rows = <Object>[];
+    String? lastKey;
+    for (final item in items) {
+      final key = _dateKey(item.takenAt);
+      if (key != lastKey) {
+        rows.add(key);
+        lastKey = key;
+      }
+      rows.add(item);
+    }
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final items = state.scannedItems;
+
+    if (state.status == AppStatus.scanning) {
+      return const _PanelShell(
+        child: Column(
+          children: [
+            LinearProgressIndicator(
+              minHeight: 6,
+              backgroundColor: Color(0xFF2A2A2A),
+              valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+            ),
+            SizedBox(height: 12),
+            Text(
+              '흔들린 사진과 중복 사진을 거르는 중...',
+              style: TextStyle(color: Colors.white70),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (items.isEmpty) {
+      return const _PanelShell(
+        child: Text(
+          '폴더를 선택하면 사용할 사진/영상만 자동으로 체크됩니다.',
+          style: TextStyle(color: Colors.white54, fontSize: 13),
+        ),
+      );
+    }
+
+    final rows = _buildRows(items);
+
+    return _PanelShell(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '자동 선택 ${state.selectedItemCount}개 / 제외 ${state.excludedItemCount}개',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              Text(
+                '${items.length}개',
+                style: TextStyle(color: Colors.grey[500], fontSize: 12),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 280),
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: rows.length,
+              itemBuilder: (context, index) {
+                final row = rows[index];
+                if (row is String) {
+                  return _DateHeader(label: _dateLabel(row));
+                }
+                final item = row as MediaItem;
+                final isLast = index == rows.length - 1 || rows[index + 1] is String;
+                return Column(
+                  children: [
+                    _MediaCheckTile(item: item),
+                    if (!isLast) const Divider(height: 1, color: Color(0xFF2A2A2A)),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DateHeader extends StatelessWidget {
+  final String label;
+  const _DateHeader({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 4),
+      child: Row(
+        children: [
+          const Icon(Icons.calendar_today, size: 12, color: Colors.deepPurpleAccent),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.deepPurpleAccent,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Container(height: 1, color: const Color(0xFF2A2A2A))),
+        ],
+      ),
+    );
+  }
+}
+
+class _MediaCheckTile extends StatelessWidget {
+  final MediaItem item;
+
+  const _MediaCheckTile({required this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = !item.selected && !item.pinned;
+    return CheckboxListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      value: item.selected,
+      activeColor: item.pinned ? Colors.amber : Colors.deepPurple,
+      onChanged: (value) {
+        context.read<AppState>().setItemSelected(item.path, value ?? false);
+      },
+      title: GestureDetector(
+        onTap: () => OpenFilex.open(item.path),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                item.name,
+                style: TextStyle(
+                  color: muted ? Colors.grey[600] : Colors.white70,
+                  fontSize: 13,
+                  decoration: TextDecoration.underline,
+                  decorationColor: muted ? Colors.grey[700] : Colors.white38,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (item.qualityScore != null && item.type == MediaType.photo)
+              _QualityBadge(score: item.qualityScore!),
+          ],
+        ),
+      ),
+      subtitle: item.pinned
+          ? const Text(
+              '핀 고정 — AI 점수 무시',
+              style: TextStyle(color: Colors.amber, fontSize: 11),
+            )
+          : item.filterReason == null
+          ? Text(
+              item.type == MediaType.photo ? '사진' : '영상',
+              style: TextStyle(color: Colors.grey[600], fontSize: 11),
+            )
+          : Text(
+              item.filterReason!,
+              style: const TextStyle(color: Colors.orangeAccent, fontSize: 11),
+              overflow: TextOverflow.ellipsis,
+            ),
+      secondary: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onTap: () {
+              context.read<AppState>().setItemPinned(item.path, !item.pinned);
+            },
+            child: Icon(
+              item.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+              color: item.pinned ? Colors.amber : Colors.grey[600],
+              size: 18,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Icon(
+            item.type == MediaType.photo ? Icons.image : Icons.movie,
+            color: muted ? Colors.grey[700] : Colors.white70,
+          ),
+        ],
+      ),
+      controlAffinity: ListTileControlAffinity.leading,
+    );
+  }
+}
+
+class _QualityBadge extends StatelessWidget {
+  final double score;
+
+  const _QualityBadge({required this.score});
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (score * 100).round();
+    final color = pct >= 70
+        ? Colors.green[400]!
+        : pct >= 40
+        ? Colors.orange[400]!
+        : Colors.red[400]!;
+    return Container(
+      margin: const EdgeInsets.only(left: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+      ),
+      child: Text(
+        '$pct',
+        style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+}
+
+class _PanelShell extends StatelessWidget {
+  final Widget child;
+
+  const _PanelShell({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFF2A2A2A)),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _AspectRatioSelector extends StatelessWidget {
+  final VideoAspectRatio value;
+  final ValueChanged<VideoAspectRatio> onChange;
+
+  const _AspectRatioSelector({required this.value, required this.onChange});
+
+  @override
+  Widget build(BuildContext context) {
+    final options = [
+      (VideoAspectRatio.landscape, '16:9', '가로'),
+      (VideoAspectRatio.portrait, '9:16', '세로'),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('영상 비율', style: TextStyle(color: Colors.grey[400], fontSize: 13)),
+        const SizedBox(height: 8),
+        Row(
+          children: options.map((opt) {
+            final selected = opt.$1 == value;
+            return Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: GestureDetector(
+                  onTap: () => onChange(opt.$1),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? Colors.deepPurple
+                          : const Color(0xFF1E1E1E),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          opt.$1 == VideoAspectRatio.landscape
+                              ? Icons.crop_landscape
+                              : Icons.crop_portrait,
+                          size: 18,
+                          color: selected ? Colors.white : Colors.grey[500],
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${opt.$2} ${opt.$3}',
+                          style: TextStyle(
+                            color: selected ? Colors.white : Colors.grey[500],
+                            fontSize: 13,
+                            fontWeight: selected
+                                ? FontWeight.bold
+                                : FontWeight.normal,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+}
+
+class _FolderPicker extends StatelessWidget {
+  final String? selectedPath;
+  final VoidCallback onTap;
+
+  const _FolderPicker({required this.selectedPath, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: double.infinity,
+        height: 160,
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E1E),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selectedPath != null ? Colors.deepPurple : Colors.grey[700]!,
+            width: 2,
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              selectedPath != null
+                  ? Icons.folder_open
+                  : Icons.add_photo_alternate,
+              size: 48,
+              color: selectedPath != null
+                  ? Colors.deepPurple
+                  : Colors.grey[600],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              selectedPath != null
+                  ? selectedPath!.split(Platform.pathSeparator).last
+                  : '폴더 선택',
+              style: TextStyle(
+                color: selectedPath != null ? Colors.white : Colors.grey[600],
+                fontSize: 15,
+              ),
+            ),
+            if (selectedPath != null)
+              Text(
+                selectedPath!,
+                style: TextStyle(color: Colors.grey[600], fontSize: 11),
+                overflow: TextOverflow.ellipsis,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AudioPanel extends StatelessWidget {
+  final TextEditingController bgmStartController;
+
+  const _AudioPanel({required this.bgmStartController});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final hasBgm = state.bgmPath != null;
+
+    return _PanelShell(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.volume_up, size: 16, color: Colors.white70),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  '소리 설정',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const Expanded(
+                child: Text('원본 영상 소리 유지', style: TextStyle(color: Colors.white70, fontSize: 13)),
+              ),
+              Switch(
+                value: state.keepOriginalAudio,
+                activeThumbColor: Colors.deepPurple,
+                onChanged: state.setKeepOriginalAudio,
+              ),
+            ],
+          ),
+          const Divider(height: 16, color: Color(0xFF2A2A2A)),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  hasBgm
+                      ? state.bgmPath!.split(Platform.pathSeparator).last
+                      : 'BGM 없음',
+                  style: TextStyle(
+                    color: hasBgm ? Colors.white : Colors.grey[600],
+                    fontSize: 13,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton.icon(
+                onPressed: () async {
+                  final result = await FilePicker.platform.pickFiles(
+                    type: FileType.audio,
+                    dialogTitle: 'BGM 선택',
+                  );
+                  if (result != null && result.files.single.path != null) {
+                    state.setBgmPath(result.files.single.path);
+                  }
+                },
+                icon: Icon(hasBgm ? Icons.music_note : Icons.add, size: 16, color: Colors.white70),
+                label: Text(hasBgm ? 'BGM 변경' : 'BGM 추가', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+              ),
+              if (hasBgm)
+                GestureDetector(
+                  onTap: () => state.setBgmPath(null),
+                  child: const Icon(Icons.close, size: 16, color: Colors.grey),
+                ),
+            ],
+          ),
+          if (hasBgm) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Text('BGM 시작 위치', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 64,
+                  child: TextField(
+                    controller: bgmStartController,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      filled: true,
+                      fillColor: Color(0xFF2A2A2A),
+                      border: OutlineInputBorder(borderSide: BorderSide.none),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Text('초', style: TextStyle(color: Colors.white54, fontSize: 13)),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SubtitlePanel extends StatefulWidget {
+  const _SubtitlePanel();
+
+  @override
+  State<_SubtitlePanel> createState() => _SubtitlePanelState();
+}
+
+class _SubtitlePanelState extends State<_SubtitlePanel> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<AppState>().checkWhisper();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final available = state.whisperAvailable;
+
+    return _PanelShell(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.closed_caption, size: 16, color: Colors.white70),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  '자동 자막',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Switch(
+                value: state.subtitleEnabled,
+                activeThumbColor: Colors.deepPurple,
+                onChanged: available ? state.setSubtitleEnabled : null,
+              ),
+            ],
+          ),
+          if (!available)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'whisper 또는 faster-whisper CLI가 설치되어 있지 않습니다.',
+                style: TextStyle(color: Colors.orangeAccent, fontSize: 11),
+              ),
+            ),
+          if (state.subtitleEnabled) ...[
+            const Divider(height: 16, color: Color(0xFF2A2A2A)),
+            Row(
+              children: [
+                const Text('언어', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const SizedBox(width: 12),
+                _LangChip(label: '한국어', value: 'ko', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                const SizedBox(width: 6),
+                _LangChip(label: 'English', value: 'en', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                const SizedBox(width: 6),
+                _LangChip(label: '自動', value: 'auto', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LangChip extends StatelessWidget {
+  final String label;
+  final String value;
+  final String group;
+  final ValueChanged<String> onTap;
+
+  const _LangChip({
+    required this.label,
+    required this.value,
+    required this.group,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = value == group;
+    return GestureDetector(
+      onTap: () => onTap(value),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? Colors.deepPurple : const Color(0xFF2A2A2A),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.white : Colors.grey[400],
+            fontSize: 12,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StabilizationPanel extends StatelessWidget {
+  const _StabilizationPanel();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    return _PanelShell(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.videocam_sharp, size: 16, color: Colors.white70),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  '손떨림 보정 (Gyroflow)',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Switch(
+                value: state.stabilizationEnabled,
+                activeThumbColor: Colors.deepPurple,
+                onChanged: state.setStabilizationEnabled,
+              ),
+            ],
+          ),
+          if (state.stabilizationEnabled) ...[
+            const Divider(height: 16, color: Color(0xFF2A2A2A)),
+            Row(
+              children: [
+                const Text('부드러움', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                Expanded(
+                  child: Slider(
+                    value: state.stabilizationSmoothness,
+                    min: 0.1,
+                    max: 1.0,
+                    divisions: 9,
+                    activeColor: Colors.deepPurple,
+                    label: '${(state.stabilizationSmoothness * 100).toInt()}%',
+                    onChanged: state.setStabilizationSmoothness,
+                  ),
+                ),
+                SizedBox(
+                  width: 32,
+                  child: Text(
+                    '${(state.stabilizationSmoothness * 100).toInt()}%',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    textAlign: TextAlign.right,
+                  ),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                '값이 높을수록 더 안정적이지만 화면 가장자리가 잘릴 수 있습니다.',
+                style: TextStyle(color: Colors.grey, fontSize: 11),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DurationSelector extends StatelessWidget {
+  final Duration value;
+  final ValueChanged<Duration> onChange;
+
+  const _DurationSelector({required this.value, required this.onChange});
+
+  @override
+  Widget build(BuildContext context) {
+    final options = [
+      (const Duration(seconds: 30), '30초'),
+      (const Duration(seconds: 60), '1분'),
+      (const Duration(seconds: 90), '1분 30초'),
+      (const Duration(minutes: 2), '2분'),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('목표 길이', style: TextStyle(color: Colors.grey[400], fontSize: 13)),
+        const SizedBox(height: 8),
+        Row(
+          children: options.map((opt) {
+            final selected = opt.$1 == value;
+            return Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: GestureDetector(
+                  onTap: () => onChange(opt.$1),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? Colors.deepPurple
+                          : const Color(0xFF1E1E1E),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      opt.$2,
+                      style: TextStyle(
+                        color: selected ? Colors.white : Colors.grey[500],
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+}

@@ -1,0 +1,274 @@
+import 'dart:io';
+
+enum MediaType { photo, video }
+
+class SubtitleSegment {
+  final Duration start;
+  final Duration end;
+  final String text;
+
+  const SubtitleSegment({
+    required this.start,
+    required this.end,
+    required this.text,
+  });
+}
+
+enum TimeOfDay { morning, afternoon, evening, night, unknown }
+
+class MediaItem {
+  final String path;
+  final MediaType type;
+  final DateTime? takenAt;
+  final Duration? duration; // video only
+  final bool selected;
+  final String? filterReason;
+  final double? qualityScore; // 0.0~1.0, null = 미분석
+  final bool pinned; // true = AI 점수 무시하고 강제 포함
+
+  const MediaItem({
+    required this.path,
+    required this.type,
+    this.takenAt,
+    this.duration,
+    this.selected = true,
+    this.filterReason,
+    this.qualityScore,
+    this.pinned = false,
+  });
+
+  File get file => File(path);
+  String get name => path.split(Platform.pathSeparator).last;
+
+  MediaItem copyWith({
+    String? path,
+    MediaType? type,
+    DateTime? takenAt,
+    Duration? duration,
+    bool? selected,
+    String? filterReason,
+    bool clearFilterReason = false,
+    double? qualityScore,
+    bool? pinned,
+  }) {
+    return MediaItem(
+      path: path ?? this.path,
+      type: type ?? this.type,
+      takenAt: takenAt ?? this.takenAt,
+      duration: duration ?? this.duration,
+      selected: selected ?? this.selected,
+      filterReason: clearFilterReason
+          ? null
+          : filterReason ?? this.filterReason,
+      qualityScore: qualityScore ?? this.qualityScore,
+      pinned: pinned ?? this.pinned,
+    );
+  }
+}
+
+class ClipAnalysis {
+  final MediaItem item;
+  final int score;
+  final List<String> keywords;
+  final String scene;
+  final TimeOfDay timeOfDay;
+  final bool hasPeople;
+  final bool isBlurry;
+  final bool isDark;
+  final Duration? highlightStart;
+  final Duration? audioHighlightStart;
+  final int sampleCount;
+  String? thumbnailPath;
+  final List<SubtitleSegment> subtitles;
+
+  ClipAnalysis({
+    required this.item,
+    required this.score,
+    required this.keywords,
+    required this.scene,
+    required this.timeOfDay,
+    required this.hasPeople,
+    required this.isBlurry,
+    required this.isDark,
+    this.highlightStart,
+    this.audioHighlightStart,
+    this.sampleCount = 1,
+    this.thumbnailPath,
+    this.subtitles = const [],
+  });
+
+  bool get isUsable => score >= 4 && !isBlurry && !isDark;
+
+  factory ClipAnalysis.fromJson(Map<String, dynamic> json, MediaItem item) {
+    return ClipAnalysis(
+      item: item,
+      score: (json['score'] as num?)?.toInt() ?? 5,
+      keywords: List<String>.from(json['keywords'] ?? []),
+      scene: json['scene'] as String? ?? '',
+      timeOfDay: _parseTimeOfDay(json['time_of_day'] as String?),
+      hasPeople: json['has_people'] as bool? ?? false,
+      isBlurry: json['is_blurry'] as bool? ?? false,
+      isDark: json['is_dark'] as bool? ?? false,
+    );
+  }
+
+  ClipAnalysis copyWith({
+    int? score,
+    List<String>? keywords,
+    String? scene,
+    TimeOfDay? timeOfDay,
+    bool? hasPeople,
+    bool? isBlurry,
+    bool? isDark,
+    Duration? highlightStart,
+    Duration? audioHighlightStart,
+    int? sampleCount,
+    String? thumbnailPath,
+    List<SubtitleSegment>? subtitles,
+  }) {
+    return ClipAnalysis(
+      item: item,
+      score: score ?? this.score,
+      keywords: keywords ?? this.keywords,
+      scene: scene ?? this.scene,
+      timeOfDay: timeOfDay ?? this.timeOfDay,
+      hasPeople: hasPeople ?? this.hasPeople,
+      isBlurry: isBlurry ?? this.isBlurry,
+      isDark: isDark ?? this.isDark,
+      highlightStart: highlightStart ?? this.highlightStart,
+      audioHighlightStart: audioHighlightStart ?? this.audioHighlightStart,
+      sampleCount: sampleCount ?? this.sampleCount,
+      thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      subtitles: subtitles ?? this.subtitles,
+    );
+  }
+
+  static TimeOfDay _parseTimeOfDay(String? value) {
+    switch (value) {
+      case 'morning':
+        return TimeOfDay.morning;
+      case 'afternoon':
+        return TimeOfDay.afternoon;
+      case 'evening':
+        return TimeOfDay.evening;
+      case 'night':
+        return TimeOfDay.night;
+      default:
+        return TimeOfDay.unknown;
+    }
+  }
+}
+
+class StoryChapter {
+  final String label;
+  final String description;
+  final List<int> clipIndices;
+
+  const StoryChapter({
+    required this.label,
+    required this.description,
+    required this.clipIndices,
+  });
+
+  factory StoryChapter.fromJson(Map<String, dynamic> json) {
+    return StoryChapter(
+      label: json['label'] as String? ?? '',
+      description: json['description'] as String? ?? '',
+      clipIndices: List<int>.from(json['clip_indices'] ?? []),
+    );
+  }
+}
+
+class StoryPlan {
+  final String title;
+  final List<StoryChapter> chapters;
+  final String mood;
+
+  const StoryPlan({
+    required this.title,
+    required this.chapters,
+    required this.mood,
+  });
+
+  factory StoryPlan.fromJson(Map<String, dynamic> json) {
+    return StoryPlan(
+      title: json['title'] as String? ?? '오늘의 하루',
+      chapters:
+          (json['chapters'] as List<dynamic>?)
+              ?.map((c) => StoryChapter.fromJson(c as Map<String, dynamic>))
+              .toList() ??
+          [],
+      mood: json['mood'] as String? ?? 'calm',
+    );
+  }
+}
+
+class EditPlan {
+  final List<EditClip> clips;
+  final StoryPlan story;
+  final Duration targetDuration;
+
+  const EditPlan({
+    required this.clips,
+    required this.story,
+    required this.targetDuration,
+  });
+
+  List<ClipAnalysis> get selectedClips => clips.map((c) => c.analysis).toList();
+}
+
+class EditClip {
+  final ClipAnalysis analysis;
+  final Duration start;
+  final Duration duration;
+
+  const EditClip({
+    required this.analysis,
+    required this.start,
+    required this.duration,
+  });
+
+  EditClip copyWith({Duration? start, Duration? duration}) {
+    return EditClip(
+      analysis: analysis,
+      start: start ?? this.start,
+      duration: duration ?? this.duration,
+    );
+  }
+}
+
+class EditPlanEditor {
+  List<EditClip> clips;
+  final StoryPlan story;
+  final Duration targetDuration;
+
+  EditPlanEditor({
+    required List<EditClip> clips,
+    required this.story,
+    required this.targetDuration,
+  }) : clips = List.of(clips);
+
+  factory EditPlanEditor.from(EditPlan plan) => EditPlanEditor(
+        clips: plan.clips,
+        story: plan.story,
+        targetDuration: plan.targetDuration,
+      );
+
+  void reorder(int oldIndex, int newIndex) {
+    if (newIndex > oldIndex) newIndex--;
+    final clip = clips.removeAt(oldIndex);
+    clips.insert(newIndex, clip);
+  }
+
+  void remove(int index) => clips.removeAt(index);
+
+  void trimClip(int index, Duration start, Duration duration) {
+    clips[index] = clips[index].copyWith(start: start, duration: duration);
+  }
+
+  EditPlan toEditPlan() => EditPlan(
+        clips: List.unmodifiable(clips),
+        story: story,
+        targetDuration: targetDuration,
+      );
+}
