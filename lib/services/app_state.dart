@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/clip_analysis.dart';
 import '../services/ai_analyzer.dart';
+import '../services/analysis_cache.dart';
 import '../services/edit_decision.dart';
 import '../services/frame_extractor.dart';
 import '../services/media_scanner.dart';
@@ -27,6 +28,7 @@ class AppState extends ChangeNotifier {
 
   final _scanner = MediaScanner();
   final _analyzer = AiAnalyzer();
+  final _analysisCache = AnalysisCache();
   final _extractor = FrameExtractor();
   final _audioAnalyzer = AudioAnalyzer();
   final _motionAnalyzer = MotionAnalyzer();
@@ -263,6 +265,7 @@ class AppState extends ChangeNotifier {
       // 2. Analyze
       status = AppStatus.analyzing;
       analyses = [];
+      final sampleOffsetsByPath = <String, List<Duration>>{};
       notifyListeners();
 
       for (var i = 0; i < selectedItems.length; i++) {
@@ -276,6 +279,16 @@ class AppState extends ChangeNotifier {
           final samples = item.duration == null
               ? <FrameSample>[]
               : await _extractor.extractSamples(item.path, item.duration!);
+          final sampleOffsets = samples.map((s) => s.offset).toList();
+          sampleOffsetsByPath[item.path] = sampleOffsets;
+          final cached = await _analysisCache.read(
+            item,
+            sampleOffsets: sampleOffsets,
+          );
+          if (cached != null) {
+            analyses.add(cached);
+            continue;
+          }
           if (samples.isNotEmpty) {
             final sampleAnalyses = <ClipAnalysis>[];
             FrameSample? bestSample;
@@ -306,13 +319,21 @@ class AppState extends ChangeNotifier {
               bestSample!,
             );
             analyses.add(analysis);
+            await _analysisCache.write(analysis, sampleOffsets: sampleOffsets);
             continue;
           }
         }
 
+        sampleOffsetsByPath[item.path] = const [];
+        final cached = await _analysisCache.read(item, sampleOffsets: const []);
+        if (cached != null) {
+          analyses.add(cached);
+          continue;
+        }
         final analysis = await _analyzer.analyzeClip(item);
         analysis.thumbnailPath = item.path;
         analyses.add(analysis);
+        await _analysisCache.write(analysis, sampleOffsets: const []);
       }
 
       // 2b. Audio highlight detection for video clips
@@ -324,10 +345,15 @@ class AppState extends ChangeNotifier {
         statusMessage =
             '오디오 분석 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
         notifyListeners();
+        if (a.audioHighlightStart != null) continue;
         final audioTs = await _audioAnalyzer.detectHighlight(a.item.path);
         if (audioTs != null) {
           final idx = analyses.indexOf(a);
           analyses[idx] = a.copyWith(audioHighlightStart: audioTs);
+          await _analysisCache.write(
+            analyses[idx],
+            sampleOffsets: sampleOffsetsByPath[a.item.path] ?? const [],
+          );
         }
       }
 
@@ -337,12 +363,24 @@ class AppState extends ChangeNotifier {
         statusMessage =
             '모션 분석 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
         notifyListeners();
+        final currentIdx = analyses.indexWhere(
+          (x) => x.item.path == a.item.path,
+        );
+        if (currentIdx >= 0 &&
+            analyses[currentIdx].motionScore != null &&
+            analyses[currentIdx].shakeScore != null) {
+          continue;
+        }
         try {
           final score = await _motionAnalyzer.analyze(a.item.path);
           final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
           analyses[idx] = analyses[idx].copyWith(
             motionScore: score.motionScore,
             shakeScore: score.shakeScore,
+          );
+          await _analysisCache.write(
+            analyses[idx],
+            sampleOffsets: sampleOffsetsByPath[a.item.path] ?? const [],
           );
         } catch (_) {
           // motionScore stays null → edit_decision falls back to score-only
@@ -366,6 +404,10 @@ class AppState extends ChangeNotifier {
           if (segments.isNotEmpty) {
             final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
             analyses[idx] = analyses[idx].copyWith(subtitles: segments);
+            await _analysisCache.write(
+              analyses[idx],
+              sampleOffsets: sampleOffsetsByPath[a.item.path] ?? const [],
+            );
           }
         }
       }

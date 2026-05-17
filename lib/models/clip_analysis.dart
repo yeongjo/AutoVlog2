@@ -12,6 +12,20 @@ class SubtitleSegment {
     required this.end,
     required this.text,
   });
+
+  factory SubtitleSegment.fromJson(Map<String, dynamic> json) {
+    return SubtitleSegment(
+      start: Duration(milliseconds: (json['start_ms'] as num?)?.toInt() ?? 0),
+      end: Duration(milliseconds: (json['end_ms'] as num?)?.toInt() ?? 0),
+      text: json['text'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'start_ms': start.inMilliseconds,
+    'end_ms': end.inMilliseconds,
+    'text': text,
+  };
 }
 
 enum TimeOfDay { morning, afternoon, evening, night, unknown }
@@ -123,8 +137,38 @@ class ClipAnalysis {
       isBlurry: json['is_blurry'] as bool? ?? false,
       isDark: json['is_dark'] as bool? ?? false,
       photoQuality: (json['photo_quality'] as num?)?.toInt() ?? 0,
+      highlightStart: _durationFromMs(json['highlight_start_ms']),
+      audioHighlightStart: _durationFromMs(json['audio_highlight_start_ms']),
+      sampleCount: (json['sample_count'] as num?)?.toInt() ?? 1,
+      sampleScenes: List<String>.from(json['sample_scenes'] ?? []),
+      thumbnailPath: json['thumbnail_path'] as String?,
+      subtitles: (json['subtitles'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(SubtitleSegment.fromJson)
+          .toList(),
+      motionScore: (json['motion_score'] as num?)?.toDouble(),
+      shakeScore: (json['shake_score'] as num?)?.toDouble(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+    'score': score,
+    'keywords': keywords,
+    'scene': scene,
+    'time_of_day': timeOfDay.name,
+    'has_people': hasPeople,
+    'is_blurry': isBlurry,
+    'is_dark': isDark,
+    'photo_quality': photoQuality,
+    'highlight_start_ms': highlightStart?.inMilliseconds,
+    'audio_highlight_start_ms': audioHighlightStart?.inMilliseconds,
+    'sample_count': sampleCount,
+    'sample_scenes': sampleScenes,
+    'thumbnail_path': thumbnailPath,
+    'subtitles': subtitles.map((s) => s.toJson()).toList(),
+    'motion_score': motionScore,
+    'shake_score': shakeScore,
+  };
 
   ClipAnalysis copyWith({
     int? score,
@@ -178,6 +222,11 @@ class ClipAnalysis {
       default:
         return TimeOfDay.unknown;
     }
+  }
+
+  static Duration? _durationFromMs(dynamic value) {
+    final ms = (value as num?)?.toInt();
+    return ms == null ? null : Duration(milliseconds: ms);
   }
 }
 
