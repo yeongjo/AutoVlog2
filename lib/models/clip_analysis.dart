@@ -28,6 +28,25 @@ class SubtitleSegment {
   };
 }
 
+class SpeechHighlight {
+  final Duration start;
+  final double score;
+
+  const SpeechHighlight({required this.start, required this.score});
+
+  factory SpeechHighlight.fromJson(Map<String, dynamic> json) {
+    return SpeechHighlight(
+      start: Duration(milliseconds: (json['start_ms'] as num?)?.toInt() ?? 0),
+      score: ((json['score'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'start_ms': start.inMilliseconds,
+    'score': score,
+  };
+}
+
 enum TimeOfDay { morning, afternoon, evening, night, unknown }
 
 class MediaItem {
@@ -96,6 +115,7 @@ class ClipAnalysis {
   final List<String> sampleScenes;
   String? thumbnailPath;
   final List<SubtitleSegment> subtitles;
+  final SpeechHighlight? speechHighlight;
   // 0.0 = 완전 정지, 1.0 = 변화 많음. null = 미분석
   final double? motionScore;
   // 0.0 = 안정적, 1.0 = 심한 흔들림. null = 미분석
@@ -117,6 +137,7 @@ class ClipAnalysis {
     this.sampleScenes = const [],
     this.thumbnailPath,
     this.subtitles = const [],
+    this.speechHighlight,
     this.motionScore,
     this.shakeScore,
   });
@@ -146,6 +167,11 @@ class ClipAnalysis {
           .whereType<Map<String, dynamic>>()
           .map(SubtitleSegment.fromJson)
           .toList(),
+      speechHighlight: json['speech_highlight'] is Map<String, dynamic>
+          ? SpeechHighlight.fromJson(
+              json['speech_highlight'] as Map<String, dynamic>,
+            )
+          : null,
       motionScore: (json['motion_score'] as num?)?.toDouble(),
       shakeScore: (json['shake_score'] as num?)?.toDouble(),
     );
@@ -166,6 +192,7 @@ class ClipAnalysis {
     'sample_scenes': sampleScenes,
     'thumbnail_path': thumbnailPath,
     'subtitles': subtitles.map((s) => s.toJson()).toList(),
+    'speech_highlight': speechHighlight?.toJson(),
     'motion_score': motionScore,
     'shake_score': shakeScore,
   };
@@ -185,6 +212,7 @@ class ClipAnalysis {
     List<String>? sampleScenes,
     String? thumbnailPath,
     List<SubtitleSegment>? subtitles,
+    SpeechHighlight? speechHighlight,
     double? motionScore,
     double? shakeScore,
   }) {
@@ -204,6 +232,7 @@ class ClipAnalysis {
       sampleScenes: sampleScenes ?? this.sampleScenes,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       subtitles: subtitles ?? this.subtitles,
+      speechHighlight: speechHighlight ?? this.speechHighlight,
       motionScore: motionScore ?? this.motionScore,
       shakeScore: shakeScore ?? this.shakeScore,
     );

@@ -156,7 +156,8 @@ class EditDecision {
     final shakePenalty = (clip.shakeScore ?? 0) * 2.5;
     final peopleBonus = clip.hasPeople ? 0.6 : 0.0;
     final storyBonus = storyNeeded ? 1.0 : 0.0;
-    return clip.score + peopleBonus + storyBonus - shakePenalty;
+    final speechBonus = (clip.speechHighlight?.score ?? 0.0) * 0.8;
+    return clip.score + peopleBonus + storyBonus + speechBonus - shakePenalty;
   }
 
   List<String> _selectionReasons(ClipAnalysis clip, bool storyNeeded) {
@@ -167,6 +168,7 @@ class EditDecision {
     if (storyNeeded) reasons.add('스토리 핵심');
     if ((clip.motionScore ?? 0) >= 0.65) reasons.add('모션 강함');
     if (clip.audioHighlightStart != null) reasons.add('오디오 하이라이트');
+    if (clip.speechHighlight != null) reasons.add('발화 하이라이트');
     if ((clip.shakeScore ?? 0) >= 0.45) reasons.add('흔들림 감점');
     if (clip.item.type == MediaType.video && clip.highlightStart != null) {
       reasons.add('영상 하이라이트');
@@ -251,11 +253,16 @@ class EditDecision {
     // 모션 점수 기반 가중치: 정적 클립 페널티
     // null이면 중립(0.5), 0.0이면 최소, 1.0이면 최대
     final motionWeight = clip.motionScore ?? 0.5;
+    final speechWeight = clip.speechHighlight?.score ?? 0.0;
     final shakePenalty = (clip.shakeScore ?? 0.0) * 0.35;
 
     // 둘 다 낮으면 minDuration에 가깝게 (지루하고 정적인 클립)
-    final combined = (scoreWeight * 0.6 + motionWeight * 0.4 - shakePenalty)
-        .clamp(0.0, 1.0);
+    final combined =
+        (scoreWeight * 0.5 +
+                motionWeight * 0.35 +
+                speechWeight * 0.15 -
+                shakePenalty)
+            .clamp(0.0, 1.0);
     final spanMs = sourceMax.inMilliseconds - minDuration.inMilliseconds;
     return minDuration + Duration(milliseconds: (spanMs * combined).round());
   }
@@ -268,21 +275,30 @@ class EditDecision {
 
     final visual = clip.highlightStart;
     final audio = clip.audioHighlightStart;
+    final speech = clip.speechHighlight;
 
-    // Blend: if both signals present, weight audio 40% / visual 60%.
-    // If only one, use it directly.
+    // Blend nearby visual/audio/speech signals. Distant signals keep visual
+    // priority to avoid jumping away from the sampled scene highlight.
     final Duration center;
-    if (visual != null && audio != null) {
-      final distance = (visual - audio).inMilliseconds.abs();
-      if (distance > 5000) {
-        center = visual;
-      } else {
-        final blended =
-            (visual.inMilliseconds * 0.6 + audio.inMilliseconds * 0.4).round();
-        center = Duration(milliseconds: blended);
-      }
+    final signals = <({Duration start, double weight})>[
+      if (visual != null) (start: visual, weight: 0.50),
+      if (audio != null) (start: audio, weight: 0.30),
+      if (speech != null) (start: speech.start, weight: 0.20 * speech.score),
+    ];
+    if (signals.length > 1) {
+      final anchor = visual ?? audio ?? speech!.start;
+      final nearby = signals
+          .where((s) => (s.start - anchor).inMilliseconds.abs() <= 5000)
+          .toList();
+      final source = nearby.isEmpty ? signals : nearby;
+      final totalWeight = source.fold<double>(0.0, (sum, s) => sum + s.weight);
+      final blended = source.fold<double>(
+        0.0,
+        (sum, s) => sum + s.start.inMilliseconds * s.weight,
+      );
+      center = Duration(milliseconds: (blended / totalWeight).round());
     } else {
-      center = visual ?? audio ?? Duration.zero;
+      center = signals.isEmpty ? Duration.zero : signals.single.start;
     }
 
     final half = Duration(milliseconds: duration.inMilliseconds ~/ 2);

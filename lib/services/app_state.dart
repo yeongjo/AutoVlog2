@@ -403,7 +403,10 @@ class AppState extends ChangeNotifier {
           );
           if (segments.isNotEmpty) {
             final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
-            analyses[idx] = analyses[idx].copyWith(subtitles: segments);
+            analyses[idx] = analyses[idx].copyWith(
+              subtitles: segments,
+              speechHighlight: _speechHighlightFromSubtitles(segments),
+            );
             await _analysisCache.write(
               analyses[idx],
               sampleOffsets: sampleOffsetsByPath[a.item.path] ?? const [],
@@ -584,6 +587,41 @@ class AppState extends ChangeNotifier {
     if (unique.isEmpty) return fallback;
     if (unique.length == 1) return unique.first;
     return '영상 흐름: ${unique.take(4).join(' / ')}';
+  }
+
+  SpeechHighlight? _speechHighlightFromSubtitles(
+    List<SubtitleSegment> segments,
+  ) {
+    SpeechHighlight? best;
+    for (final segment in segments) {
+      final text = segment.text.trim();
+      final durationMs = (segment.end - segment.start).inMilliseconds;
+      if (text.isEmpty || durationMs <= 0) continue;
+
+      final wordCount = RegExp(
+        r"[\p{L}\p{N}]+",
+        unicode: true,
+      ).allMatches(text).length;
+      final density = (wordCount / (durationMs / 1000.0)).clamp(0.0, 4.0) / 4.0;
+      final durationScore = (durationMs / 3500.0).clamp(0.0, 1.0);
+      final emphasis =
+          RegExp(
+            r'!|？|\?|ㅋㅋ|ㅎㅎ|하하|wow|omg|great|nice|대박|진짜|좋아|웃',
+            caseSensitive: false,
+          ).hasMatch(text)
+          ? 0.2
+          : 0.0;
+      final score = (density * 0.55 + durationScore * 0.25 + emphasis).clamp(
+        0.0,
+        1.0,
+      );
+      final midpoint = segment.start + Duration(milliseconds: durationMs ~/ 2);
+      final candidate = SpeechHighlight(start: midpoint, score: score);
+      if (best == null || candidate.score > best.score) {
+        best = candidate;
+      }
+    }
+    return best;
   }
 
   @override

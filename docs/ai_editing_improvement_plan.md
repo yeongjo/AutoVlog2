@@ -21,32 +21,6 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 
 ## Implementation Order
 
-### 3. Subtitle-Based Highlighting
-
-목표:
-
-- Whisper 자막을 단순 오버레이가 아니라 편집 신호로 활용한다.
-- 중요한 발화가 포함된 구간을 하이라이트 후보로 반영한다.
-
-수정 후보:
-
-- `lib/services/whisper_transcriber.dart`
-- `lib/services/app_state.dart`
-- `lib/services/edit_decision.dart`
-- `lib/models/clip_analysis.dart`
-
-작업:
-
-- `ClipAnalysis`에 speech 기반 highlight 후보를 추가한다.
-- 자막 segment 길이, 발화 밀도, 감탄/웃음/키워드 등을 기준으로 점수화한다.
-- speech highlight가 있으면 `_highlightStartFor(...)`에서 visual/audio/speech를 함께 blend한다.
-- 무음 또는 자막 없는 구간은 trim 후보에서 감점한다.
-
-완료 기준:
-
-- 대화 영상에서 실제 발화가 있는 구간이 더 자주 선택된다.
-- 자막이 꺼져 있거나 Whisper가 없으면 기존 동작을 유지한다.
-
 ### 4. Beat Grid Editing
 
 목표:
