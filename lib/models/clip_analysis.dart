@@ -325,18 +325,25 @@ class EditClip {
   final ClipAnalysis analysis;
   final Duration start;
   final Duration duration;
+  final List<String> selectionReasons;
 
   const EditClip({
     required this.analysis,
     required this.start,
     required this.duration,
+    this.selectionReasons = const [],
   });
 
-  EditClip copyWith({Duration? start, Duration? duration}) {
+  EditClip copyWith({
+    Duration? start,
+    Duration? duration,
+    List<String>? selectionReasons,
+  }) {
     return EditClip(
       analysis: analysis,
       start: start ?? this.start,
       duration: duration ?? this.duration,
+      selectionReasons: selectionReasons ?? this.selectionReasons,
     );
   }
 }

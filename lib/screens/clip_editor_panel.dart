@@ -154,9 +154,19 @@ class _ClipCardState extends State<_ClipCard> {
                 ),
               ],
             ),
-            subtitle: Text(
-              _durationLabel(clip.duration),
-              style: TextStyle(color: Colors.grey[500], fontSize: 11),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _durationLabel(clip.duration),
+                    style: TextStyle(color: Colors.grey[500], fontSize: 11),
+                  ),
+                  const SizedBox(height: 6),
+                  _DebugSignals(clip: clip),
+                ],
+              ),
             ),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -220,6 +230,68 @@ class _ClipCardState extends State<_ClipCard> {
     final s = dur.inSeconds;
     final f = (dur.inMilliseconds % 1000) ~/ 100;
     return '$s.$f초';
+  }
+}
+
+class _DebugSignals extends StatelessWidget {
+  final EditClip clip;
+
+  const _DebugSignals({required this.clip});
+
+  @override
+  Widget build(BuildContext context) {
+    final analysis = clip.analysis;
+    final signals = [
+      'AI ${analysis.score}',
+      'motion ${_score(analysis.motionScore)}',
+      'shake ${_score(analysis.shakeScore)}',
+      'samples ${analysis.sampleCount}',
+      'highlight ${_time(clip.start)}',
+    ];
+
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      children: [
+        for (final signal in signals) _DebugChip(label: signal),
+        for (final reason in clip.selectionReasons) _DebugChip(label: reason),
+      ],
+    );
+  }
+
+  String _score(double? value) {
+    if (value == null) return '-';
+    return value.toStringAsFixed(2);
+  }
+
+  String _time(Duration value) {
+    final s = value.inSeconds;
+    final f = (value.inMilliseconds % 1000) ~/ 100;
+    return '$s.$f초';
+  }
+}
+
+class _DebugChip extends StatelessWidget {
+  final String label;
+
+  const _DebugChip({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 140),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: Colors.white10,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(color: Colors.grey[400], fontSize: 10, height: 1.2),
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
   }
 }
 

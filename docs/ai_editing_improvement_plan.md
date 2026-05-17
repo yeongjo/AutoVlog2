@@ -21,67 +21,6 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 
 ## Implementation Order
 
-### 1. Analysis Cache
-
-목표:
-
-- 같은 파일을 반복 분석할 때 AI 프레임 분석, 오디오 분석, 모션 분석을 재사용한다.
-- 이후 개선 실험 속도를 높인다.
-
-수정 후보:
-
-- `lib/services/app_state.dart`
-- 새 파일: `lib/services/analysis_cache.dart`
-- `lib/models/clip_analysis.dart`
-
-작업:
-
-- cache key: file path + modified time + file size + sample offset + analyzer version.
-- cache value:
-  - frame-level `ClipAnalysis`
-  - merged video analysis
-  - `audioHighlightStart`
-  - `motionScore`
-  - `shakeScore`
-  - subtitle segments는 선택적으로 별도 cache.
-- 앱 support directory 아래 JSON 파일로 저장한다.
-- analyzer version 상수로 캐시 무효화를 제어한다.
-
-완료 기준:
-
-- 같은 폴더를 두 번째 실행할 때 AI 분석 호출 수가 줄어든다.
-- 파일이 수정되면 캐시를 쓰지 않는다.
-- 캐시 오류가 있어도 파이프라인 전체가 실패하지 않는다.
-
-### 2. Editing Debug UI
-
-목표:
-
-- 사용자가 왜 해당 클립이 선택됐는지 확인할 수 있게 한다.
-- 이후 알고리즘 개선 효과를 사람이 판단하기 쉽게 만든다.
-
-수정 후보:
-
-- `lib/screens/clip_editor_panel.dart`
-- `lib/models/clip_analysis.dart`
-- `lib/services/edit_decision.dart`
-
-작업:
-
-- 편집 카드에 다음 값을 작게 표시한다.
-  - AI score
-  - motion
-  - shake
-  - sample count
-  - highlight start
-- `EditClip` 또는 별도 metadata에 선택 이유를 저장한다.
-- 예: `고득점`, `사람 등장`, `스토리 핵심`, `흔들림 감점`, `오디오 하이라이트`.
-
-완료 기준:
-
-- 편집 화면에서 각 클립의 주요 분석 신호를 확인할 수 있다.
-- UI가 좁은 화면에서 깨지지 않는다.
-
 ### 3. Subtitle-Based Highlighting
 
 목표:

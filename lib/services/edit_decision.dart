@@ -40,7 +40,8 @@ class EditDecision {
 
     final clips = <EditClip>[];
     var accumulated = Duration.zero;
-    final candidates = _sequenceForStory(usable, story);
+    final storyNeededPaths = _storyNeededPaths(usable, story);
+    final candidates = _sequenceForStory(usable, storyNeededPaths);
 
     for (final clip in candidates) {
       if (accumulated >= targetDuration) break;
@@ -64,7 +65,17 @@ class EditDecision {
           ? _highlightStartFor(clip, clipDuration)
           : Duration.zero;
 
-      clips.add(EditClip(analysis: clip, start: start, duration: clipDuration));
+      clips.add(
+        EditClip(
+          analysis: clip,
+          start: start,
+          duration: clipDuration,
+          selectionReasons: _selectionReasons(
+            clip,
+            storyNeededPaths.contains(clip.item.path),
+          ),
+        ),
+      );
       accumulated += clipDuration;
     }
 
@@ -73,32 +84,20 @@ class EditDecision {
 
   List<ClipAnalysis> _sequenceForStory(
     List<ClipAnalysis> usable,
-    StoryPlan story,
+    Set<String> storyNeededPaths,
   ) {
     if (usable.length <= 2) return usable;
 
-    final pathToIndex = {
-      for (final entry in usable.asMap().entries)
-        entry.value.item.path: entry.key,
-    };
-    final needed = <int>{};
-    for (final chapter in story.chapters) {
-      if (chapter.clipPaths.isNotEmpty) {
-        for (final path in chapter.clipPaths) {
-          final idx = pathToIndex[path];
-          if (idx != null) needed.add(idx);
-        }
-      } else {
-        for (final idx in chapter.clipIndices) {
-          if (idx >= 0 && idx < usable.length) needed.add(idx);
-        }
-      }
-    }
-
     final scored = usable.asMap().entries.toList()
       ..sort((a, b) {
-        final aScore = _storyAwareScore(a.value, needed.contains(a.key));
-        final bScore = _storyAwareScore(b.value, needed.contains(b.key));
+        final aScore = _storyAwareScore(
+          a.value,
+          storyNeededPaths.contains(a.value.item.path),
+        );
+        final bScore = _storyAwareScore(
+          b.value,
+          storyNeededPaths.contains(b.value.item.path),
+        );
         return bScore.compareTo(aScore);
       });
 
@@ -137,11 +136,43 @@ class EditDecision {
     return picked;
   }
 
+  Set<String> _storyNeededPaths(List<ClipAnalysis> usable, StoryPlan story) {
+    final paths = <String>{};
+    for (final chapter in story.chapters) {
+      if (chapter.clipPaths.isNotEmpty) {
+        paths.addAll(chapter.clipPaths.where((path) => path.isNotEmpty));
+      } else {
+        for (final idx in chapter.clipIndices) {
+          if (idx >= 0 && idx < usable.length) {
+            paths.add(usable[idx].item.path);
+          }
+        }
+      }
+    }
+    return paths;
+  }
+
   double _storyAwareScore(ClipAnalysis clip, bool storyNeeded) {
     final shakePenalty = (clip.shakeScore ?? 0) * 2.5;
     final peopleBonus = clip.hasPeople ? 0.6 : 0.0;
     final storyBonus = storyNeeded ? 1.0 : 0.0;
     return clip.score + peopleBonus + storyBonus - shakePenalty;
+  }
+
+  List<String> _selectionReasons(ClipAnalysis clip, bool storyNeeded) {
+    final reasons = <String>[];
+    if (clip.item.pinned) reasons.add('고정 선택');
+    if (clip.score >= 7) reasons.add('고득점');
+    if (clip.hasPeople) reasons.add('사람 등장');
+    if (storyNeeded) reasons.add('스토리 핵심');
+    if ((clip.motionScore ?? 0) >= 0.65) reasons.add('모션 강함');
+    if (clip.audioHighlightStart != null) reasons.add('오디오 하이라이트');
+    if ((clip.shakeScore ?? 0) >= 0.45) reasons.add('흔들림 감점');
+    if (clip.item.type == MediaType.video && clip.highlightStart != null) {
+      reasons.add('영상 하이라이트');
+    }
+    if (reasons.isEmpty) reasons.add('균형 선택');
+    return reasons;
   }
 
   bool _tooSimilar(ClipAnalysis a, ClipAnalysis b) {
