@@ -42,10 +42,11 @@ class EditDecision {
       if (remaining < minClipDuration) break;
 
       var desiredDuration = clip.item.type == MediaType.photo
-          ? photoDuration
+          ? _photoQualityDuration(clip, minClipDuration, photoDuration)
           : _scoreBasedDuration(clip, minClipDuration, maxClipDuration);
-      if (bpm != null && clip.item.type != MediaType.photo) {
-        desiredDuration = _snapToBeat(desiredDuration, bpm, minClipDuration, maxClipDuration);
+      if (bpm != null) {
+        desiredDuration = _snapToBeat(desiredDuration, bpm, minClipDuration,
+            clip.item.type == MediaType.photo ? photoDuration : maxClipDuration);
       }
       final clipDuration = _min(desiredDuration, remaining);
       final start = clip.item.type == MediaType.video
@@ -84,6 +85,28 @@ class EditDecision {
       final db = (b.inMilliseconds - desired.inMilliseconds).abs();
       return da <= db ? a : b;
     });
+  }
+
+  /// 사진 전용 퀄리티 기반 duration.
+  /// score(AI), isBlurry, isDark, hasPeople 반영. motionScore 무시.
+  Duration _photoQualityDuration(
+    ClipAnalysis clip,
+    Duration minDuration,
+    Duration maxDuration,
+  ) {
+    final spanMs = maxDuration.inMilliseconds - minDuration.inMilliseconds;
+    if (spanMs <= 0) return minDuration;
+
+    // 흐리거나 어두우면 최소값 고정
+    if (clip.isBlurry || clip.isDark) return minDuration;
+
+    // photo_quality가 있으면 우선 사용, 없으면 일반 score fallback
+    final rawScore = clip.photoQuality > 0 ? clip.photoQuality : clip.score;
+    final norm = (rawScore.clamp(0, 10)) / 10.0;
+    // 제곱으로 낮은 점수 페널티 강화
+    final quality = norm * norm;
+
+    return minDuration + Duration(milliseconds: (spanMs * quality).round());
   }
 
   Duration _scoreBasedDuration(

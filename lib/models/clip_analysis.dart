@@ -75,6 +75,7 @@ class ClipAnalysis {
   final bool hasPeople;
   final bool isBlurry;
   final bool isDark;
+  final int photoQuality; // 0~10, 사진 전용 photographer 기준 점수
   final Duration? highlightStart;
   final Duration? audioHighlightStart;
   final int sampleCount;
@@ -92,6 +93,7 @@ class ClipAnalysis {
     required this.hasPeople,
     required this.isBlurry,
     required this.isDark,
+    this.photoQuality = 0,
     this.highlightStart,
     this.audioHighlightStart,
     this.sampleCount = 1,
@@ -112,6 +114,7 @@ class ClipAnalysis {
       hasPeople: json['has_people'] as bool? ?? false,
       isBlurry: json['is_blurry'] as bool? ?? false,
       isDark: json['is_dark'] as bool? ?? false,
+      photoQuality: (json['photo_quality'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -123,6 +126,7 @@ class ClipAnalysis {
     bool? hasPeople,
     bool? isBlurry,
     bool? isDark,
+    int? photoQuality,
     Duration? highlightStart,
     Duration? audioHighlightStart,
     int? sampleCount,
@@ -139,6 +143,7 @@ class ClipAnalysis {
       hasPeople: hasPeople ?? this.hasPeople,
       isBlurry: isBlurry ?? this.isBlurry,
       isDark: isDark ?? this.isDark,
+      photoQuality: photoQuality ?? this.photoQuality,
       highlightStart: highlightStart ?? this.highlightStart,
       audioHighlightStart: audioHighlightStart ?? this.audioHighlightStart,
       sampleCount: sampleCount ?? this.sampleCount,
