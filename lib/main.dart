@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
 import 'screens/home_screen.dart';
 import 'screens/model_setup_screen.dart';
 import 'services/app_state.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
   runApp(
     ChangeNotifierProvider(
       create: (_) => AppState(),

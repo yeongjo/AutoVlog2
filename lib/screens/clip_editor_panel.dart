@@ -1,7 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
-import 'package:video_player/video_player.dart';
 import '../models/clip_analysis.dart';
 import '../services/app_state.dart';
 import 'progress_screen.dart';
@@ -177,7 +178,8 @@ class _ClipPreviewSheet extends StatefulWidget {
 }
 
 class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
-  VideoPlayerController? _controller;
+  late final Player _player;
+  late final VideoController _videoCtrl;
   bool _initialized = false;
   bool _looping = false;
 
@@ -187,43 +189,40 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
   @override
   void initState() {
     super.initState();
-    _initController();
+    _player = Player();
+    _videoCtrl = VideoController(_player);
+    _initPlayer();
   }
 
-  Future<void> _initController() async {
-    final ctrl = VideoPlayerController.file(File(widget.clip.analysis.item.path));
-    _controller = ctrl;
-    await ctrl.initialize();
-    await ctrl.seekTo(_trimStart);
-    ctrl.addListener(_onPosition);
+  Future<void> _initPlayer() async {
+    await _player.open(Media(widget.clip.analysis.item.path), play: false);
+    await _player.seek(_trimStart);
+    _player.stream.position.listen(_onPosition);
     if (mounted) {
       setState(() => _initialized = true);
-      await ctrl.play();
+      await _player.play();
     }
   }
 
-  void _onPosition() {
-    final ctrl = _controller;
-    if (ctrl == null || !ctrl.value.isPlaying) return;
-    if (ctrl.value.position >= _trimEnd) {
+  void _onPosition(Duration pos) {
+    if (!_player.state.playing) return;
+    if (pos >= _trimEnd) {
       if (_looping) {
-        ctrl.seekTo(_trimStart);
+        _player.seek(_trimStart);
       } else {
-        ctrl.pause();
+        _player.pause();
       }
     }
   }
 
   @override
   void dispose() {
-    _controller?.removeListener(_onPosition);
-    _controller?.dispose();
+    _player.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = _controller;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
       child: Column(
@@ -238,11 +237,11 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
           ),
           const SizedBox(height: 12),
           AspectRatio(
-            aspectRatio: _initialized && ctrl != null ? ctrl.value.aspectRatio : 16 / 9,
+            aspectRatio: 16 / 9,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(10),
-              child: _initialized && ctrl != null
-                  ? VideoPlayer(ctrl)
+              child: _initialized
+                  ? Video(controller: _videoCtrl)
                   : const ColoredBox(
                       color: Colors.black,
                       child: Center(child: CircularProgressIndicator(color: Colors.deepPurple)),
@@ -250,11 +249,11 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
             ),
           ),
           const SizedBox(height: 12),
-          if (_initialized && ctrl != null) ...[
-            ValueListenableBuilder(
-              valueListenable: ctrl,
-              builder: (_, value, __) {
-                final pos = value.position;
+          if (_initialized) ...[
+            StreamBuilder<Duration>(
+              stream: _player.stream.position,
+              builder: (_, snap) {
+                final pos = snap.data ?? _trimStart;
                 final trimDur = _trimEnd - _trimStart;
                 final rawElapsed = pos - _trimStart;
                 final elapsed = rawElapsed < Duration.zero ? Duration.zero : (rawElapsed > trimDur ? trimDur : rawElapsed);
@@ -264,7 +263,7 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
                 return Column(
                   children: [
                     LinearProgressIndicator(
-                      value: progress.toDouble(),
+                      value: progress.clamp(0.0, 1.0),
                       backgroundColor: Colors.white12,
                       color: Colors.deepPurple,
                       minHeight: 3,
@@ -288,39 +287,39 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
                 IconButton(
                   icon: const Icon(Icons.replay, color: Colors.white70),
                   onPressed: () async {
-                    await ctrl.seekTo(_trimStart);
-                    await ctrl.play();
+                    await _player.seek(_trimStart);
+                    await _player.play();
                   },
                 ),
                 const SizedBox(width: 8),
-                ValueListenableBuilder(
-                  valueListenable: ctrl,
-                  builder: (_, value, __) => IconButton(
-                    iconSize: 40,
-                    icon: Icon(
-                      value.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled,
-                      color: Colors.deepPurple,
-                    ),
-                    onPressed: () {
-                      if (ctrl.value.isPlaying) {
-                        ctrl.pause();
-                      } else {
-                        if (ctrl.value.position >= _trimEnd) ctrl.seekTo(_trimStart);
-                        ctrl.play();
-                      }
-                    },
-                  ),
+                StreamBuilder<bool>(
+                  stream: _player.stream.playing,
+                  builder: (_, snap) {
+                    final playing = snap.data ?? false;
+                    return IconButton(
+                      iconSize: 40,
+                      icon: Icon(
+                        playing ? Icons.pause_circle_filled : Icons.play_circle_filled,
+                        color: Colors.deepPurple,
+                      ),
+                      onPressed: () async {
+                        if (_player.state.playing) {
+                          await _player.pause();
+                        } else {
+                          if (_player.state.position >= _trimEnd) await _player.seek(_trimStart);
+                          await _player.play();
+                        }
+                      },
+                    );
+                  },
                 ),
                 const SizedBox(width: 8),
-                ValueListenableBuilder(
-                  valueListenable: ctrl,
-                  builder: (_, __, ___) => IconButton(
-                    icon: Icon(
-                      Icons.loop,
-                      color: _looping ? Colors.deepPurpleAccent : Colors.white38,
-                    ),
-                    onPressed: () => setState(() => _looping = !_looping),
+                IconButton(
+                  icon: Icon(
+                    Icons.loop,
+                    color: _looping ? Colors.deepPurpleAccent : Colors.white38,
                   ),
+                  onPressed: () => setState(() => _looping = !_looping),
                 ),
               ],
             ),
