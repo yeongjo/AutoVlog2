@@ -185,11 +185,13 @@ class StoryChapter {
   final String label;
   final String description;
   final List<int> clipIndices;
+  final List<String> clipPaths;
 
   const StoryChapter({
     required this.label,
     required this.description,
     required this.clipIndices,
+    this.clipPaths = const [],
   });
 
   factory StoryChapter.fromJson(Map<String, dynamic> json) {
@@ -197,6 +199,21 @@ class StoryChapter {
       label: json['label'] as String? ?? '',
       description: json['description'] as String? ?? '',
       clipIndices: List<int>.from(json['clip_indices'] ?? []),
+      clipPaths: List<String>.from(json['clip_paths'] ?? []),
+    );
+  }
+
+  StoryChapter copyWith({
+    String? label,
+    String? description,
+    List<int>? clipIndices,
+    List<String>? clipPaths,
+  }) {
+    return StoryChapter(
+      label: label ?? this.label,
+      description: description ?? this.description,
+      clipIndices: clipIndices ?? this.clipIndices,
+      clipPaths: clipPaths ?? this.clipPaths,
     );
   }
 }
@@ -221,6 +238,22 @@ class StoryPlan {
               .toList() ??
           [],
       mood: json['mood'] as String? ?? 'calm',
+    );
+  }
+
+  StoryPlan withResolvedClipPaths(List<ClipAnalysis> orderedClips) {
+    return StoryPlan(
+      title: title,
+      chapters: chapters.map((chapter) {
+        final paths = <String>[
+          ...chapter.clipPaths.where((path) => path.isNotEmpty),
+          for (final idx in chapter.clipIndices)
+            if (idx >= 0 && idx < orderedClips.length)
+              orderedClips[idx].item.path,
+        ];
+        return chapter.copyWith(clipPaths: paths.toSet().toList());
+      }).toList(),
+      mood: mood,
     );
   }
 }
@@ -273,9 +306,15 @@ class EditPlanEditor {
   }) : clips = List.of(clips) {
     final map = <String, String>{};
     for (final chapter in story.chapters) {
-      for (final idx in chapter.clipIndices) {
-        if (idx < this.clips.length) {
-          map[this.clips[idx].analysis.item.path] = chapter.label;
+      if (chapter.clipPaths.isNotEmpty) {
+        for (final path in chapter.clipPaths) {
+          map[path] = chapter.label;
+        }
+      } else {
+        for (final idx in chapter.clipIndices) {
+          if (idx >= 0 && idx < this.clips.length) {
+            map[this.clips[idx].analysis.item.path] = chapter.label;
+          }
         }
       }
     }

@@ -387,8 +387,8 @@ class AppState extends ChangeNotifier {
         );
       }
 
-      // generateStory와 decide가 동일한 순서의 리스트를 사용해야
-      // clip_indices가 실제 영상 순서와 일치함
+      // generateStory parses clip_indices against this stable usable order,
+      // then stores clip paths so later edit reordering does not move labels.
       final usable = _decider.sortUsable(analyses);
       final story = await _analyzer.generateStory(usable);
       editPlan = _decider.decide(

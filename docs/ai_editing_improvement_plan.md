@@ -21,34 +21,7 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 
 ## Implementation Order
 
-### 1. Story Clip Reference Stability
-
-목표:
-
-- `StoryChapter.clip_indices`가 편집 순서 변경 후 잘못된 클립을 가리킬 수 있는 구조를 제거한다.
-- 스토리 챕터와 편집 클립 매핑을 index 기반에서 안정적인 clip id/path 기반으로 전환한다.
-
-수정 후보:
-
-- `lib/models/clip_analysis.dart`
-- `lib/services/ai_analyzer.dart`
-- `lib/services/edit_decision.dart`
-- `lib/screens/clip_editor_panel.dart`
-- `assets/prompts/generate_story.txt`
-
-작업:
-
-- `StoryChapter`에 `clipPaths` 또는 내부용 stable id 매핑을 추가한다.
-- AI 응답은 기존 `clip_indices`를 유지하되, 파싱 직후 현재 usable list 기준으로 path/id로 변환한다.
-- `EditPlanEditor.chapterLabel(...)`은 최종 index가 아니라 clip path/id로 label을 찾는다.
-- 편집 순서 변경, 삭제 후에도 챕터 label이 엉뚱한 클립에 붙지 않도록 한다.
-
-완료 기준:
-
-- 클립 재정렬 후에도 챕터 라벨이 원래 의도한 클립에 유지된다.
-- `flutter analyze`, `flutter test` 통과.
-
-### 2. Analysis Cache
+### 1. Analysis Cache
 
 목표:
 
@@ -80,7 +53,7 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 - 파일이 수정되면 캐시를 쓰지 않는다.
 - 캐시 오류가 있어도 파이프라인 전체가 실패하지 않는다.
 
-### 3. Editing Debug UI
+### 2. Editing Debug UI
 
 목표:
 
@@ -109,7 +82,7 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 - 편집 화면에서 각 클립의 주요 분석 신호를 확인할 수 있다.
 - UI가 좁은 화면에서 깨지지 않는다.
 
-### 4. Subtitle-Based Highlighting
+### 3. Subtitle-Based Highlighting
 
 목표:
 
@@ -135,7 +108,7 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 - 대화 영상에서 실제 발화가 있는 구간이 더 자주 선택된다.
 - 자막이 꺼져 있거나 Whisper가 없으면 기존 동작을 유지한다.
 
-### 5. Beat Grid Editing
+### 4. Beat Grid Editing
 
 목표:
 
@@ -161,7 +134,7 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 - BGM이 있을 때 컷 전환이 박자와 더 잘 맞는다.
 - BPM 분석 실패 시 기존 편집 로직으로 fallback한다.
 
-### 6. Stronger Shake Analysis
+### 5. Stronger Shake Analysis
 
 목표:
 
@@ -189,7 +162,7 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 - 빠른 pan/장면 전환과 손떨림을 더 잘 구분한다.
 - 흔들림 높은 클립은 짧게 쓰거나 안정화 대상으로 표시된다.
 
-### 7. Render Options And Hardware Encoder
+### 6. Render Options And Hardware Encoder
 
 목표:
 
@@ -227,4 +200,3 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 - 파이프라인 실패보다 fallback을 우선한다.
 - 모델 JSON 응답은 항상 깨질 수 있으므로 parser는 방어적으로 유지한다.
 - 사용자 수동 편집 결과를 자동 알고리즘이 덮어쓰지 않도록 한다.
-

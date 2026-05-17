@@ -77,11 +77,23 @@ class EditDecision {
   ) {
     if (usable.length <= 2) return usable;
 
-    final needed = <int>{
-      for (final chapter in story.chapters)
-        for (final idx in chapter.clipIndices)
-          if (idx >= 0 && idx < usable.length) idx,
+    final pathToIndex = {
+      for (final entry in usable.asMap().entries)
+        entry.value.item.path: entry.key,
     };
+    final needed = <int>{};
+    for (final chapter in story.chapters) {
+      if (chapter.clipPaths.isNotEmpty) {
+        for (final path in chapter.clipPaths) {
+          final idx = pathToIndex[path];
+          if (idx != null) needed.add(idx);
+        }
+      } else {
+        for (final idx in chapter.clipIndices) {
+          if (idx >= 0 && idx < usable.length) needed.add(idx);
+        }
+      }
+    }
 
     final scored = usable.asMap().entries.toList()
       ..sort((a, b) {

@@ -188,7 +188,7 @@ class AiAnalyzer {
     }
 
     final json = _extractJson(buffer.toString());
-    return StoryPlan.fromJson(json);
+    return StoryPlan.fromJson(json).withResolvedClipPaths(analyses);
   }
 
   Future<String> _generateWithMedia(

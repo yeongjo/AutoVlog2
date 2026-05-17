@@ -322,7 +322,7 @@ class _ChapterCard extends StatelessWidget {
             ),
           ),
           Text(
-            '${chapter.clipIndices.length}컷',
+            '${chapter.clipPaths.isNotEmpty ? chapter.clipPaths.length : chapter.clipIndices.length}컷',
             style: TextStyle(color: Colors.grey[600], fontSize: 12),
           ),
         ],
