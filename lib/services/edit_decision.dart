@@ -44,7 +44,7 @@ class EditDecision {
       var desiredDuration = clip.item.type == MediaType.photo
           ? photoDuration
           : _scoreBasedDuration(clip, minClipDuration, maxClipDuration);
-      if (bpm != null) {
+      if (bpm != null && clip.item.type != MediaType.photo) {
         desiredDuration = _snapToBeat(desiredDuration, bpm, minClipDuration, maxClipDuration);
       }
       final clipDuration = _min(desiredDuration, remaining);

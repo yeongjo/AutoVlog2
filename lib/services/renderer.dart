@@ -159,18 +159,17 @@ class Renderer {
     final width = aspectRatio.width;
     final height = aspectRatio.height;
     final seconds = duration.inMilliseconds / 1000.0;
-    final frames = (seconds * 30).round().clamp(1, 240);
     await _ffmpeg([
       '-loop',
       '1',
-      '-r',
+      '-framerate',
       '30',
       '-i',
       imagePath,
+      '-vf',
+      'scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2',
       '-t',
       seconds.toStringAsFixed(3),
-      '-vf',
-      'scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2,zoompan=z=\'min(zoom+0.0015,1.5)\':d=$frames:s=${width}x$height',
       '-c:v',
       'libx264',
       '-pix_fmt',
