@@ -79,10 +79,13 @@ class ClipAnalysis {
   final Duration? highlightStart;
   final Duration? audioHighlightStart;
   final int sampleCount;
+  final List<String> sampleScenes;
   String? thumbnailPath;
   final List<SubtitleSegment> subtitles;
   // 0.0 = 완전 정지, 1.0 = 변화 많음. null = 미분석
   final double? motionScore;
+  // 0.0 = 안정적, 1.0 = 심한 흔들림. null = 미분석
+  final double? shakeScore;
 
   ClipAnalysis({
     required this.item,
@@ -97,12 +100,17 @@ class ClipAnalysis {
     this.highlightStart,
     this.audioHighlightStart,
     this.sampleCount = 1,
+    this.sampleScenes = const [],
     this.thumbnailPath,
     this.subtitles = const [],
     this.motionScore,
+    this.shakeScore,
   });
 
-  bool get isUsable => score >= 4 && !isBlurry && !isDark;
+  bool get isUsable {
+    final tooShaky = item.type == MediaType.video && (shakeScore ?? 0) >= 0.78;
+    return score >= 4 && !isBlurry && !isDark && !tooShaky;
+  }
 
   factory ClipAnalysis.fromJson(Map<String, dynamic> json, MediaItem item) {
     return ClipAnalysis(
@@ -130,9 +138,11 @@ class ClipAnalysis {
     Duration? highlightStart,
     Duration? audioHighlightStart,
     int? sampleCount,
+    List<String>? sampleScenes,
     String? thumbnailPath,
     List<SubtitleSegment>? subtitles,
     double? motionScore,
+    double? shakeScore,
   }) {
     return ClipAnalysis(
       item: item,
@@ -147,9 +157,11 @@ class ClipAnalysis {
       highlightStart: highlightStart ?? this.highlightStart,
       audioHighlightStart: audioHighlightStart ?? this.audioHighlightStart,
       sampleCount: sampleCount ?? this.sampleCount,
+      sampleScenes: sampleScenes ?? this.sampleScenes,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       subtitles: subtitles ?? this.subtitles,
       motionScore: motionScore ?? this.motionScore,
+      shakeScore: shakeScore ?? this.shakeScore,
     );
   }
 
@@ -270,13 +282,14 @@ class EditPlanEditor {
     _chapterLabels = map;
   }
 
-  String? chapterLabel(EditClip clip) => _chapterLabels[clip.analysis.item.path];
+  String? chapterLabel(EditClip clip) =>
+      _chapterLabels[clip.analysis.item.path];
 
   factory EditPlanEditor.from(EditPlan plan) => EditPlanEditor(
-        clips: plan.clips,
-        story: plan.story,
-        targetDuration: plan.targetDuration,
-      );
+    clips: plan.clips,
+    story: plan.story,
+    targetDuration: plan.targetDuration,
+  );
 
   void reorder(int oldIndex, int newIndex) {
     if (newIndex > oldIndex) newIndex--;
@@ -291,8 +304,8 @@ class EditPlanEditor {
   }
 
   EditPlan toEditPlan() => EditPlan(
-        clips: List.unmodifiable(clips),
-        story: story,
-        targetDuration: targetDuration,
-      );
+    clips: List.unmodifiable(clips),
+    story: story,
+    targetDuration: targetDuration,
+  );
 }

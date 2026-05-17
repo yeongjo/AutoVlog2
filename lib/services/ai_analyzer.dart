@@ -157,7 +157,13 @@ class AiAnalyzer {
         .map((e) {
           final i = e.key;
           final a = e.value;
-          return '$i. [${a.timeOfDay.name}] ${a.scene} (score:${a.score}, keywords:${a.keywords.join(",")})';
+          final sampleNote = a.sampleScenes.isEmpty
+              ? ''
+              : ', samples:${a.sampleScenes.take(3).join(" / ")}';
+          final motionNote = a.item.type == MediaType.video
+              ? ', motion:${(a.motionScore ?? 0.5).toStringAsFixed(2)}, shake:${(a.shakeScore ?? 0).toStringAsFixed(2)}'
+              : '';
+          return '$i. [${a.timeOfDay.name}] ${a.scene} (score:${a.score}, keywords:${a.keywords.join(",")}$motionNote$sampleNote)';
         })
         .join('\n');
 

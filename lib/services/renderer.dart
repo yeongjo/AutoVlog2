@@ -141,8 +141,6 @@ class Renderer {
     Duration duration,
     VideoAspectRatio aspectRatio,
   ) async {
-    final width = aspectRatio.width;
-    final height = aspectRatio.height;
     final seconds = duration.inMilliseconds / 1000.0;
     await _ffmpeg([
       '-loop',
@@ -152,11 +150,15 @@ class Renderer {
       '-i',
       imagePath,
       '-vf',
-      'scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2',
+      _fitFilter(aspectRatio),
       '-t',
       seconds.toStringAsFixed(3),
       '-c:v',
       'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '18',
       '-pix_fmt',
       'yuv420p',
       '-r',
@@ -176,8 +178,6 @@ class Renderer {
   ) async {
     final startSeconds = start.inMilliseconds / 1000.0;
     final seconds = dur.inMilliseconds / 1000.0;
-    final width = aspectRatio.width;
-    final height = aspectRatio.height;
     await _ffmpeg([
       '-ss',
       startSeconds.toStringAsFixed(3),
@@ -186,9 +186,13 @@ class Renderer {
       '-t',
       seconds.toStringAsFixed(3),
       '-vf',
-      'scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2',
+      _fitFilter(aspectRatio),
       '-c:v',
       'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '18',
       '-c:a',
       'aac',
       '-pix_fmt',
@@ -213,37 +217,46 @@ class Renderer {
     final args = <String>['-f', 'concat', '-safe', '0', '-i', concatFile];
 
     if (bgmPath != null) {
-      args.addAll(['-ss', (bgmStartOffset.inMilliseconds / 1000.0).toStringAsFixed(3), '-stream_loop', '-1', '-i', bgmPath]);
+      args.addAll([
+        '-ss',
+        (bgmStartOffset.inMilliseconds / 1000.0).toStringAsFixed(3),
+        '-stream_loop',
+        '-1',
+        '-i',
+        bgmPath,
+      ]);
     }
 
     // Build vf chain: speech subtitles first, then chapter labels on top
     String? srtFilter;
     if (srtPath != null) {
       final escaped = _escapeFilterValue(srtPath);
-      srtFilter = "subtitles='$escaped':force_style='FontSize=26,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=60'";
+      srtFilter =
+          "subtitles='$escaped':force_style='FontSize=26,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=60'";
     }
-    final parts = [
-      if (srtFilter != null) srtFilter,
-      if (chapterFilter != null) chapterFilter,
-    ];
+    final parts = [?srtFilter, ?chapterFilter];
     final vf = parts.isEmpty ? 'null' : parts.join(',');
-    final durSec = totalDur.inSeconds;
+    final durSec = (totalDur.inMilliseconds / 1000.0).toStringAsFixed(3);
 
     if (bgmPath != null && keepOriginalAudio) {
       // mix original audio + bgm
       args.addAll([
         '-filter_complex',
         '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,atrim=duration=$durSec,volume=0.4[bgm];[0:a]volume=1.0[orig];[orig][bgm]amix=inputs=2:duration=first[a]',
-        '-map', '[v]',
-        '-map', '[a]',
+        '-map',
+        '[v]',
+        '-map',
+        '[a]',
       ]);
     } else if (bgmPath != null) {
       // bgm only, no original audio
       args.addAll([
         '-filter_complex',
         '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,atrim=duration=$durSec[a]',
-        '-map', '[v]',
-        '-map', '[a]',
+        '-map',
+        '[v]',
+        '-map',
+        '[a]',
       ]);
     } else if (keepOriginalAudio) {
       // original audio only
@@ -254,11 +267,23 @@ class Renderer {
     }
 
     args.addAll([
-      '-c:v', 'libx264',
-      '-c:a', 'aac',
-      '-pix_fmt', 'yuv420p',
-      '-movflags', '+faststart',
-      '-y', output,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'medium',
+      '-crf',
+      '20',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart',
+      '-shortest',
+      '-y',
+      output,
     ]);
 
     await _ffmpeg(args);
@@ -285,7 +310,9 @@ class Renderer {
             : timeOffset + editClip.duration;
 
         buffer.writeln(idx++);
-        buffer.writeln('${_formatSrtTime(globalStart)} --> ${_formatSrtTime(globalEnd)}');
+        buffer.writeln(
+          '${_formatSrtTime(globalStart)} --> ${_formatSrtTime(globalEnd)}',
+        );
         buffer.writeln(seg.text);
         buffer.writeln();
       }
@@ -312,7 +339,11 @@ class Renderer {
         .replaceAll("'", r"\'");
   }
 
-
+  String _fitFilter(VideoAspectRatio aspectRatio) {
+    final width = aspectRatio.width;
+    final height = aspectRatio.height;
+    return 'scale=$width:$height:force_original_aspect_ratio=increase,crop=$width:$height';
+  }
 
   Future<String> _tmpDir() async {
     final base = await getTemporaryDirectory();
@@ -339,4 +370,3 @@ class Renderer {
     }
   }
 }
-

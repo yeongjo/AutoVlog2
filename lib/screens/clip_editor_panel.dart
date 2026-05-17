@@ -21,9 +21,19 @@ class ClipEditorPanel extends StatelessWidget {
       children: [
         Row(
           children: [
-            const Text('클립 편집', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text(
+              '클립 편집',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             const Spacer(),
-            Text('${editor.clips.length}개', style: TextStyle(color: Colors.grey[500], fontSize: 13)),
+            Text(
+              '${editor.clips.length}개',
+              style: TextStyle(color: Colors.grey[500], fontSize: 13),
+            ),
           ],
         ),
         const SizedBox(height: 12),
@@ -39,7 +49,8 @@ class ClipEditorPanel extends StatelessWidget {
               chapterLabel: editor.chapterLabel(editor.clips[i]),
               canDelete: editor.clips.length > 1,
               onDelete: () => appState.removeClip(i),
-              onTrim: (start, duration) => appState.trimClip(i, start, duration),
+              onTrim: (start, duration) =>
+                  appState.trimClip(i, start, duration),
             );
           },
         ),
@@ -55,9 +66,9 @@ class ClipEditorPanel extends StatelessWidget {
             ),
             onPressed: () {
               appState.beginRerender(editor.toEditPlan());
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const ProgressScreen()),
-              );
+              Navigator.of(
+                context,
+              ).push(MaterialPageRoute(builder: (_) => const ProgressScreen()));
             },
           ),
         ),
@@ -104,20 +115,32 @@ class _ClipCardState extends State<_ClipCard> {
       child: Column(
         children: [
           ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            leading: _Thumbnail(path: clip.analysis.thumbnailPath ?? clip.analysis.item.path),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 4,
+            ),
+            leading: _Thumbnail(
+              path: clip.analysis.thumbnailPath ?? clip.analysis.item.path,
+            ),
             title: Row(
               children: [
                 if (widget.chapterLabel != null) ...[
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.deepPurple,
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
                       widget.chapterLabel!,
-                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -140,7 +163,11 @@ class _ClipCardState extends State<_ClipCard> {
               children: [
                 if (isVideo)
                   IconButton(
-                    icon: const Icon(Icons.play_circle_outline, color: Colors.white54, size: 20),
+                    icon: const Icon(
+                      Icons.play_circle_outline,
+                      color: Colors.white54,
+                      size: 20,
+                    ),
                     tooltip: '미리보기',
                     onPressed: () => _showPreview(context, clip),
                   ),
@@ -155,7 +182,11 @@ class _ClipCardState extends State<_ClipCard> {
                   ),
                 if (widget.canDelete)
                   IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      color: Colors.red,
+                      size: 20,
+                    ),
                     onPressed: widget.onDelete,
                   ),
                 const Icon(Icons.drag_handle, color: Colors.white24, size: 20),
@@ -188,7 +219,7 @@ class _ClipCardState extends State<_ClipCard> {
   String _durationLabel(Duration dur) {
     final s = dur.inSeconds;
     final f = (dur.inMilliseconds % 1000) ~/ 100;
-    return '$s.${f}초';
+    return '$s.$f초';
   }
 }
 
@@ -251,11 +282,22 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2))),
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(
+              color: Colors.white24,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
           const SizedBox(height: 12),
           Text(
             widget.clip.analysis.item.name,
-            style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 12),
@@ -267,7 +309,11 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
                   ? Video(controller: _videoCtrl)
                   : const ColoredBox(
                       color: Colors.black,
-                      child: Center(child: CircularProgressIndicator(color: Colors.deepPurple)),
+                      child: Center(
+                        child: CircularProgressIndicator(
+                          color: Colors.deepPurple,
+                        ),
+                      ),
                     ),
             ),
           ),
@@ -279,7 +325,9 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
                 final pos = snap.data ?? _trimStart;
                 final trimDur = _trimEnd - _trimStart;
                 final rawElapsed = pos - _trimStart;
-                final elapsed = rawElapsed < Duration.zero ? Duration.zero : (rawElapsed > trimDur ? trimDur : rawElapsed);
+                final elapsed = rawElapsed < Duration.zero
+                    ? Duration.zero
+                    : (rawElapsed > trimDur ? trimDur : rawElapsed);
                 final progress = trimDur.inMilliseconds > 0
                     ? elapsed.inMilliseconds / trimDur.inMilliseconds
                     : 0.0;
@@ -295,8 +343,20 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(_fmt(elapsed), style: TextStyle(color: Colors.grey[400], fontSize: 11)),
-                        Text(_fmt(trimDur), style: TextStyle(color: Colors.grey[400], fontSize: 11)),
+                        Text(
+                          _fmt(elapsed),
+                          style: TextStyle(
+                            color: Colors.grey[400],
+                            fontSize: 11,
+                          ),
+                        ),
+                        Text(
+                          _fmt(trimDur),
+                          style: TextStyle(
+                            color: Colors.grey[400],
+                            fontSize: 11,
+                          ),
+                        ),
                       ],
                     ),
                   ],
@@ -322,14 +382,18 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
                     return IconButton(
                       iconSize: 40,
                       icon: Icon(
-                        playing ? Icons.pause_circle_filled : Icons.play_circle_filled,
+                        playing
+                            ? Icons.pause_circle_filled
+                            : Icons.play_circle_filled,
                         color: Colors.deepPurple,
                       ),
                       onPressed: () async {
                         if (_player.state.playing) {
                           await _player.pause();
                         } else {
-                          if (_player.state.position >= _trimEnd) await _player.seek(_trimStart);
+                          if (_player.state.position >= _trimEnd) {
+                            await _player.seek(_trimStart);
+                          }
                           await _player.play();
                         }
                       },
@@ -355,7 +419,7 @@ class _ClipPreviewSheetState extends State<_ClipPreviewSheet> {
   String _fmt(Duration d) {
     final s = d.inSeconds;
     final f = (d.inMilliseconds % 1000) ~/ 100;
-    return '$s.${f}초';
+    return '$s.$f초';
   }
 }
 
@@ -408,9 +472,18 @@ class _TrimSliderState extends State<_TrimSlider> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(_fmt(_start), style: TextStyle(color: Colors.grey[400], fontSize: 11)),
-              Text('구간: ${_fmt(_end - _start)}', style: TextStyle(color: Colors.deepPurpleAccent, fontSize: 11)),
-              Text(_fmt(_end), style: TextStyle(color: Colors.grey[400], fontSize: 11)),
+              Text(
+                _fmt(_start),
+                style: TextStyle(color: Colors.grey[400], fontSize: 11),
+              ),
+              Text(
+                '구간: ${_fmt(_end - _start)}',
+                style: TextStyle(color: Colors.deepPurpleAccent, fontSize: 11),
+              ),
+              Text(
+                _fmt(_end),
+                style: TextStyle(color: Colors.grey[400], fontSize: 11),
+              ),
             ],
           ),
           RangeSlider(
@@ -442,7 +515,7 @@ class _TrimSliderState extends State<_TrimSlider> {
     final total = ms.round();
     final s = total ~/ 1000;
     final f = (total % 1000) ~/ 100;
-    return '$s.${f}초';
+    return '$s.$f초';
   }
 }
 

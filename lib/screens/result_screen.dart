@@ -66,10 +66,16 @@ class _ResultScreenState extends State<ResultScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('저장 완료', style: TextStyle(color: Colors.green)),
+                              const Text(
+                                '저장 완료',
+                                style: TextStyle(color: Colors.green),
+                              ),
                               Text(
                                 outputPath,
-                                style: TextStyle(color: Colors.grey[400], fontSize: 12),
+                                style: TextStyle(
+                                  color: Colors.grey[400],
+                                  fontSize: 12,
+                                ),
                               ),
                             ],
                           ),
@@ -86,16 +92,30 @@ class _ResultScreenState extends State<ResultScreen> {
 
                 // Story chapters
                 if (plan != null) ...[
-                  const Text('스토리 구성', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                  const Text(
+                    '스토리 구성',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                   const SizedBox(height: 12),
-                  ...plan.story.chapters.map((ch) => _ChapterCard(chapter: ch, clips: plan.selectedClips)),
+                  ...plan.story.chapters.map(
+                    (ch) =>
+                        _ChapterCard(chapter: ch, clips: plan.selectedClips),
+                  ),
                   const SizedBox(height: 24),
 
                   // Stats
                   _StatsRow(
                     totalClips: plan.selectedClips.length,
-                    totalPhotos: plan.selectedClips.where((c) => c.item.type == MediaType.photo).length,
-                    totalVideos: plan.selectedClips.where((c) => c.item.type == MediaType.video).length,
+                    totalPhotos: plan.selectedClips
+                        .where((c) => c.item.type == MediaType.photo)
+                        .length,
+                    totalVideos: plan.selectedClips
+                        .where((c) => c.item.type == MediaType.video)
+                        .length,
                     duration: plan.targetDuration,
                   ),
                 ],
@@ -112,12 +132,18 @@ class _ResultScreenState extends State<ResultScreen> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.check_circle, color: Color(0xFFFF0000)),
+                        const Icon(
+                          Icons.check_circle,
+                          color: Color(0xFFFF0000),
+                        ),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
                             'YouTube 업로드 완료\n$_youtubeUrl',
-                            style: const TextStyle(color: Colors.white70, fontSize: 12),
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
                           ),
                         ),
                       ],
@@ -126,10 +152,14 @@ class _ResultScreenState extends State<ResultScreen> {
                   const SizedBox(height: 12),
                 ],
                 if (_uploading) ...[
-                  LinearProgressIndicator(value: _uploadProgress > 0 ? _uploadProgress : null),
+                  LinearProgressIndicator(
+                    value: _uploadProgress > 0 ? _uploadProgress : null,
+                  ),
                   const SizedBox(height: 8),
                   Text(
-                    _uploadProgress > 0 ? '업로드 중... ${(_uploadProgress * 100).toInt()}%' : '업로드 준비 중...',
+                    _uploadProgress > 0
+                        ? '업로드 중... ${(_uploadProgress * 100).toInt()}%'
+                        : '업로드 준비 중...',
                     style: const TextStyle(color: Colors.white54, fontSize: 12),
                     textAlign: TextAlign.center,
                   ),
@@ -174,7 +204,13 @@ class _ResultScreenState extends State<ResultScreen> {
                             backgroundColor: const Color(0xFFFF0000),
                             padding: const EdgeInsets.symmetric(vertical: 14),
                           ),
-                          onPressed: _uploading ? null : () => _uploadToYouTube(context, outputPath, plan?.story.title ?? 'AutoVlog'),
+                          onPressed: _uploading
+                              ? null
+                              : () => _uploadToYouTube(
+                                  context,
+                                  outputPath,
+                                  plan?.story.title ?? 'AutoVlog',
+                                ),
                         ),
                       ),
                     ],
@@ -198,11 +234,18 @@ class _ResultScreenState extends State<ResultScreen> {
     }
   }
 
-  Future<void> _uploadToYouTube(BuildContext context, String path, String title) async {
+  Future<void> _uploadToYouTube(
+    BuildContext context,
+    String path,
+    String title,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
     if (!YouTubeUploadService.isConfigured) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         const SnackBar(
-          content: Text('YouTube client_id 미설정. docs/youtube_upload_setup.md 참고'),
+          content: Text(
+            'YouTube client_id 미설정. docs/youtube_upload_setup.md 참고',
+          ),
           backgroundColor: Colors.orange,
         ),
       );
@@ -215,7 +258,10 @@ class _ResultScreenState extends State<ResultScreen> {
     });
 
     try {
-      final thumbnailPath = await FrameExtractor().extractThumbnail(path, atSecond: 5.0);
+      final thumbnailPath = await FrameExtractor().extractThumbnail(
+        path,
+        atSecond: 5.0,
+      );
       final thumbnailFile = thumbnailPath != null ? File(thumbnailPath) : null;
 
       final videoId = await YouTubeUploadService.upload(
@@ -229,7 +275,7 @@ class _ResultScreenState extends State<ResultScreen> {
       setState(() => _youtubeUrl = 'https://youtu.be/$videoId');
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text('업로드 실패: $e'), backgroundColor: Colors.red),
       );
     } finally {
@@ -260,13 +306,25 @@ class _ChapterCard extends StatelessWidget {
               color: Colors.deepPurple,
               borderRadius: BorderRadius.circular(6),
             ),
-            child: Text(chapter.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            child: Text(
+              chapter.label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(chapter.description, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+            child: Text(
+              chapter.description,
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
           ),
-          Text('${chapter.clipIndices.length}컷', style: TextStyle(color: Colors.grey[600], fontSize: 12)),
+          Text(
+            '${chapter.clipIndices.length}컷',
+            style: TextStyle(color: Colors.grey[600], fontSize: 12),
+          ),
         ],
       ),
     );
@@ -318,8 +376,18 @@ class _Stat extends StatelessWidget {
         ),
         child: Column(
           children: [
-            Text(value, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-            Text(label, style: TextStyle(color: Colors.grey[500], fontSize: 11)),
+            Text(
+              value,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+              ),
+            ),
+            Text(
+              label,
+              style: TextStyle(color: Colors.grey[500], fontSize: 11),
+            ),
           ],
         ),
       ),

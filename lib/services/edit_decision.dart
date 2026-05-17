@@ -40,8 +40,9 @@ class EditDecision {
 
     final clips = <EditClip>[];
     var accumulated = Duration.zero;
+    final candidates = _sequenceForStory(usable, story);
 
-    for (final clip in usable) {
+    for (final clip in candidates) {
       if (accumulated >= targetDuration) break;
 
       final remaining = targetDuration - accumulated;
@@ -51,8 +52,12 @@ class EditDecision {
           ? _photoQualityDuration(clip, minClipDuration, photoDuration)
           : _scoreBasedDuration(clip, minClipDuration, maxClipDuration);
       if (bpm != null) {
-        desiredDuration = _snapToBeat(desiredDuration, bpm, minClipDuration,
-            clip.item.type == MediaType.photo ? photoDuration : maxClipDuration);
+        desiredDuration = _snapToBeat(
+          desiredDuration,
+          bpm,
+          minClipDuration,
+          clip.item.type == MediaType.photo ? photoDuration : maxClipDuration,
+        );
       }
       final clipDuration = _min(desiredDuration, remaining);
       final start = clip.item.type == MediaType.video
@@ -64,6 +69,76 @@ class EditDecision {
     }
 
     return EditPlan(clips: clips, story: story, targetDuration: accumulated);
+  }
+
+  List<ClipAnalysis> _sequenceForStory(
+    List<ClipAnalysis> usable,
+    StoryPlan story,
+  ) {
+    if (usable.length <= 2) return usable;
+
+    final needed = <int>{
+      for (final chapter in story.chapters)
+        for (final idx in chapter.clipIndices)
+          if (idx >= 0 && idx < usable.length) idx,
+    };
+
+    final scored = usable.asMap().entries.toList()
+      ..sort((a, b) {
+        final aScore = _storyAwareScore(a.value, needed.contains(a.key));
+        final bScore = _storyAwareScore(b.value, needed.contains(b.key));
+        return bScore.compareTo(aScore);
+      });
+
+    final picked = <ClipAnalysis>[];
+    for (final entry in scored) {
+      final clip = entry.value;
+      if (picked.isNotEmpty && _tooSimilar(picked.last, clip)) {
+        final insertAt = picked.indexWhere((p) => !_tooSimilar(p, clip));
+        if (insertAt == -1) {
+          picked.add(clip);
+        } else {
+          picked.insert(insertAt + 1, clip);
+        }
+      } else {
+        picked.add(clip);
+      }
+    }
+
+    picked.sort((a, b) {
+      final timeCmp = _timeOrder
+          .indexOf(a.timeOfDay)
+          .compareTo(_timeOrder.indexOf(b.timeOfDay));
+      if (timeCmp != 0) return timeCmp;
+      return 0;
+    });
+
+    final endingIdx = picked.lastIndexWhere(
+      (clip) =>
+          clip.score >= 7 && (clip.hasPeople || (clip.motionScore ?? 0) < 0.35),
+    );
+    if (endingIdx > -1 && endingIdx != picked.length - 1) {
+      final ending = picked.removeAt(endingIdx);
+      picked.add(ending);
+    }
+
+    return picked;
+  }
+
+  double _storyAwareScore(ClipAnalysis clip, bool storyNeeded) {
+    final shakePenalty = (clip.shakeScore ?? 0) * 2.5;
+    final peopleBonus = clip.hasPeople ? 0.6 : 0.0;
+    final storyBonus = storyNeeded ? 1.0 : 0.0;
+    return clip.score + peopleBonus + storyBonus - shakePenalty;
+  }
+
+  bool _tooSimilar(ClipAnalysis a, ClipAnalysis b) {
+    final overlap = a.keywords.toSet().intersection(b.keywords.toSet()).length;
+    if (overlap >= 2) return true;
+    if (a.hasPeople == b.hasPeople && a.timeOfDay == b.timeOfDay) {
+      return a.scene == b.scene;
+    }
+    return false;
   }
 
   Duration _min(Duration a, Duration b) => a < b ? a : b;
@@ -78,10 +153,13 @@ class EditDecision {
   ) {
     final beatMs = 60000.0 / bpm;
     // 비트 배수 후보: 1, 2, 4비트
-    final candidates = [1, 2, 4].map((n) {
-      final ms = (beatMs * n).round();
-      return Duration(milliseconds: ms);
-    }).where((d) => d >= minDuration && d <= maxDuration).toList();
+    final candidates = [1, 2, 4]
+        .map((n) {
+          final ms = (beatMs * n).round();
+          return Duration(milliseconds: ms);
+        })
+        .where((d) => d >= minDuration && d <= maxDuration)
+        .toList();
 
     if (candidates.isEmpty) return desired;
 
@@ -130,9 +208,11 @@ class EditDecision {
     // 모션 점수 기반 가중치: 정적 클립 페널티
     // null이면 중립(0.5), 0.0이면 최소, 1.0이면 최대
     final motionWeight = clip.motionScore ?? 0.5;
+    final shakePenalty = (clip.shakeScore ?? 0.0) * 0.35;
 
     // 둘 다 낮으면 minDuration에 가깝게 (지루하고 정적인 클립)
-    final combined = scoreWeight * 0.6 + motionWeight * 0.4;
+    final combined = (scoreWeight * 0.6 + motionWeight * 0.4 - shakePenalty)
+        .clamp(0.0, 1.0);
     final spanMs = sourceMax.inMilliseconds - minDuration.inMilliseconds;
     return minDuration + Duration(milliseconds: (spanMs * combined).round());
   }
@@ -150,9 +230,14 @@ class EditDecision {
     // If only one, use it directly.
     final Duration center;
     if (visual != null && audio != null) {
-      final blended = (visual.inMilliseconds * 0.6 + audio.inMilliseconds * 0.4)
-          .round();
-      center = Duration(milliseconds: blended);
+      final distance = (visual - audio).inMilliseconds.abs();
+      if (distance > 5000) {
+        center = visual;
+      } else {
+        final blended =
+            (visual.inMilliseconds * 0.6 + audio.inMilliseconds * 0.4).round();
+        center = Duration(milliseconds: blended);
+      }
     } else {
       center = visual ?? audio ?? Duration.zero;
     }

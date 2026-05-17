@@ -127,15 +127,20 @@ class AppState extends ChangeNotifier {
   Future<void> loadPreferences() async {
     _prefs = await SharedPreferences.getInstance();
     _lastFolder = _prefs!.getString(_kLastFolder);
-    _targetDuration = Duration(seconds: _prefs!.getInt(_kTargetDurationS) ?? 60);
-    _aspectRatio = VideoAspectRatio.values[_prefs!.getInt(_kAspectRatioIdx) ?? VideoAspectRatio.portrait.index];
+    _targetDuration = Duration(
+      seconds: _prefs!.getInt(_kTargetDurationS) ?? 60,
+    );
+    _aspectRatio =
+        VideoAspectRatio.values[_prefs!.getInt(_kAspectRatioIdx) ??
+            VideoAspectRatio.portrait.index];
     _bgmPath = _prefs!.getString(_kBgmPath);
     _bgmStartOffset = Duration(seconds: _prefs!.getInt(_kBgmStartS) ?? 0);
     _keepOriginalAudio = _prefs!.getBool(_kKeepOriginalAudio) ?? true;
     _subtitleEnabled = _prefs!.getBool(_kSubtitleEnabled) ?? false;
     _subtitleLanguage = _prefs!.getString(_kSubtitleLanguage) ?? 'ko';
     _stabilizationEnabled = _prefs!.getBool(_kStabilizationEnabled) ?? false;
-    _stabilizationSmoothness = _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
+    _stabilizationSmoothness =
+        _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
     notifyListeners();
 
     if (_lastFolder != null) {
@@ -272,7 +277,7 @@ class AppState extends ChangeNotifier {
               ? <FrameSample>[]
               : await _extractor.extractSamples(item.path, item.duration!);
           if (samples.isNotEmpty) {
-            ClipAnalysis? best;
+            final sampleAnalyses = <ClipAnalysis>[];
             FrameSample? bestSample;
 
             for (var j = 0; j < samples.length; j++) {
@@ -285,16 +290,20 @@ class AppState extends ChangeNotifier {
                 item,
                 thumbnailPath: sample.path,
               );
-              if (best == null || analysis.score > best.score) {
-                best = analysis;
+              sampleAnalyses.add(analysis);
+              final bestScore = sampleAnalyses
+                  .map((a) => a.score)
+                  .reduce((a, b) => a > b ? a : b);
+              if (analysis.score >= bestScore) {
                 bestSample = sample;
               }
             }
 
-            final analysis = best!.copyWith(
-              highlightStart: bestSample!.offset,
-              sampleCount: samples.length,
-              thumbnailPath: bestSample.path,
+            final analysis = _mergeVideoSamples(
+              item,
+              sampleAnalyses,
+              samples,
+              bestSample!,
             );
             analyses.add(analysis);
             continue;
@@ -331,7 +340,10 @@ class AppState extends ChangeNotifier {
         try {
           final score = await _motionAnalyzer.analyze(a.item.path);
           final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
-          analyses[idx] = analyses[idx].copyWith(motionScore: score);
+          analyses[idx] = analyses[idx].copyWith(
+            motionScore: score.motionScore,
+            shakeScore: score.shakeScore,
+          );
         } catch (_) {
           // motionScore stays null → edit_decision falls back to score-only
         }
@@ -340,9 +352,10 @@ class AppState extends ChangeNotifier {
       // 2d. Whisper 자막 생성 (활성화된 경우, 비디오 클립만)
       if (_subtitleEnabled) {
         for (var i = 0; i < videoAnalyses.length; i++) {
-          final a = analyses[analyses.indexWhere(
-            (x) => x.item.path == videoAnalyses[i].item.path,
-          )];
+          final a =
+              analyses[analyses.indexWhere(
+                (x) => x.item.path == videoAnalyses[i].item.path,
+              )];
           statusMessage =
               '자막 생성 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
           notifyListeners();
@@ -368,7 +381,10 @@ class AppState extends ChangeNotifier {
       if (_bgmPath != null) {
         statusMessage = 'BGM BPM 분석 중...';
         notifyListeners();
-        bgmBpm = await BpmAnalyzer().analyze(_bgmPath!, startOffset: bgmStartOffset);
+        bgmBpm = await BpmAnalyzer().analyze(
+          _bgmPath!,
+          startOffset: bgmStartOffset,
+        );
       }
 
       // generateStory와 decide가 동일한 순서의 리스트를 사용해야
@@ -476,6 +492,56 @@ class AppState extends ChangeNotifier {
     editPlanEditor = null;
     outputPath = null;
     notifyListeners();
+  }
+
+  ClipAnalysis _mergeVideoSamples(
+    MediaItem item,
+    List<ClipAnalysis> sampleAnalyses,
+    List<FrameSample> samples,
+    FrameSample bestSample,
+  ) {
+    final best = sampleAnalyses.reduce((a, b) => b.score > a.score ? b : a);
+    final usable = sampleAnalyses.where((a) => !a.isDark && !a.isBlurry);
+    final source = usable.isEmpty ? sampleAnalyses : usable;
+    final avgScore =
+        source.map((a) => a.score).reduce((a, b) => a + b) / source.length;
+    final keywords = <String>{
+      for (final a in source)
+        for (final keyword in a.keywords)
+          if (keyword.trim().isNotEmpty) keyword.trim(),
+    }.take(8).toList();
+    final scenes = <String>[
+      for (final a in source)
+        if (a.scene.trim().isNotEmpty) a.scene.trim(),
+    ];
+    final sceneSummary = _summarizeScenes(scenes, best.scene);
+    final darkCount = sampleAnalyses.where((a) => a.isDark).length;
+    final blurryCount = sampleAnalyses.where((a) => a.isBlurry).length;
+
+    return ClipAnalysis(
+      item: item,
+      score: ((best.score * 0.65) + (avgScore * 0.35)).round().clamp(0, 10),
+      keywords: keywords.isEmpty ? best.keywords : keywords,
+      scene: sceneSummary,
+      timeOfDay: best.timeOfDay,
+      hasPeople: sampleAnalyses.any((a) => a.hasPeople),
+      isBlurry: blurryCount > sampleAnalyses.length / 2,
+      isDark: darkCount > sampleAnalyses.length / 2,
+      highlightStart: bestSample.offset,
+      sampleCount: samples.length,
+      sampleScenes: scenes,
+      thumbnailPath: bestSample.path,
+    );
+  }
+
+  String _summarizeScenes(List<String> scenes, String fallback) {
+    final unique = <String>[];
+    for (final scene in scenes) {
+      if (!unique.contains(scene)) unique.add(scene);
+    }
+    if (unique.isEmpty) return fallback;
+    if (unique.length == 1) return unique.first;
+    return '영상 흐름: ${unique.take(4).join(' / ')}';
   }
 
   @override
