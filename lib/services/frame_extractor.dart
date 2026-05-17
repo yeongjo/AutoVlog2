@@ -5,6 +5,30 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 class FrameExtractor {
+  Future<Duration?> getVideoDuration(String videoPath) async {
+    try {
+      final result = await Process.run('ffprobe', [
+        '-v',
+        'quiet',
+        '-print_format',
+        'json',
+        '-show_format',
+        videoPath,
+      ]);
+      if (result.exitCode != 0) return null;
+
+      final output = result.stdout as String;
+      final match = RegExp(r'"duration"\s*:\s*"([0-9.]+)"').firstMatch(output);
+      if (match == null) return null;
+
+      final seconds = double.tryParse(match.group(1)!) ?? 0;
+      if (seconds <= 0) return null;
+      return Duration(milliseconds: (seconds * 1000).round());
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<String?> extractThumbnail(
     String videoPath, {
     double atSecond = 1.0,

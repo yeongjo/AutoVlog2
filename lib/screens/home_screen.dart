@@ -301,13 +301,50 @@ class _MediaThumbnailGrid extends StatelessWidget {
   }
 }
 
-class _MediaThumbnailTile extends StatelessWidget {
+class _MediaThumbnailTile extends StatefulWidget {
   final MediaItem item;
 
   const _MediaThumbnailTile({required this.item});
 
   @override
+  State<_MediaThumbnailTile> createState() => _MediaThumbnailTileState();
+}
+
+class _MediaThumbnailTileState extends State<_MediaThumbnailTile> {
+  final _thumbnailKey = GlobalKey();
+  double? _scrubRatio;
+
+  void _updateScrubFromGlobal(Offset globalPosition) {
+    if (widget.item.type != MediaType.video) return;
+
+    final context = _thumbnailKey.currentContext;
+    if (context == null) return;
+
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || box.size.width <= 0) return;
+
+    final local = box.globalToLocal(globalPosition);
+    if (local.dx < 0 ||
+        local.dx > box.size.width ||
+        local.dy < 0 ||
+        local.dy > box.size.height) {
+      _clearScrub();
+      return;
+    }
+
+    final ratio = (local.dx / box.size.width).clamp(0.0, 1.0);
+    if (_scrubRatio == ratio) return;
+    setState(() => _scrubRatio = ratio);
+  }
+
+  void _clearScrub() {
+    if (_scrubRatio == null) return;
+    setState(() => _scrubRatio = null);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final muted = !item.selected && !item.pinned;
     final borderColor = item.pinned
         ? Colors.amber
@@ -319,89 +356,117 @@ class _MediaThumbnailTile extends StatelessWidget {
       color: const Color(0xFF171717),
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () {
-          context.read<AppState>().setItemSelected(item.path, !item.selected);
-        },
-        onLongPress: () => OpenFilex.open(item.path),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: borderColor,
-              width: item.selected ? 1.5 : 1,
+      child: MouseRegion(
+        cursor: item.type == MediaType.video
+            ? SystemMouseCursors.precise
+            : SystemMouseCursors.click,
+        onHover: (event) => _updateScrubFromGlobal(event.position),
+        onExit: (_) => _clearScrub(),
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) => _updateScrubFromGlobal(event.position),
+          onPointerMove: (event) => _updateScrubFromGlobal(event.position),
+          onPointerUp: (_) => _clearScrub(),
+          onPointerCancel: (_) => _clearScrub(),
+          child: InkWell(
+            onTap: () {
+              context.read<AppState>().setItemSelected(
+                item.path,
+                !item.selected,
+              );
+            },
+            onLongPress: () => OpenFilex.open(item.path),
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: borderColor,
+                  width: item.selected ? 1.5 : 1,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: Stack(
+                      key: _thumbnailKey,
+                      fit: StackFit.expand,
+                      children: [
+                        _MediaThumbnail(
+                          item: item,
+                          muted: muted,
+                          scrubRatio: _scrubRatio,
+                        ),
+                        Positioned(
+                          top: 6,
+                          left: 6,
+                          child: _SelectionMark(
+                            selected: item.selected,
+                            pinned: item.pinned,
+                          ),
+                        ),
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: _PinButton(item: item),
+                        ),
+                        Positioned(
+                          left: 6,
+                          right: 6,
+                          bottom: 6,
+                          child: Row(
+                            children: [
+                              _TypeBadge(item: item),
+                              const Spacer(),
+                              if (item.qualityScore != null &&
+                                  item.type == MediaType.photo)
+                                _QualityBadge(score: item.qualityScore!),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: muted ? Colors.grey[600] : Colors.white70,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          item.pinned
+                              ? '핀 고정'
+                              : item.filterReason ??
+                                    (item.type == MediaType.photo
+                                        ? '사진'
+                                        : '영상'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: item.pinned
+                                ? Colors.amber
+                                : item.filterReason != null
+                                ? Colors.orangeAccent
+                                : Colors.grey[600],
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _MediaThumbnail(item: item, muted: muted),
-                    Positioned(
-                      top: 6,
-                      left: 6,
-                      child: _SelectionMark(
-                        selected: item.selected,
-                        pinned: item.pinned,
-                      ),
-                    ),
-                    Positioned(top: 6, right: 6, child: _PinButton(item: item)),
-                    Positioned(
-                      left: 6,
-                      right: 6,
-                      bottom: 6,
-                      child: Row(
-                        children: [
-                          _TypeBadge(item: item),
-                          const Spacer(),
-                          if (item.qualityScore != null &&
-                              item.type == MediaType.photo)
-                            _QualityBadge(score: item.qualityScore!),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: muted ? Colors.grey[600] : Colors.white70,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      item.pinned
-                          ? '핀 고정'
-                          : item.filterReason ??
-                                (item.type == MediaType.photo ? '사진' : '영상'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: item.pinned
-                            ? Colors.amber
-                            : item.filterReason != null
-                            ? Colors.orangeAccent
-                            : Colors.grey[600],
-                        fontSize: 10,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ),
         ),
       ),
@@ -412,8 +477,13 @@ class _MediaThumbnailTile extends StatelessWidget {
 class _MediaThumbnail extends StatelessWidget {
   final MediaItem item;
   final bool muted;
+  final double? scrubRatio;
 
-  const _MediaThumbnail({required this.item, required this.muted});
+  const _MediaThumbnail({
+    required this.item,
+    required this.muted,
+    required this.scrubRatio,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -437,6 +507,7 @@ class _MediaThumbnail extends StatelessWidget {
       image = _VideoScrubThumbnail(
         item: item,
         placeholder: placeholder,
+        scrubRatio: scrubRatio,
       );
     }
 
@@ -467,10 +538,12 @@ class _MediaThumbnail extends StatelessWidget {
 class _VideoScrubThumbnail extends StatefulWidget {
   final MediaItem item;
   final Widget placeholder;
+  final double? scrubRatio;
 
   const _VideoScrubThumbnail({
     required this.item,
     required this.placeholder,
+    required this.scrubRatio,
   });
 
   @override
@@ -479,13 +552,42 @@ class _VideoScrubThumbnail extends StatefulWidget {
 
 class _VideoScrubThumbnailState extends State<_VideoScrubThumbnail> {
   static final _frameFutures = <String, Future<String?>>{};
+  static final _durationFutures = <String, Future<Duration?>>{};
 
-  int? _previewSecond;
+  Duration? _probedDuration;
 
   int get _maxSecond {
-    final durationMs = widget.item.duration?.inMilliseconds;
+    final durationMs =
+        widget.item.duration?.inMilliseconds ?? _probedDuration?.inMilliseconds;
     if (durationMs == null || durationMs <= 1000) return 0;
     return ((durationMs - 1) / 1000).floor();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _probeDurationIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant _VideoScrubThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.path == widget.item.path) return;
+    _probedDuration = null;
+    _probeDurationIfNeeded();
+  }
+
+  void _probeDurationIfNeeded() {
+    if (widget.item.duration != null) return;
+    _durationFutures
+        .putIfAbsent(
+          widget.item.path,
+          () => FrameExtractor().getVideoDuration(widget.item.path),
+        )
+        .then((duration) {
+          if (!mounted || duration == null) return;
+          setState(() => _probedDuration = duration);
+        });
   }
 
   Future<String?> _frameAt(int second) {
@@ -500,75 +602,108 @@ class _VideoScrubThumbnailState extends State<_VideoScrubThumbnail> {
     );
   }
 
-  void _setPreviewFromX(double x, double width) {
-    if (width <= 0) return;
-    final ratio = (x / width).clamp(0.0, 1.0);
-    final second = (ratio * _maxSecond).round().clamp(0, _maxSecond);
-    if (_previewSecond == second) return;
-    setState(() => _previewSecond = second);
-  }
-
-  void _clearPreview() {
-    if (_previewSecond == null) return;
-    setState(() => _previewSecond = null);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final second = _previewSecond ?? (_maxSecond >= 1 ? 1 : 0);
+    final previewRatio = widget.scrubRatio;
+    final second = previewRatio == null
+        ? (_maxSecond >= 1 ? 1 : 0)
+        : (previewRatio * _maxSecond).round().clamp(0, _maxSecond);
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        return MouseRegion(
-          onHover: (event) => _setPreviewFromX(event.localPosition.dx, width),
-          onExit: (_) => _clearPreview(),
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragStart: (details) {
-              _setPreviewFromX(details.localPosition.dx, width);
-            },
-            onHorizontalDragUpdate: (details) {
-              _setPreviewFromX(details.localPosition.dx, width);
-            },
-            onHorizontalDragEnd: (_) {
-              _clearPreview();
-            },
-            onHorizontalDragCancel: () {
-              _clearPreview();
-            },
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                FutureBuilder<String?>(
-                  future: _frameAt(second),
-                  builder: (context, snapshot) {
-                    final path = snapshot.data;
-                    if (path == null) return widget.placeholder;
-                    return Image.file(
-                      File(path),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => widget.placeholder,
-                    );
-                  },
-                ),
-                if (_previewSecond != null)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: LinearProgressIndicator(
-                      minHeight: 3,
-                      value: _maxSecond == 0 ? 0 : second / _maxSecond,
-                      backgroundColor: Colors.white24,
-                      valueColor: const AlwaysStoppedAnimation(
-                        Colors.deepPurpleAccent,
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            FutureBuilder<String?>(
+              future: _frameAt(second),
+              builder: (context, snapshot) {
+                final path = snapshot.data;
+                if (path == null) return widget.placeholder;
+                return Image.file(
+                  File(path),
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => widget.placeholder,
+                );
+              },
+            ),
+            if (previewRatio != null) ...[
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [
+                          Colors.deepPurpleAccent.withValues(alpha: 0.10),
+                          Colors.deepPurpleAccent.withValues(alpha: 0.10),
+                          Colors.white.withValues(alpha: 0.08),
+                          Colors.black.withValues(alpha: 0.10),
+                          Colors.black.withValues(alpha: 0.10),
+                        ],
+                        stops: [
+                          0,
+                          previewRatio,
+                          previewRatio,
+                          (previewRatio + 0.015).clamp(0.0, 1.0),
+                          1,
+                        ],
                       ),
                     ),
                   ),
-              ],
-            ),
-          ),
+                ),
+              ),
+              Positioned(
+                left: width <= 2
+                    ? 0
+                    : (width * previewRatio - 1).clamp(0.0, width - 2),
+                top: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: Container(
+                    width: 2,
+                    color: Colors.white.withValues(alpha: 0.75),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  value: previewRatio,
+                  backgroundColor: Colors.white24,
+                  valueColor: const AlwaysStoppedAnimation(
+                    Colors.deepPurpleAccent,
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 6,
+                bottom: 7,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    '${second}s',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
         );
       },
     );
