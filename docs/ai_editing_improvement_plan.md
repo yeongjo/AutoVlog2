@@ -21,34 +21,6 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 
 ## Implementation Order
 
-### 5. Stronger Shake Analysis
-
-목표:
-
-- 현재 `scdet` 기반 흔들림 휴리스틱을 실제 카메라 흔들림에 더 가까운 분석으로 개선한다.
-
-수정 후보:
-
-- `lib/services/motion_analyzer.dart`
-- `rust/gyroflow_stabilizer/src/lib.rs`
-- 새 FFI 함수 또는 별도 analyzer service
-
-작업 옵션:
-
-- Option A: FFmpeg `vidstabdetect` 사용 가능 여부 확인 후 transform log에서 흔들림 지표 계산.
-- Option B: Rust/Gyroflow 쪽 optical flow 결과에서 motion variance, rotation variance, feature tracking confidence 노출.
-- Option C: OpenCV 기반 프레임 특징점 추적 별도 도입.
-
-권장:
-
-- 먼저 Option A로 빠르게 적용 가능성을 검증한다.
-- 성능/정확도 한계가 있으면 Option B로 확장한다.
-
-완료 기준:
-
-- 빠른 pan/장면 전환과 손떨림을 더 잘 구분한다.
-- 흔들림 높은 클립은 짧게 쓰거나 안정화 대상으로 표시된다.
-
 ### 6. Render Options And Hardware Encoder
 
 목표:
