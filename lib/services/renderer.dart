@@ -177,6 +177,7 @@ class Renderer {
       '-r',
       '30',
       '-an',
+      '-y',
       output,
     ]);
   }
@@ -209,6 +210,7 @@ class Renderer {
       'yuv420p',
       '-r',
       '30',
+      '-y',
       output,
     ]);
   }
@@ -388,6 +390,7 @@ class Renderer {
   Future<String> _tmpDir() async {
     final base = await getTemporaryDirectory();
     final dir = Directory(p.join(base.path, 'autovlog_render'));
+    if (await dir.exists()) await dir.delete(recursive: true);
     await dir.create(recursive: true);
     return dir.path;
   }
