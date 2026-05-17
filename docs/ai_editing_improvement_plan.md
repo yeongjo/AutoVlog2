@@ -21,32 +21,6 @@ AutoVlog의 AI 영상 인식, 편집 결정, 렌더링 품질을 단계적으로
 
 ## Implementation Order
 
-### 4. Beat Grid Editing
-
-목표:
-
-- BPM 기반으로 클립 길이만 맞추는 수준에서, 컷 시작 시점까지 beat grid에 맞춘다.
-- BGM 에너지와 영상 모션을 더 잘 맞춘다.
-
-수정 후보:
-
-- `lib/services/bpm_analyzer.dart`
-- `lib/services/edit_decision.dart`
-- `lib/services/audio_analyzer.dart`
-- `lib/models/clip_analysis.dart`
-
-작업:
-
-- `BpmAnalyzer` 결과를 BPM 하나가 아니라 beat offset/confidence까지 확장한다.
-- `_snapToBeat(...)` 후보를 1/2/4 beat에서 2/4/8 beat 또는 bar 단위로 확장한다.
-- 클립 누적 시작 시간이 beat grid에 맞도록 duration을 조정한다.
-- 모션 높은 클립은 BGM 에너지 높은 구간에 배치한다.
-
-완료 기준:
-
-- BGM이 있을 때 컷 전환이 박자와 더 잘 맞는다.
-- BPM 분석 실패 시 기존 편집 로직으로 fallback한다.
-
 ### 5. Stronger Shake Analysis
 
 목표:

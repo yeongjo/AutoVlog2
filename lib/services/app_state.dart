@@ -422,11 +422,11 @@ class AppState extends ChangeNotifier {
       notifyListeners();
 
       // BGM BPM 분석
-      double? bgmBpm;
+      BeatAnalysis? beatAnalysis;
       if (_bgmPath != null) {
         statusMessage = 'BGM BPM 분석 중...';
         notifyListeners();
-        bgmBpm = await BpmAnalyzer().analyze(
+        beatAnalysis = await BpmAnalyzer().analyze(
           _bgmPath!,
           startOffset: bgmStartOffset,
         );
@@ -440,7 +440,7 @@ class AppState extends ChangeNotifier {
         analyses: analyses,
         story: story,
         targetDuration: targetDuration,
-        bpm: bgmBpm,
+        beatAnalysis: beatAnalysis,
       );
       editPlanEditor = EditPlanEditor.from(editPlan!);
 

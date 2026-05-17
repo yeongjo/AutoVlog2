@@ -1,10 +1,12 @@
 import '../models/clip_analysis.dart';
+import 'bpm_analyzer.dart';
 
 class EditDecision {
   /// Select best clips to fill [targetDuration].
   /// Photos get [photoDuration] each; videos are trimmed around their best
   /// sampled highlight and can shrink to [minClipDuration].
-  /// [bpm] — BGM의 BPM. 제공 시 클립 길이를 비트 단위로 스냅.
+  /// [beatAnalysis] — BGM beat grid. 제공 시 컷 시작과 길이를 비트 단위로 스냅.
+  /// [bpm] — legacy fallback. 제공 시 클립 길이를 비트 단위로 스냅.
   static const _timeOrder = [
     TimeOfDay.morning,
     TimeOfDay.afternoon,
@@ -34,6 +36,7 @@ class EditDecision {
     Duration photoDuration = const Duration(seconds: 3),
     Duration maxClipDuration = const Duration(seconds: 8),
     Duration minClipDuration = const Duration(seconds: 1),
+    BeatAnalysis? beatAnalysis,
     double? bpm,
   }) {
     final usable = sortUsable(analyses);
@@ -41,7 +44,12 @@ class EditDecision {
     final clips = <EditClip>[];
     var accumulated = Duration.zero;
     final storyNeededPaths = _storyNeededPaths(usable, story);
-    final candidates = _sequenceForStory(usable, storyNeededPaths);
+    final candidates = _sequenceForStory(
+      usable,
+      storyNeededPaths,
+      beatAnalysis: beatAnalysis?.isReliable == true ? beatAnalysis : null,
+    );
+    final reliableBeat = beatAnalysis?.isReliable == true ? beatAnalysis : null;
 
     for (final clip in candidates) {
       if (accumulated >= targetDuration) break;
@@ -52,7 +60,15 @@ class EditDecision {
       var desiredDuration = clip.item.type == MediaType.photo
           ? _photoQualityDuration(clip, minClipDuration, photoDuration)
           : _scoreBasedDuration(clip, minClipDuration, maxClipDuration);
-      if (bpm != null) {
+      if (reliableBeat != null) {
+        desiredDuration = _snapToBeatGrid(
+          desiredDuration,
+          accumulated,
+          reliableBeat,
+          minClipDuration,
+          clip.item.type == MediaType.photo ? photoDuration : maxClipDuration,
+        );
+      } else if (bpm != null) {
         desiredDuration = _snapToBeat(
           desiredDuration,
           bpm,
@@ -84,8 +100,9 @@ class EditDecision {
 
   List<ClipAnalysis> _sequenceForStory(
     List<ClipAnalysis> usable,
-    Set<String> storyNeededPaths,
-  ) {
+    Set<String> storyNeededPaths, {
+    BeatAnalysis? beatAnalysis,
+  }) {
     if (usable.length <= 2) return usable;
 
     final scored = usable.asMap().entries.toList()
@@ -131,6 +148,10 @@ class EditDecision {
     if (endingIdx > -1 && endingIdx != picked.length - 1) {
       final ending = picked.removeAt(endingIdx);
       picked.add(ending);
+    }
+
+    if (beatAnalysis != null && beatAnalysis.energySegments.isNotEmpty) {
+      _alignMotionToBgmEnergy(picked, beatAnalysis);
     }
 
     return picked;
@@ -188,8 +209,37 @@ class EditDecision {
 
   Duration _min(Duration a, Duration b) => a < b ? a : b;
 
+  void _alignMotionToBgmEnergy(List<ClipAnalysis> picked, BeatAnalysis beat) {
+    final rankedEnergy = beat.energySegments.toList()
+      ..sort((a, b) => b.energy.compareTo(a.energy));
+    final highEnergyCount = (picked.length / 3).ceil().clamp(1, picked.length);
+    final highEnergySlots = rankedEnergy
+        .take(highEnergyCount)
+        .map((segment) => segment.start.inMilliseconds ~/ 4000)
+        .where((idx) => idx >= 0 && idx < picked.length)
+        .toSet();
+    if (highEnergySlots.isEmpty) return;
+
+    final highMotion =
+        picked.where((clip) => (clip.motionScore ?? 0.0) >= 0.65).toList()
+          ..sort(
+            (a, b) => (b.motionScore ?? 0.0).compareTo(a.motionScore ?? 0.0),
+          );
+    if (highMotion.isEmpty) return;
+
+    var motionIdx = 0;
+    for (final slot in highEnergySlots.toList()..sort()) {
+      if (motionIdx >= highMotion.length) break;
+      final target = highMotion[motionIdx++];
+      final current = picked.indexOf(target);
+      if (current == -1 || current == slot) continue;
+      picked.removeAt(current);
+      picked.insert(slot.clamp(0, picked.length), target);
+    }
+  }
+
   /// desiredDuration을 BPM 비트 배수로 가장 가까운 값으로 스냅.
-  /// 1, 2, 4비트 후보 중 desiredDuration에 가장 가까운 것 선택.
+  /// 2, 4, 8비트 후보 중 desiredDuration에 가장 가까운 것 선택.
   Duration _snapToBeat(
     Duration desired,
     double bpm,
@@ -197,8 +247,8 @@ class EditDecision {
     Duration maxDuration,
   ) {
     final beatMs = 60000.0 / bpm;
-    // 비트 배수 후보: 1, 2, 4비트
-    final candidates = [1, 2, 4]
+    // 비트 배수 후보: 2, 4, 8비트
+    final candidates = [2, 4, 8]
         .map((n) {
           final ms = (beatMs * n).round();
           return Duration(milliseconds: ms);
@@ -214,6 +264,68 @@ class EditDecision {
       final db = (b.inMilliseconds - desired.inMilliseconds).abs();
       return da <= db ? a : b;
     });
+  }
+
+  Duration _snapToBeatGrid(
+    Duration desired,
+    Duration accumulated,
+    BeatAnalysis beat,
+    Duration minDuration,
+    Duration maxDuration,
+  ) {
+    final beatMs = beat.beatDuration.inMilliseconds;
+    if (beatMs <= 0) return desired;
+    final offsetMs = beat.beatOffset.inMilliseconds;
+    final currentMs = accumulated.inMilliseconds;
+    final candidates = <Duration>[];
+
+    for (final beats in const [2, 4, 8, 16]) {
+      final base = Duration(milliseconds: beatMs * beats);
+      if (base >= minDuration && base <= maxDuration) candidates.add(base);
+    }
+
+    final nextGrid = _nextGridMs(currentMs, offsetMs, beatMs);
+    final gridDelta = nextGrid - currentMs;
+    if (gridDelta > 0) {
+      for (final beats in const [2, 4, 8, 16]) {
+        final duration = Duration(milliseconds: gridDelta + beatMs * beats);
+        if (duration >= minDuration && duration <= maxDuration) {
+          candidates.add(duration);
+        }
+      }
+    }
+
+    if (candidates.isEmpty) return desired;
+    return candidates.reduce((a, b) {
+      final aStartDrift = _gridDriftMs(
+        currentMs + a.inMilliseconds,
+        offsetMs,
+        beatMs,
+      );
+      final bStartDrift = _gridDriftMs(
+        currentMs + b.inMilliseconds,
+        offsetMs,
+        beatMs,
+      );
+      if (aStartDrift != bStartDrift) {
+        return aStartDrift <= bStartDrift ? a : b;
+      }
+      final da = (a.inMilliseconds - desired.inMilliseconds).abs();
+      final db = (b.inMilliseconds - desired.inMilliseconds).abs();
+      return da <= db ? a : b;
+    });
+  }
+
+  int _nextGridMs(int currentMs, int offsetMs, int beatMs) {
+    if (currentMs <= offsetMs) return offsetMs;
+    final beats = ((currentMs - offsetMs) / beatMs).ceil();
+    return offsetMs + beats * beatMs;
+  }
+
+  int _gridDriftMs(int ms, int offsetMs, int beatMs) {
+    final delta = (ms - offsetMs).abs();
+    final mod = delta % beatMs;
+    return mod <= beatMs / 2 ? mod : beatMs - mod;
   }
 
   /// 사진 전용 퀄리티 기반 duration.
