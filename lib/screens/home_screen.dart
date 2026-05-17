@@ -555,6 +555,9 @@ class _VideoScrubThumbnailState extends State<_VideoScrubThumbnail> {
   static final _durationFutures = <String, Future<Duration?>>{};
 
   Duration? _probedDuration;
+  String? _visibleFramePath;
+  int? _loadingSecond;
+  int? _loadedSecond;
 
   int get _maxSecond {
     final durationMs =
@@ -574,6 +577,9 @@ class _VideoScrubThumbnailState extends State<_VideoScrubThumbnail> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.path == widget.item.path) return;
     _probedDuration = null;
+    _visibleFramePath = null;
+    _loadingSecond = null;
+    _loadedSecond = null;
     _probeDurationIfNeeded();
   }
 
@@ -602,12 +608,32 @@ class _VideoScrubThumbnailState extends State<_VideoScrubThumbnail> {
     );
   }
 
+  void _ensureFrame(int second) {
+    final safeSecond = second.clamp(0, _maxSecond);
+    if (_loadedSecond == safeSecond || _loadingSecond == safeSecond) return;
+
+    _loadingSecond = safeSecond;
+    _frameAt(safeSecond).then((path) {
+      if (!mounted || _loadingSecond != safeSecond) return;
+      if (path == null) {
+        setState(() => _loadingSecond = null);
+        return;
+      }
+      setState(() {
+        _visibleFramePath = path;
+        _loadedSecond = safeSecond;
+        _loadingSecond = null;
+      });
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final previewRatio = widget.scrubRatio;
     final second = previewRatio == null
         ? (_maxSecond >= 1 ? 1 : 0)
         : (previewRatio * _maxSecond).round().clamp(0, _maxSecond);
+    _ensureFrame(second);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -615,18 +641,15 @@ class _VideoScrubThumbnailState extends State<_VideoScrubThumbnail> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            FutureBuilder<String?>(
-              future: _frameAt(second),
-              builder: (context, snapshot) {
-                final path = snapshot.data;
-                if (path == null) return widget.placeholder;
-                return Image.file(
-                  File(path),
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => widget.placeholder,
-                );
-              },
-            ),
+            if (_visibleFramePath == null)
+              widget.placeholder
+            else
+              Image.file(
+                File(_visibleFramePath!),
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => widget.placeholder,
+              ),
             if (previewRatio != null) ...[
               Positioned.fill(
                 child: IgnorePointer(
