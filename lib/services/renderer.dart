@@ -177,16 +177,22 @@ class Renderer {
       '30',
       '-i',
       imagePath,
+      '-f',
+      'lavfi',
+      '-i',
+      'anullsrc=r=44100:cl=stereo',
       '-vf',
       _fitFilter(aspectRatio, fitMode),
       '-t',
       seconds.toStringAsFixed(3),
       ...encoder.args,
+      '-c:a',
+      'aac',
       '-pix_fmt',
       'yuv420p',
       '-r',
       '30',
-      '-an',
+      '-shortest',
       '-y',
       output,
     ], encoder);
@@ -281,7 +287,14 @@ class Renderer {
       ]);
     } else if (keepOriginalAudio) {
       // original audio only
-      args.addAll(['-vf', vf]);
+      args.addAll([
+        '-filter_complex',
+        '[0:v]$vf[v];[0:a]volume=1.0[a]',
+        '-map',
+        '[v]',
+        '-map',
+        '[a]',
+      ]);
     } else {
       // silent
       args.addAll(['-vf', vf, '-an']);
