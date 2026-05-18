@@ -15,7 +15,7 @@ import '../services/bpm_analyzer.dart';
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
 class AppState extends ChangeNotifier {
-  static const _kLastFolder = 'last_folder';
+  static const _kLastFolders = 'last_folders';
   static const _kTargetDurationS = 'target_duration_s';
   static const _kAspectRatioIdx = 'aspect_ratio_idx';
   static const _kRenderFitModeIdx = 'render_fit_mode_idx';
@@ -51,8 +51,8 @@ class AppState extends ChangeNotifier {
   EditPlanEditor? editPlanEditor;
   String? outputPath;
 
-  String? _lastFolder;
-  String? get lastFolder => _lastFolder;
+  List<String> _lastFolders = [];
+  List<String> get lastFolders => _lastFolders;
 
   Duration _targetDuration = const Duration(seconds: 60);
   Duration get targetDuration => _targetDuration;
@@ -136,7 +136,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> loadPreferences() async {
     _prefs = await SharedPreferences.getInstance();
-    _lastFolder = _prefs!.getString(_kLastFolder);
+    _lastFolders = _prefs!.getStringList(_kLastFolders) ?? [];
     _targetDuration = Duration(
       seconds: _prefs!.getInt(_kTargetDurationS) ?? 60,
     );
@@ -155,8 +155,8 @@ class AppState extends ChangeNotifier {
         _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
     notifyListeners();
 
-    if (_lastFolder != null) {
-      await scanFolder(_lastFolder!);
+    if (_lastFolders.isNotEmpty) {
+      await scanFolders(_lastFolders);
     }
   }
 
@@ -193,9 +193,9 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> scanFolder(String folderPath) async {
-    _lastFolder = folderPath;
-    _prefs?.setString(_kLastFolder, folderPath);
+  Future<void> scanFolders(List<String> folderPaths) async {
+    _lastFolders = folderPaths;
+    _prefs?.setStringList(_kLastFolders, folderPaths);
     status = AppStatus.scanning;
     statusMessage = '사진 필터링 중...';
     progress = 0.0;
@@ -208,7 +208,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      scannedItems = await _scanner.scanFolder(folderPath);
+      scannedItems = await _scanner.scanFolders(folderPaths);
       if (scannedItems.isEmpty) {
         throw Exception('폴더에 사진/영상이 없습니다.');
       }
@@ -249,7 +249,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> runPipeline(String folderPath) async {
+  Future<void> runPipeline(List<String> folderPaths) async {
     try {
       errorMessage = null;
 
@@ -259,7 +259,7 @@ class AppState extends ChangeNotifier {
         progress = 0.0;
         notifyListeners();
 
-        scannedItems = await _scanner.scanFolder(folderPath);
+        scannedItems = await _scanner.scanFolders(folderPaths);
       }
       if (scannedItems.isEmpty) {
         throw Exception('폴더에 사진/영상이 없습니다.');

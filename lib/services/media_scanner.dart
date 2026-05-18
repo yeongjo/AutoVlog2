@@ -9,6 +9,20 @@ class MediaScanner {
   static const _videoExts = {'.mp4', '.mov', '.avi', '.mkv', '.m4v'};
   static const _blurThreshold = 80.0;
 
+  Future<List<MediaItem>> scanFolders(List<String> folderPaths) async {
+    final all = <MediaItem>[];
+    for (final path in folderPaths) {
+      final items = await scanFolder(path);
+      for (final item in items) {
+        if (!all.any((e) => e.path == item.path)) all.add(item);
+      }
+    }
+    all.sort(
+      (a, b) => (a.takenAt ?? DateTime(0)).compareTo(b.takenAt ?? DateTime(0)),
+    );
+    return all;
+  }
+
   Future<List<MediaItem>> scanFolder(String folderPath) async {
     final dir = Directory(folderPath);
     if (!await dir.exists()) return [];

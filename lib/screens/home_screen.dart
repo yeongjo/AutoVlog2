@@ -17,7 +17,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  String? _selectedFolder;
+  List<String> _selectedFolders = [];
   final _bgmStartController = TextEditingController(text: '0');
 
   @override
@@ -28,7 +28,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await state.loadPreferences();
       if (!mounted) return;
       setState(() {
-        _selectedFolder = state.lastFolder;
+        _selectedFolders = List.from(state.lastFolders);
         _bgmStartController.text = state.bgmStartOffset.inSeconds.toString();
       });
     });
@@ -56,8 +56,9 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               children: [
                 _FolderPicker(
-                  selectedPath: _selectedFolder,
-                  onTap: _pickFolder,
+                  selectedFolders: _selectedFolders,
+                  onAdd: _pickFolder,
+                  onRemove: _removeFolder,
                 ),
                 const SizedBox(height: 20),
                 const _AutoSelectionPanel(),
@@ -117,7 +118,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _canStart(BuildContext context) {
     final state = context.watch<AppState>();
-    return _selectedFolder != null &&
+    return _selectedFolders.isNotEmpty &&
         state.status != AppStatus.scanning &&
         state.selectedItemCount > 0;
   }
@@ -126,10 +127,21 @@ class _HomeScreenState extends State<HomeScreen> {
     final path = await FilePicker.platform.getDirectoryPath(
       dialogTitle: '사진/영상 폴더 선택',
     );
-    if (path != null) {
-      setState(() => _selectedFolder = path);
+    if (path != null && !_selectedFolders.contains(path)) {
+      final folders = [..._selectedFolders, path];
+      setState(() => _selectedFolders = folders);
       if (!mounted) return;
-      await context.read<AppState>().scanFolder(path);
+      await context.read<AppState>().scanFolders(folders);
+    }
+  }
+
+  Future<void> _removeFolder(String path) async {
+    final folders = _selectedFolders.where((f) => f != path).toList();
+    setState(() => _selectedFolders = folders);
+    if (folders.isEmpty) {
+      context.read<AppState>().reset();
+    } else {
+      await context.read<AppState>().scanFolders(folders);
     }
   }
 
@@ -142,7 +154,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
     ).push(MaterialPageRoute(builder: (_) => const ProgressScreen()));
 
-    state.runPipeline(_selectedFolder!);
+    state.runPipeline(_selectedFolders);
   }
 }
 
@@ -1015,56 +1027,117 @@ class _FitModeSelector extends StatelessWidget {
 }
 
 class _FolderPicker extends StatelessWidget {
-  final String? selectedPath;
-  final VoidCallback onTap;
+  final List<String> selectedFolders;
+  final VoidCallback onAdd;
+  final void Function(String) onRemove;
 
-  const _FolderPicker({required this.selectedPath, required this.onTap});
+  const _FolderPicker({
+    required this.selectedFolders,
+    required this.onAdd,
+    required this.onRemove,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: double.infinity,
-        height: 160,
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E1E1E),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selectedPath != null ? Colors.deepPurple : Colors.grey[700]!,
-            width: 2,
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: selectedFolders.isNotEmpty
+              ? Colors.deepPurple
+              : Colors.grey[700]!,
+          width: 2,
+        ),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.folder_open, color: Colors.deepPurple, size: 20),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '폴더',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: onAdd,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('폴더 추가'),
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.deepPurpleAccent,
+                ),
+              ),
+            ],
           ),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              selectedPath != null
-                  ? Icons.folder_open
-                  : Icons.add_photo_alternate,
-              size: 48,
-              color: selectedPath != null
-                  ? Colors.deepPurple
-                  : Colors.grey[600],
-            ),
-            const SizedBox(height: 12),
-            Text(
-              selectedPath != null
-                  ? selectedPath!.split(Platform.pathSeparator).last
-                  : '폴더 선택',
-              style: TextStyle(
-                color: selectedPath != null ? Colors.white : Colors.grey[600],
-                fontSize: 15,
+          if (selectedFolders.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(
+                  '폴더를 추가하세요',
+                  style: TextStyle(color: Colors.grey[600], fontSize: 14),
+                ),
+              ),
+            )
+          else
+            ...selectedFolders.map(
+              (path) => Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.folder,
+                      size: 16,
+                      color: Colors.deepPurpleAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            path.split(Platform.pathSeparator).last,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            path,
+                            style: TextStyle(
+                              color: Colors.grey[600],
+                              fontSize: 11,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.close,
+                        size: 16,
+                        color: Colors.grey,
+                      ),
+                      onPressed: () => onRemove(path),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                    ),
+                  ],
+                ),
               ),
             ),
-            if (selectedPath != null)
-              Text(
-                selectedPath!,
-                style: TextStyle(color: Colors.grey[600], fontSize: 11),
-                overflow: TextOverflow.ellipsis,
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
