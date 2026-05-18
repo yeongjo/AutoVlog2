@@ -98,7 +98,10 @@ fn run(
     for (i, path) in paths.iter().enumerate() {
         let rgba = image::open(path)?.into_rgba8();
         // Convert RGBA → grayscale for feature detector
-        let gray = PoseEstimator::rgba_to_gray(width, height, stride as u32, rgba.as_raw());
+        // gyroflow-core has an off-by-one: reads 4 bytes past the buffer end on some resolutions
+        let mut raw = rgba.into_raw();
+        raw.extend_from_slice(&[0u8; 4]);
+        let gray = PoseEstimator::rgba_to_gray(width, height, stride as u32, &raw);
         let gray_arc = Arc::new(gray);
         let timestamp_us = frame_to_us(i, fps);
 

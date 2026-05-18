@@ -56,6 +56,10 @@ class WhisperTranscriber {
       if (language != 'auto') ...['--language', language],
       '--output_format', 'srt',
       '--output_dir', outDir,
+      '--temperature', '0',              // 랜덤성 제거
+      '--no_speech_threshold', '0.6',    // 무음 구간 필터링 (기본 0.6, 더 올릴 수도 있음)
+      '--logprob_threshold', '-0.5',     // 확신 낮은 세그먼트 제거 (기본 -1.0)
+      '--condition_on_previous_text', 'False', // 앞 문맥 환각 차단
     ];
 
     final result = await Process.run(cmd.first, [...cmd.skip(1), ...args]);
