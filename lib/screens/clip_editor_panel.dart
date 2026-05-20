@@ -245,7 +245,6 @@ class _DebugSignals extends StatelessWidget {
       'AI ${analysis.score}',
       'motion ${_score(analysis.motionScore)}',
       'shake ${_score(analysis.shakeScore)}',
-      'samples ${analysis.sampleCount}',
       'highlight ${_time(clip.start)}',
     ];
 

@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:llama_cpp_dart/llama_cpp_dart.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import '../models/clip_analysis.dart';
+import '../models/clip_analysis.dart' show ClipAnalysis, StoryPlan;
 
 class AiAnalyzer {
   LlamaModel? _model;
@@ -133,17 +133,13 @@ class AiAnalyzer {
   Future<ClipAnalysis> analyzeClip(
     MediaItem item, {
     String? thumbnailPath,
-    List<SubtitleSegment>? subtitles,
   }) async {
     assert(_isLoaded, 'Model not loaded');
 
     final imagePath = thumbnailPath ?? item.path;
     final media = LlamaMedia.imageFile(imagePath);
     final marker = MultimodalContext.defaultMarker();
-    final subtitleNote = (subtitles != null && subtitles.isNotEmpty)
-        ? '\nTranscript:\n${subtitles.map((s) => '[${s.start.inMilliseconds}ms] ${s.text.trim()}').where((t) => t.isNotEmpty).join('\n')}'
-        : '';
-    final userText = '$marker\n${_analyzePrompt!}$subtitleNote';
+    final userText = '$marker\n${_analyzePrompt!}';
     final prompt = _buildGemmaPrompt(userText);
 
     _clearSequence();

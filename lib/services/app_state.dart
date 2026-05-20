@@ -364,7 +364,6 @@ class AppState extends ChangeNotifier {
               final analysis = await _analyzer.analyzeClip(
                 item,
                 thumbnailPath: sample.path,
-                subtitles: subtitlesByPath[item.path],
               );
               sampleAnalyses.add(analysis);
               final bestScore = sampleAnalyses
@@ -393,10 +392,7 @@ class AppState extends ChangeNotifier {
           analyses.add(cached);
           continue;
         }
-        final analysis = await _analyzer.analyzeClip(
-          item,
-          subtitles: subtitlesByPath[item.path],
-        );
+        final analysis = await _analyzer.analyzeClip(item);
         analysis.thumbnailPath = item.path;
         analyses.add(analysis);
         await _analysisCache.write(analysis, sampleOffsets: const []);
@@ -637,7 +633,6 @@ class AppState extends ChangeNotifier {
       isBlurry: blurryCount > sampleAnalyses.length / 2,
       isDark: darkCount > sampleAnalyses.length / 2,
       highlightStart: bestSample.offset,
-      sampleCount: samples.length,
       sampleScenes: scenes,
       thumbnailPath: bestSample.path,
     );

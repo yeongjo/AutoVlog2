@@ -111,7 +111,6 @@ class ClipAnalysis {
   final int photoQuality; // 0~10, 사진 전용 photographer 기준 점수
   final Duration? highlightStart;
   final Duration? audioHighlightStart;
-  final int sampleCount;
   final List<String> sampleScenes;
   String? thumbnailPath;
   final List<SubtitleSegment> subtitles;
@@ -133,7 +132,6 @@ class ClipAnalysis {
     this.photoQuality = 0,
     this.highlightStart,
     this.audioHighlightStart,
-    this.sampleCount = 1,
     this.sampleScenes = const [],
     this.thumbnailPath,
     this.subtitles = const [],
@@ -160,7 +158,6 @@ class ClipAnalysis {
       photoQuality: (json['photo_quality'] as num?)?.toInt() ?? 0,
       highlightStart: _durationFromMs(json['highlight_start_ms']),
       audioHighlightStart: _durationFromMs(json['audio_highlight_start_ms']),
-      sampleCount: (json['sample_count'] as num?)?.toInt() ?? 1,
       sampleScenes: List<String>.from(json['sample_scenes'] ?? []),
       thumbnailPath: json['thumbnail_path'] as String?,
       subtitles: (json['subtitles'] as List<dynamic>? ?? [])
@@ -188,7 +185,6 @@ class ClipAnalysis {
     'photo_quality': photoQuality,
     'highlight_start_ms': highlightStart?.inMilliseconds,
     'audio_highlight_start_ms': audioHighlightStart?.inMilliseconds,
-    'sample_count': sampleCount,
     'sample_scenes': sampleScenes,
     'thumbnail_path': thumbnailPath,
     'subtitles': subtitles.map((s) => s.toJson()).toList(),
@@ -209,7 +205,6 @@ class ClipAnalysis {
     int? photoQuality,
     Duration? highlightStart,
     Duration? audioHighlightStart,
-    int? sampleCount,
     List<String>? sampleScenes,
     String? thumbnailPath,
     List<SubtitleSegment>? subtitles,
@@ -229,7 +224,6 @@ class ClipAnalysis {
       photoQuality: photoQuality ?? this.photoQuality,
       highlightStart: highlightStart ?? this.highlightStart,
       audioHighlightStart: audioHighlightStart ?? this.audioHighlightStart,
-      sampleCount: sampleCount ?? this.sampleCount,
       sampleScenes: sampleScenes ?? this.sampleScenes,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       subtitles: subtitles ?? this.subtitles,
