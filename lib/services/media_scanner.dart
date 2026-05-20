@@ -99,7 +99,8 @@ class MediaScanner {
     var onnxQueueCpu = Future<void>.value();
     int photoIdx = 0;
 
-    await Future.wait(photos.map((item) async {
+    // CPU isolate와 ONNX를 실제 overlap: CPU 완료 즉시 ONNX 큐에 투입
+    final onnxDones = photos.map((item) async {
       final myIdx = photoIdx++;
       final cpu = await compute(_cpuPreprocess, item.path);
       if (cpu == null) return;
@@ -137,12 +138,15 @@ class MediaScanner {
         onProgress?.call(done / total, '사진 분석 중 $done/$total: ${item.name}');
       }
 
+      // CPU 완료 즉시 큐에 붙이고, 이 항목의 ONNX 완료 Future 반환
       if (useCpu) {
-        await (onnxQueueCpu = onnxQueueCpu.then(runOnnx));
+        return onnxQueueCpu = onnxQueueCpu.then(runOnnx);
       } else {
-        await (onnxQueueGpu = onnxQueueGpu.then(runOnnx));
+        return onnxQueueGpu = onnxQueueGpu.then(runOnnx);
       }
-    }));
+    }).toList();
+
+    await Future.wait(onnxDones);
 
     // Normalize aesthetic scores
     final aestheticScores = qualities.values
