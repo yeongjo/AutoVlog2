@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/clip_analysis.dart';
 import '../services/ai_analyzer.dart';
+import '../services/exif_rating.dart';
 import '../services/analysis_cache.dart';
 import '../services/edit_decision.dart';
 import '../services/frame_extractor.dart';
@@ -180,6 +181,22 @@ class AppState extends ChangeNotifier {
       }
       return item.copyWith(selected: keepPaths.contains(item.path));
     }).toList();
+  }
+
+  /// Writes XMP rating=1 to all currently selected photos (and matching RAW sidecars).
+  Future<Map<String, String>> rateSelectedPhotos() async {
+    final photos = scannedItems
+        .where((e) => e.selected && e.type == MediaType.photo)
+        .toList();
+    final errors = <String, String>{};
+    for (final item in photos) {
+      try {
+        await ExifRating.ratePhoto(item.path, 1);
+      } catch (e) {
+        errors[item.name] = e.toString();
+      }
+    }
+    return errors;
   }
 
   List<int> get scoreHistogram {

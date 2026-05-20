@@ -253,7 +253,64 @@ class _AutoSelectionPanel extends StatelessWidget {
               dateLabel: _dateLabel,
             ),
           ),
+          const SizedBox(height: 12),
+          _RateSelectedButton(selectedCount: state.selectedItemCount),
         ],
+      ),
+    );
+  }
+}
+
+class _RateSelectedButton extends StatefulWidget {
+  final int selectedCount;
+  const _RateSelectedButton({required this.selectedCount});
+
+  @override
+  State<_RateSelectedButton> createState() => _RateSelectedButtonState();
+}
+
+class _RateSelectedButtonState extends State<_RateSelectedButton> {
+  bool _loading = false;
+
+  Future<void> _rate() async {
+    setState(() => _loading = true);
+    final state = context.read<AppState>();
+    final errors = await state.rateSelectedPhotos();
+    if (!mounted) return;
+    setState(() => _loading = false);
+
+    final msg = errors.isEmpty
+        ? '${widget.selectedCount}개 사진에 별점 1개를 추가했습니다.'
+        : '${widget.selectedCount - errors.length}개 성공, ${errors.length}개 실패';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.amber,
+          side: const BorderSide(color: Colors.amber, width: 1),
+          padding: const EdgeInsets.symmetric(vertical: 10),
+        ),
+        onPressed: widget.selectedCount == 0 || _loading ? null : _rate,
+        icon: _loading
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amber),
+              )
+            : const Icon(Icons.star, size: 16),
+        label: Text(
+          _loading
+              ? '별점 추가 중...'
+              : '선택된 ${widget.selectedCount}개 사진에 별점 1개 추가',
+          style: const TextStyle(fontSize: 13),
+        ),
       ),
     );
   }
