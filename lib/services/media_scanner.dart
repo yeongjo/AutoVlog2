@@ -90,7 +90,8 @@ class MediaScanner {
     // Pipeline: 세마포어로 CPU isolate 수 제한 → batchSize 누적 즉시 GPU 투입
     // img.decodeImage도 isolate 내부(_cpuPreprocess2)에서 수행 → 메인스레드 블록 없음
     const batchSize = 16;
-    const maxConcurrent = 6; // isolate 동시 실행 수 제한
+    // 코어 수만큼 isolate 병렬 실행 (GPU는 별도 스레드이므로 코어 전부 CPU에 써도 됨)
+    final maxConcurrent = Platform.numberOfProcessors;
     onProgress?.call(0.0, '사진 분석 중 (0/$total)...');
     await Future.delayed(Duration.zero);
 
@@ -98,19 +99,24 @@ class MediaScanner {
     int done = 0;
     final hasClip = _aesthetic?.hasClip == true;
 
-    // 세마포어: 동시에 maxConcurrent개 isolate만 실행
-    var running = 0;
-    final canRun = Completer<void>.sync();
-    // ignore: prefer_function_declarations_over_variables
+    // 세마포어: Completer 체인 방식 — polling 없이 즉시 깨어남
+    var semCount = 0;
+    final semQueue = <Completer<void>>[];
     Future<void> acquireSem() async {
-      while (running >= maxConcurrent) {
-        await Future.delayed(const Duration(milliseconds: 10));
+      if (semCount < maxConcurrent) {
+        semCount++;
+        return;
       }
-      running++;
+      final c = Completer<void>();
+      semQueue.add(c);
+      await c.future;
+      semCount++;
     }
     void releaseSem() {
-      running--;
-      if (!canRun.isCompleted) canRun.complete();
+      semCount--;
+      if (semQueue.isNotEmpty) {
+        semQueue.removeAt(0).complete();
+      }
     }
 
     // 스트리밍 배치: CPU 결과가 batchSize 쌓이면 즉시 GPU 투입
