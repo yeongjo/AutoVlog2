@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:llama_cpp_dart/llama_cpp_dart.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import '../models/clip_analysis.dart' show ClipAnalysis, StoryPlan;
+import '../models/clip_analysis.dart' show ClipAnalysis, StoryPlan, MediaItem, MediaType;
 
 class AiAnalyzer {
   LlamaModel? _model;
