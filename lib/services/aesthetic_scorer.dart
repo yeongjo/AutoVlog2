@@ -18,19 +18,16 @@ class AestheticScorer {
   static const _mean = [0.48145466, 0.4578275, 0.40821073];
   static const _std = [0.26862954, 0.26130258, 0.27577711];
 
-  OrtSession? _clipSession;     // GPU (DirectML / CoreML)
-  OrtSession? _clipCpuSession;  // CPU — parallel to GPU
+  OrtSession? _clipSession; // GPU (DirectML / CoreML)
   OrtSession? _mlpSession;
 
   bool get isAvailable => _mlpSession != null;
   bool get hasClip => _clipSession != null;
-  bool get hasCpuClip => _clipCpuSession != null;
 
   Future<void> init() async {
     OrtEnv.instance.init();
     await _loadMlp();
     await _tryLoadClip();
-    await _tryLoadClipCpu();
   }
 
   OrtSessionOptions _makeSessionOptions() {
@@ -48,8 +45,6 @@ class AestheticScorer {
     }
     return opts;
   }
-
-  OrtSessionOptions _makeCpuSessionOptions() => OrtSessionOptions();
 
   Future<void> _loadMlp() async {
     try {
@@ -82,23 +77,6 @@ class AestheticScorer {
     }
   }
 
-  Future<void> _tryLoadClipCpu() async {
-    if (_clipSession == null) return; // GPU 없으면 CPU도 의미없음
-    try {
-      final dir = await getApplicationDocumentsDirectory();
-      final path = p.join(dir.path, 'models', _clipFileName);
-      if (!File(path).existsSync()) return;
-      final bytes = await File(path).readAsBytes();
-      _clipCpuSession = OrtSession.fromBuffer(bytes, _makeCpuSessionOptions());
-      // ignore: avoid_print
-      print('[AestheticScorer] CLIP CPU loaded OK (dual-session mode)');
-    } catch (e) {
-      // ignore: avoid_print
-      print('[AestheticScorer] CLIP CPU load failed: $e');
-      _clipCpuSession = null;
-    }
-  }
-
   // Score image via GPU session.
   Future<double?> score(img.Image image) async {
     if (_mlpSession == null || _clipSession == null) return null;
@@ -112,23 +90,45 @@ class AestheticScorer {
     }
   }
 
-  // Score image via CPU session (for parallel execution alongside GPU).
-  Future<double?> scoreCpu(img.Image image) async {
-    if (_mlpSession == null || _clipCpuSession == null) return null;
-    try {
-      final input = _preprocess(image);
-      final embedding = await _runClip(input, _clipCpuSession!);
-      if (embedding == null) return null;
-      return await _runMlp(embedding);
-    } catch (_) {
-      return null;
-    }
-  }
 
   // Score using pre-computed CLIP embedding (for batch pipelines)
   Future<double?> scoreEmbedding(Float32List embedding) async {
     if (_mlpSession == null) return null;
     return _runMlp(embedding);
+  }
+
+  // Batch score N images in a single GPU call — much higher GPU utilization
+  Future<List<double?>> scoreBatch(List<img.Image> images) async {
+    if (_mlpSession == null || _clipSession == null || images.isEmpty) {
+      return List.filled(images.length, null);
+    }
+    try {
+      final n = images.length;
+      final chSize = _inputSize * _inputSize;
+      final batchData = Float32List(n * 3 * chSize);
+      for (var i = 0; i < n; i++) {
+        final slice = _preprocess(images[i]);
+        batchData.setRange(i * 3 * chSize, (i + 1) * 3 * chSize, slice);
+      }
+      final shape = [n, 3, _inputSize, _inputSize];
+      final tensor = OrtValueTensor.createTensorWithDataList(batchData, shape);
+      final result = await _clipSession!.runAsync(OrtRunOptions(), {'image': tensor});
+      tensor.release();
+      final out = result?[0]?.value;
+      if (out == null) return List.filled(n, null);
+
+      // out: List of n embeddings, each 768-dim
+      final rows = out as List;
+      final scores = <double?>[];
+      for (var i = 0; i < n; i++) {
+        final row = rows[i] as List;
+        final emb = Float32List.fromList(row.map((v) => (v as num).toDouble()).toList());
+        scores.add(await _runMlp(emb));
+      }
+      return scores;
+    } catch (_) {
+      return List.filled(images.length, null);
+    }
   }
 
   Float32List _preprocess(img.Image image) {
@@ -189,10 +189,8 @@ class AestheticScorer {
 
   void dispose() {
     _clipSession?.release();
-    _clipCpuSession?.release();
     _mlpSession?.release();
     _clipSession = null;
-    _clipCpuSession = null;
     _mlpSession = null;
     OrtEnv.instance.release();
   }

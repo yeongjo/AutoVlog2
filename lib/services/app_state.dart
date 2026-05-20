@@ -139,8 +139,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> loadPreferences() async {
-    await _nima.init();
     await _aesthetic.init();
+    // NIMA는 CLIP GPU가 없을 때만 로드 (CLIP이 더 정확하고 이미 VRAM 사용)
+    if (!_aesthetic.hasClip) await _nima.init();
     _scanner = MediaScanner(
       nima: _nima.isAvailable ? _nima : null,
       aesthetic: _aesthetic.isAvailable ? _aesthetic : null,

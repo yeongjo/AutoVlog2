@@ -86,40 +86,52 @@ class MediaScanner {
     final total = photos.length;
     if (total == 0) return items;
 
-    // Pipeline: CPU isolates 병렬, ONNX는 Future 큐로 직렬화
-    // CPU완료 즉시 ONNX 큐에 투입 → CPU/GPU overlap
+    // Pipeline: CPU isolates 병렬 → 배치로 모아서 GPU 한번에 추론
+    const batchSize = 8; // DirectML은 배치가 클수록 GPU 활용률↑
     onProgress?.call(0.0, '사진 분석 중 (0/$total)...');
     await Future.delayed(Duration.zero);
 
     final qualities = <String, _PhotoQuality>{};
     int done = 0;
 
-    // GPU 큐 + CPU 큐 — 짝수 인덱스→GPU, 홀수→CPU (CPU세션 없으면 GPU큐로)
-    var onnxQueueGpu = Future<void>.value();
-    var onnxQueueCpu = Future<void>.value();
-    int photoIdx = 0;
+    // 1단계: 모든 CPU preprocess 병렬 실행
+    final cpuResults = await Future.wait(
+      photos.map((item) async {
+        final cpu = await compute(_cpuPreprocess, item.path);
+        return (item: item, cpu: cpu);
+      }),
+    );
 
-    // CPU isolate와 ONNX를 실제 overlap: CPU 완료 즉시 ONNX 큐에 투입
-    final onnxDones = photos.map((item) async {
-      final myIdx = photoIdx++;
-      final cpu = await compute(_cpuPreprocess, item.path);
-      if (cpu == null) return;
+    // 2단계: batchSize 단위로 GPU 배치 추론
+    final hasClip = _aesthetic?.hasClip == true;
+    for (var start = 0; start < cpuResults.length; start += batchSize) {
+      final end = (start + batchSize).clamp(0, cpuResults.length);
+      final batch = cpuResults.sublist(start, end);
+      final validBatch = batch.where((e) => e.cpu != null).toList();
+      if (validBatch.isEmpty) continue;
 
-      final useCpu = myIdx.isOdd && (_aesthetic?.hasCpuClip == true);
+      List<double?> aestheticScores;
+      if (hasClip) {
+        final decoded = validBatch
+            .map((e) => img.decodeImage(e.cpu!.bytes))
+            .toList();
+        final validDecoded = decoded.where((d) => d != null).cast<img.Image>().toList();
+        final rawScores = await _aesthetic!.scoreBatch(validDecoded);
+        // map back (decoded null → null score)
+        int si = 0;
+        aestheticScores = decoded.map((d) {
+          if (d == null) return null;
+          final s = rawScores[si++];
+          return s != null ? ((s - 1.0) / 9.0).clamp(0.0, 1.0) : null;
+        }).toList();
+      } else {
+        aestheticScores = List.filled(validBatch.length, null);
+      }
 
-      Future<void> runOnnx(_) async {
-        double? aestheticScore;
-        if (_aesthetic?.hasClip == true) {
-          final decoded = img.decodeImage(cpu.bytes);
-          if (decoded != null) {
-            aestheticScore = useCpu
-                ? await _aesthetic!.scoreCpu(decoded)
-                : await _aesthetic!.score(decoded);
-            if (aestheticScore != null) {
-              aestheticScore = ((aestheticScore - 1.0) / 9.0).clamp(0.0, 1.0);
-            }
-          }
-        }
+      for (var i = 0; i < validBatch.length; i++) {
+        final item = validBatch[i].item;
+        final cpu = validBatch[i].cpu!;
+        double? aestheticScore = aestheticScores[i];
 
         final nimaScore = aestheticScore ??
             ((_nima?.isAvailable == true)
@@ -137,16 +149,7 @@ class MediaScanner {
         done++;
         onProgress?.call(done / total, '사진 분석 중 $done/$total: ${item.name}');
       }
-
-      // CPU 완료 즉시 큐에 붙이고, 이 항목의 ONNX 완료 Future 반환
-      if (useCpu) {
-        return onnxQueueCpu = onnxQueueCpu.then(runOnnx);
-      } else {
-        return onnxQueueGpu = onnxQueueGpu.then(runOnnx);
-      }
-    }).toList();
-
-    await Future.wait(onnxDones);
+    }
 
     // Normalize aesthetic scores
     final aestheticScores = qualities.values
