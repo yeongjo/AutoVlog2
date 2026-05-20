@@ -52,3 +52,8 @@ rust/**/target/
 
 # Windows native DLLs (built artifacts)
 windows/runner/*.dll
+
+# Large binary models
+*.onnx
+*.onnx.data
+*.pth
