@@ -48,7 +48,7 @@ dependencies:
   tflite_flutter: ^0.11.0
 
   # ONNX inference (LAION aesthetic scorer)
-  onnxruntime: ^1.4.1
+  onnxruntime_v2: ^1.23.2
 
   # Utilities
   image: ^4.2.0

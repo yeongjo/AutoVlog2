@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
-import 'package:onnxruntime/onnxruntime.dart';
+import 'package:onnxruntime_v2/onnxruntime_v2.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 
@@ -34,9 +34,9 @@ class AestheticScorer {
     final opts = OrtSessionOptions();
     try {
       if (Platform.isWindows) {
-        opts.addDirectML(0); // DirectML EP — GPU 0
-      } else if (Platform.isLinux || Platform.isMacOS) {
-        opts.addCoreML(0);   // CoreML on macOS, CUDA on Linux (fallback to CPU if unavailable)
+        opts.appendDirectMLProvider();
+      } else if (Platform.isMacOS || Platform.isIOS) {
+        opts.appendCoreMLProvider(CoreMLFlags.onlyEnableDeviceWithANE);
       }
     } catch (_) {
       // GPU EP 없으면 CPU fallback
