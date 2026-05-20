@@ -382,7 +382,10 @@ class AppState extends ChangeNotifier {
 
       // 2a-pre. Whisper 자막 수집 → loadModel → llama 분석 순서로
       // llama를 분석 직전에 로드해서 whisper가 GPU 전부 사용할 수 있게 함
+      // aesthetic/nima도 해제해서 Gemma에 VRAM 최대 확보
       _analyzer.dispose();
+      _aesthetic.dispose();
+      _nima.dispose();
 
       final subtitlesByPath = <String, List<SubtitleSegment>>{};
       if (_subtitleEnabled && _whisperAvailable) {
@@ -475,6 +478,11 @@ class AppState extends ChangeNotifier {
         analyses.add(analysis);
         await _analysisCache.write(analysis, sampleOffsets: const []);
       }
+
+      // AI 분석 완료 → Gemma 해제 후 aesthetic/nima 재초기화
+      _analyzer.dispose();
+      await _aesthetic.init();
+      if (!_aesthetic.hasClip) await _nima.init();
 
       // 2b. Audio highlight detection for video clips
       final videoAnalyses = analyses
