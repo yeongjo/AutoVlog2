@@ -178,13 +178,16 @@ class EditDecision {
     final peopleBonus = clip.hasPeople ? 0.6 : 0.0;
     final storyBonus = storyNeeded ? 1.0 : 0.0;
     final speechBonus = (clip.speechHighlight?.score ?? 0.0) * 0.8;
-    return clip.score + peopleBonus + storyBonus + speechBonus - shakePenalty;
+    // qualityScore(0~1): NIMA/Aesthetic 화질 점수 → 최대 1.5점 보너스
+    final qualityBonus = (clip.item.qualityScore ?? 0.5) * 1.5;
+    return clip.score + peopleBonus + storyBonus + speechBonus + qualityBonus - shakePenalty;
   }
 
   List<String> _selectionReasons(ClipAnalysis clip, bool storyNeeded) {
     final reasons = <String>[];
     if (clip.item.pinned) reasons.add('고정 선택');
     if (clip.score >= 7) reasons.add('고득점');
+    if ((clip.item.qualityScore ?? 0) >= 0.7) reasons.add('화질 우수');
     if (clip.hasPeople) reasons.add('사람 등장');
     if (storyNeeded) reasons.add('스토리 핵심');
     if ((clip.motionScore ?? 0) >= 0.65) reasons.add('모션 강함');

@@ -44,6 +44,8 @@ class FrameExtractor {
       videoPath,
       '-vframes',
       '1',
+      '-vf',
+      'scale=-2:\'min(ih,1080)\'',
       '-q:v',
       '2',
       '-y',
