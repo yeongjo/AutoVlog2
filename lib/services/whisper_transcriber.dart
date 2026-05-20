@@ -11,6 +11,9 @@ class WhisperTranscriber {
   ];
 
   List<String>? _availableCmd;
+  bool get _isFasterWhisper =>
+      _availableCmd?.first == 'faster-whisper' ||
+      (_availableCmd?.length == 3 && _availableCmd![2] == 'faster_whisper');
 
   Future<bool> isAvailable() async {
     if (_availableCmd != null) return true;
@@ -41,9 +44,10 @@ class WhisperTranscriber {
     final outDir = p.join(tmpBase.path, 'whisper_out');
     await Directory(outDir).create(recursive: true);
 
-    final wavPath = p.join(outDir, '${p.basenameWithoutExtension(videoPath)}.wav');
+    final baseName = p.basenameWithoutExtension(videoPath);
+    final wavPath = p.join(outDir, '$baseName.wav');
 
-    // Extract mono 16kHz audio (Whisper's preferred input)
+    // Extract mono 16kHz audio
     final ffmpegResult = await Process.run('ffmpeg', [
       '-y', '-i', videoPath,
       '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le',
@@ -51,42 +55,219 @@ class WhisperTranscriber {
     ]);
     if (ffmpegResult.exitCode != 0) return [];
 
-    final args = [
-      wavPath,
-      if (language != 'auto') ...['--language', language],
-      '--output_format', 'srt',
-      '--output_dir', outDir,
-      '--temperature', '0',              // 랜덤성 제거
-      '--no_speech_threshold', '0.6',    // 무음 구간 필터링 (기본 0.6, 더 올릴 수도 있음)
-      '--logprob_threshold', '-0.5',     // 확신 낮은 세그먼트 제거 (기본 -1.0)
-      '--condition_on_previous_text', 'False', // 앞 문맥 환각 차단
-    ];
+    // Detect speech segments and build trimmed audio
+    final speechSegments = await _detectSpeechSegments(wavPath);
+    String whisperInput = wavPath;
+    String? trimmedWavPath;
+    if (speechSegments != null && speechSegments.isNotEmpty) {
+      trimmedWavPath = p.join(outDir, '${baseName}_trimmed.wav');
+      final ok = await _buildTrimmedAudio(wavPath, speechSegments, trimmedWavPath);
+      if (ok) whisperInput = trimmedWavPath;
+    }
 
+    final srtBaseName = p.basenameWithoutExtension(whisperInput);
+    final args = _buildArgs(whisperInput, language, outDir);
     final result = await Process.run(cmd.first, [...cmd.skip(1), ...args]);
-    if (result.exitCode != 0) return [];
 
-    final srtPath = p.join(outDir, '${p.basenameWithoutExtension(wavPath)}.srt');
-    final srtFile = File(srtPath);
-    if (!srtFile.existsSync()) return [];
+    List<SubtitleSegment> segments = [];
+    if (result.exitCode == 0) {
+      final srtPath = p.join(outDir, '$srtBaseName.srt');
+      final srtFile = File(srtPath);
+      if (srtFile.existsSync()) {
+        final srtContent = await srtFile.readAsString();
+        final rawSegments = _parseSrt(srtContent);
+        // Remap timestamps if we used trimmed audio
+        segments = (speechSegments != null && trimmedWavPath != null)
+            ? _remapTimestamps(rawSegments, speechSegments)
+            : rawSegments;
+        await srtFile.delete().catchError((_) => srtFile);
+      }
+    } else if (_isFasterWhisper) {
+      // CUDA may have OOM'd — retry on CPU
+      final cpuArgs = _buildArgs(whisperInput, language, outDir, forceCpu: true);
+      final cpuResult = await Process.run(cmd.first, [...cmd.skip(1), ...cpuArgs]);
+      if (cpuResult.exitCode == 0) {
+        final srtPath = p.join(outDir, '$srtBaseName.srt');
+        final srtFile = File(srtPath);
+        if (srtFile.existsSync()) {
+          final srtContent = await srtFile.readAsString();
+          final rawSegments = _parseSrt(srtContent);
+          segments = (speechSegments != null && trimmedWavPath != null)
+              ? _remapTimestamps(rawSegments, speechSegments)
+              : rawSegments;
+          await srtFile.delete().catchError((_) => srtFile);
+        }
+      }
+    }
 
-    final srtContent = await srtFile.readAsString();
-    final segments = _parseSrt(srtContent);
-
-    // Cleanup temp audio + srt
     await File(wavPath).delete().catchError((_) => File(wavPath));
-    await srtFile.delete().catchError((_) => srtFile);
+    if (trimmedWavPath != null) {
+      await File(trimmedWavPath).delete().catchError((_) => File(trimmedWavPath!));
+    }
 
     return segments;
   }
 
+  List<String> _buildArgs(
+    String audioPath,
+    String language,
+    String outDir, {
+    bool forceCpu = false,
+  }) {
+    if (_isFasterWhisper) {
+      return [
+        audioPath,
+        if (language != 'auto') ...['--language', language],
+        '--output_format', 'srt',
+        '--output_dir', outDir,
+        '--temperature', '0',
+        '--no_speech_threshold', '0.6',
+        '--condition_on_previous_text', 'False',
+        if (forceCpu) ...['--device', 'cpu'] else ...['--device', 'cuda', '--compute_type', 'int8'],
+      ];
+    }
+    // openai-whisper
+    return [
+      audioPath,
+      if (language != 'auto') ...['--language', language],
+      '--output_format', 'srt',
+      '--output_dir', outDir,
+      '--temperature', '0',
+      '--no_speech_threshold', '0.6',
+      '--logprob_threshold', '-0.5',
+      '--condition_on_previous_text', 'False',
+      if (!forceCpu) ...['--device', 'cuda'],
+    ];
+  }
+
+  /// Returns list of (startSec, endSec) speech segments, or null on ffmpeg error.
+  Future<List<(double, double)>?> _detectSpeechSegments(String wavPath) async {
+    // -30dB threshold, merge gaps < 0.3s, min speech 0.5s
+    final result = await Process.run('ffmpeg', [
+      '-i', wavPath,
+      '-af', 'silencedetect=noise=-30dB:duration=0.5',
+      '-f', 'null', '-',
+    ], stdoutEncoding: const SystemEncoding(), stderrEncoding: const SystemEncoding());
+
+    final output = '${result.stdout}\n${result.stderr}';
+    final silences = _parseSilences(output);
+    if (silences == null) return null;
+
+    // Get total duration
+    final durationMatch = RegExp(r'Duration:\s*(\d+):(\d+):([\d.]+)').firstMatch(output);
+    if (durationMatch == null) return null;
+    final totalSec = int.parse(durationMatch.group(1)!) * 3600 +
+        int.parse(durationMatch.group(2)!) * 60 +
+        double.parse(durationMatch.group(3)!);
+
+    return _silencesToSpeech(silences, totalSec);
+  }
+
+  List<(double, double)>? _parseSilences(String output) {
+    final startRe = RegExp(r'silence_start:\s*([\d.]+)');
+    final endRe = RegExp(r'silence_end:\s*([\d.]+)');
+
+    final starts = startRe.allMatches(output).map((m) => double.parse(m.group(1)!)).toList();
+    final ends = endRe.allMatches(output).map((m) => double.parse(m.group(1)!)).toList();
+
+    if (starts.isEmpty) return [];
+
+    final silences = <(double, double)>[];
+    for (var i = 0; i < starts.length; i++) {
+      final end = i < ends.length ? ends[i] : double.infinity;
+      silences.add((starts[i], end));
+    }
+    return silences;
+  }
+
+  List<(double, double)> _silencesToSpeech(
+    List<(double, double)> silences,
+    double totalSec,
+  ) {
+    final speech = <(double, double)>[];
+    var cursor = 0.0;
+
+    for (final (silStart, silEnd) in silences) {
+      if (silStart > cursor + 0.05) {
+        speech.add((cursor, silStart));
+      }
+      cursor = silEnd == double.infinity ? totalSec : silEnd;
+    }
+    if (cursor < totalSec - 0.05) {
+      speech.add((cursor, totalSec));
+    }
+    return speech;
+  }
+
+  Future<bool> _buildTrimmedAudio(
+    String wavPath,
+    List<(double, double)> segments,
+    String outPath,
+  ) async {
+    if (segments.isEmpty) return false;
+
+    // Build ffmpeg filter: concat speech segments
+    final filterParts = <String>[];
+    for (var i = 0; i < segments.length; i++) {
+      final (start, end) = segments[i];
+      filterParts.add('atrim=start=${start.toStringAsFixed(3)}:end=${end.toStringAsFixed(3)},asetpts=PTS-STARTPTS[s$i]');
+    }
+    final labels = List.generate(segments.length, (i) => '[s$i]').join('');
+    final filter = '${filterParts.asMap().entries.map((e) => '[0:a]${e.value}').join(';')};${labels}concat=n=${segments.length}:v=0:a=1[out]';
+
+    final result = await Process.run('ffmpeg', [
+      '-y', '-i', wavPath,
+      '-filter_complex', filter,
+      '-map', '[out]',
+      '-c:a', 'pcm_s16le',
+      outPath,
+    ]);
+    return result.exitCode == 0;
+  }
+
+  /// Remap whisper timestamps (from trimmed audio) back to original timeline.
+  List<SubtitleSegment> _remapTimestamps(
+    List<SubtitleSegment> segments,
+    List<(double, double)> speechSegments,
+  ) {
+    // Build cumulative trimmed→original offset map
+    final mapped = <SubtitleSegment>[];
+
+    for (final seg in segments) {
+      final startSec = seg.start.inMilliseconds / 1000.0;
+      final endSec = seg.end.inMilliseconds / 1000.0;
+
+      final origStart = _trimmedToOriginal(startSec, speechSegments);
+      final origEnd = _trimmedToOriginal(endSec, speechSegments);
+
+      if (origStart == null || origEnd == null) continue;
+      mapped.add(SubtitleSegment(
+        start: Duration(milliseconds: (origStart * 1000).round()),
+        end: Duration(milliseconds: (origEnd * 1000).round()),
+        text: seg.text,
+      ));
+    }
+    return mapped;
+  }
+
+  double? _trimmedToOriginal(double trimmedSec, List<(double, double)> speechSegs) {
+    var accumulated = 0.0;
+    for (final (origStart, origEnd) in speechSegs) {
+      final segLen = origEnd - origStart;
+      if (trimmedSec <= accumulated + segLen) {
+        return origStart + (trimmedSec - accumulated);
+      }
+      accumulated += segLen;
+    }
+    return null;
+  }
+
   List<SubtitleSegment> _parseSrt(String content) {
     final segments = <SubtitleSegment>[];
-    // Split on blank lines
     final blocks = content.trim().split(RegExp(r'\n\s*\n'));
     for (final block in blocks) {
       final lines = block.trim().split('\n');
       if (lines.length < 2) continue;
-      // Find the timing line (contains -->)
       int timingIdx = -1;
       for (var i = 0; i < lines.length; i++) {
         if (lines[i].contains('-->')) {
@@ -112,10 +293,7 @@ class WhisperTranscriber {
   }
 
   Duration? _parseSrtTime(String s) {
-    // HH:MM:SS,mmm or HH:MM:SS.mmm
-    final match = RegExp(
-      r'(\d+):(\d+):(\d+)[,.](\d+)',
-    ).firstMatch(s);
+    final match = RegExp(r'(\d+):(\d+):(\d+)[,.](\d+)').firstMatch(s);
     if (match == null) return null;
     return Duration(
       hours: int.parse(match.group(1)!),
