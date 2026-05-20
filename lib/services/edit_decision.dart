@@ -178,8 +178,14 @@ class EditDecision {
     final peopleBonus = clip.hasPeople ? 0.6 : 0.0;
     final storyBonus = storyNeeded ? 1.0 : 0.0;
     final speechBonus = (clip.speechHighlight?.score ?? 0.0) * 0.8;
-    // qualityScore(0~1): NIMA/Aesthetic 화질 점수 → 최대 1.5점 보너스
-    final qualityBonus = (clip.item.qualityScore ?? 0.5) * 1.5;
+    // qualityScore(0~1): NIMA/Aesthetic(기술적 화질) + Gemma photoQuality(구도/감정) 혼합 → 최대 1.5점 보너스
+    final aiQuality = clip.item.type == MediaType.photo && clip.photoQuality > 0
+        ? clip.photoQuality / 10.0
+        : null;
+    final qualityBase = aiQuality != null
+        ? (clip.item.qualityScore ?? 0.5) * 0.5 + aiQuality * 0.5
+        : (clip.item.qualityScore ?? 0.5);
+    final qualityBonus = qualityBase * 1.5;
     return clip.score + peopleBonus + storyBonus + speechBonus + qualityBonus - shakePenalty;
   }
 
