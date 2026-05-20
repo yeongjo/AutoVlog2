@@ -314,10 +314,15 @@ class AppState extends ChangeNotifier {
         for (var i = 0; i < videoItems.length; i++) {
           final item = videoItems[i];
           statusMessage = '자막 생성 중 ${i + 1}/${videoItems.length}: ${item.name}';
+          progress = i / videoItems.length;
           notifyListeners();
           final segments = await _transcriber.transcribe(
             item.path,
             language: _subtitleLanguage,
+            onProgress: (sub) {
+              progress = (i + sub) / videoItems.length;
+              notifyListeners();
+            },
           );
           if (segments.isNotEmpty) subtitlesByPath[item.path] = segments;
         }

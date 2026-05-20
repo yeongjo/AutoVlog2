@@ -33,9 +33,11 @@ class WhisperTranscriber {
   }
 
   /// Transcribes [videoPath] and returns subtitle segments relative to clip start.
+  /// [onProgress] receives 0.0–1.0 as steps complete.
   Future<List<SubtitleSegment>> transcribe(
     String videoPath, {
     String language = 'ko',
+    void Function(double)? onProgress,
   }) async {
     final cmd = _availableCmd;
     if (cmd == null) return [];
@@ -54,6 +56,7 @@ class WhisperTranscriber {
       wavPath,
     ]);
     if (ffmpegResult.exitCode != 0) return [];
+    onProgress?.call(0.2);
 
     // Detect speech segments and build trimmed audio
     final speechSegments = await _detectSpeechSegments(wavPath);
@@ -64,6 +67,7 @@ class WhisperTranscriber {
       final ok = await _buildTrimmedAudio(wavPath, speechSegments, trimmedWavPath);
       if (ok) whisperInput = trimmedWavPath;
     }
+    onProgress?.call(0.4);
 
     final srtBaseName = p.basenameWithoutExtension(whisperInput);
     final args = _buildArgs(whisperInput, language, outDir);
@@ -82,8 +86,10 @@ class WhisperTranscriber {
             : rawSegments;
         await srtFile.delete().catchError((_) => srtFile);
       }
+      onProgress?.call(1.0);
     } else if (_isFasterWhisper) {
       // CUDA may have OOM'd — retry on CPU
+      onProgress?.call(0.6);
       final cpuArgs = _buildArgs(whisperInput, language, outDir, forceCpu: true);
       final cpuResult = await Process.run(cmd.first, [...cmd.skip(1), ...cpuArgs]);
       if (cpuResult.exitCode == 0) {
@@ -98,6 +104,7 @@ class WhisperTranscriber {
           await srtFile.delete().catchError((_) => srtFile);
         }
       }
+      onProgress?.call(1.0);
     }
 
     await File(wavPath).delete().catchError((_) => File(wavPath));
