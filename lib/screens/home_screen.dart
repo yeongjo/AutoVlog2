@@ -242,15 +242,9 @@ class _AutoSelectionPanel extends StatelessWidget {
           const SizedBox(height: 10),
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 430),
-            child: SingleChildScrollView(
-              child: Column(
-                children: [
-                  for (final entry in groupedItems.entries) ...[
-                    _DateHeader(label: _dateLabel(entry.key)),
-                    _MediaThumbnailGrid(items: entry.value),
-                  ],
-                ],
-              ),
+            child: _MediaScrollView(
+              groupedItems: groupedItems,
+              dateLabel: _dateLabel,
             ),
           ),
         ],
@@ -292,28 +286,47 @@ class _DateHeader extends StatelessWidget {
   }
 }
 
-class _MediaThumbnailGrid extends StatelessWidget {
-  final List<MediaItem> items;
+class _MediaScrollView extends StatelessWidget {
+  final Map<String, List<MediaItem>> groupedItems;
+  final String Function(String) dateLabel;
 
-  const _MediaThumbnailGrid({required this.items});
+  const _MediaScrollView({
+    required this.groupedItems,
+    required this.dateLabel,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.only(bottom: 6),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 150,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        childAspectRatio: 0.78,
-      ),
-      itemCount: items.length,
-      itemBuilder: (context, index) => _MediaThumbnailTile(item: items[index]),
-    );
+    // Flatten into sliver sections: header + grid per date group
+    final slivers = <Widget>[];
+    for (final entry in groupedItems.entries) {
+      slivers.add(
+        SliverToBoxAdapter(
+          child: _DateHeader(label: dateLabel(entry.key)),
+        ),
+      );
+      slivers.add(
+        SliverPadding(
+          padding: const EdgeInsets.only(bottom: 6),
+          sliver: SliverGrid(
+            delegate: SliverChildBuilderDelegate(
+              (context, index) => _MediaThumbnailTile(item: entry.value[index]),
+              childCount: entry.value.length,
+            ),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 150,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+              childAspectRatio: 0.78,
+            ),
+          ),
+        ),
+      );
+    }
+    return CustomScrollView(slivers: slivers);
   }
 }
+
 
 class _MediaThumbnailTile extends StatefulWidget {
   final MediaItem item;
@@ -515,6 +528,7 @@ class _MediaThumbnail extends StatelessWidget {
       image = Image.file(
         item.file,
         fit: BoxFit.cover,
+        cacheWidth: 300, // limit decode size → ~4x memory reduction
         errorBuilder: (_, _, _) => placeholder,
       );
     } else {
