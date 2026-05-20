@@ -3,11 +3,20 @@ import 'dart:math' as math;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import '../models/clip_analysis.dart';
+import 'nima_scorer.dart';
+import 'aesthetic_scorer.dart';
 
 class MediaScanner {
   static const _photoExts = {'.jpg', '.jpeg', '.png', '.heic', '.webp'};
   static const _videoExts = {'.mp4', '.mov', '.avi', '.mkv', '.m4v'};
   static const _blurThreshold = 80.0;
+
+  final NimaScorer? _nima;
+  final AestheticScorer? _aesthetic;
+
+  MediaScanner({NimaScorer? nima, AestheticScorer? aesthetic})
+      : _nima = nima,
+        _aesthetic = aesthetic;
 
   Future<List<MediaItem>> scanFolders(List<String> folderPaths) async {
     final all = <MediaItem>[];
@@ -63,6 +72,28 @@ class MediaScanner {
   }
 
   Future<List<MediaItem>> _autoSelectPhotos(List<MediaItem> items) async {
+    // Pass 1: collect raw quality data for all photos
+    final qualities = <String, _PhotoQuality>{};
+    for (final item in items) {
+      if (item.type != MediaType.photo) continue;
+      final q = await _photoQuality(item.path);
+      if (q != null) qualities[item.path] = q;
+    }
+
+    // Normalize aesthetic scores across the batch so full 0-1 range is used
+    final aestheticScores = qualities.values
+        .map((q) => q.nimaScore)
+        .whereType<double>()
+        .toList();
+    double aestheticMin = 0, aestheticRange = 1;
+    if (aestheticScores.length >= 2) {
+      aestheticMin = aestheticScores.reduce(math.min);
+      final aestheticMax = aestheticScores.reduce(math.max);
+      aestheticRange = aestheticMax - aestheticMin;
+      if (aestheticRange < 0.01) aestheticRange = 1; // all same → skip normalize
+    }
+
+    // Pass 2: apply normalized scores and filter
     final signatures = <int, MediaItem>{};
     final filtered = <MediaItem>[];
 
@@ -72,13 +103,16 @@ class MediaScanner {
         continue;
       }
 
-      final quality = await _photoQuality(item.path);
+      final quality = qualities[item.path];
       if (quality == null) {
         filtered.add(item);
         continue;
       }
 
-      final qualityScore = _computeQualityScore(quality);
+      final normalizedQuality = quality.nimaScore != null
+          ? quality.withNimaScore((quality.nimaScore! - aestheticMin) / aestheticRange)
+          : quality;
+      final qualityScore = _computeQualityScore(normalizedQuality);
 
       if (quality.blurScore < _blurThreshold) {
         filtered.add(item.copyWith(
@@ -109,10 +143,18 @@ class MediaScanner {
   }
 
   double _computeQualityScore(_PhotoQuality quality) {
-    final sharpness = math.min(quality.blurScore / 500.0, 1.0);
+    final sharpness = math.min(quality.blurScore / 200.0, 1.0);
     final exposure = _exposureScore(quality.avgLuma);
     final composition = quality.compositionScore;
-    return sharpness * 0.5 + exposure * 0.25 + composition * 0.25;
+
+    if (quality.nimaScore != null) {
+      // NIMA available: aesthetic score dominates
+      return quality.nimaScore! * 0.50 +
+          sharpness * 0.30 +
+          exposure * 0.15 +
+          composition * 0.05;
+    }
+    return sharpness * 0.50 + exposure * 0.25 + composition * 0.25;
   }
 
   double _exposureScore(double avgLuma) {
@@ -195,11 +237,20 @@ class MediaScanner {
       if (decoded == null) return null;
 
       final small = img.copyResize(decoded, width: 64);
+      // LAION aesthetic scorer (CLIP+MLP) takes priority; fall back to NIMA
+      double? aestheticScore;
+      if (_aesthetic?.hasClip == true) {
+        aestheticScore = await _aesthetic!.score(decoded);
+        // LAION score is ~1-10; normalize to 0-1
+        if (aestheticScore != null) aestheticScore = ((aestheticScore - 1.0) / 9.0).clamp(0.0, 1.0);
+      }
+      final nimaScore = aestheticScore ?? ((_nima?.isAvailable == true) ? _nima!.score(decoded) : null);
       return _PhotoQuality(
         blurScore: _laplacianVariance(small),
         hash: _averageHash(small),
         avgLuma: _averageLuma(small),
         compositionScore: _compositionScore(small),
+        nimaScore: nimaScore,
       );
     } catch (_) {
       return null;
@@ -292,11 +343,21 @@ class _PhotoQuality {
   final int hash;
   final double avgLuma;
   final double compositionScore;
+  final double? nimaScore;
 
   const _PhotoQuality({
     required this.blurScore,
     required this.hash,
     required this.avgLuma,
     required this.compositionScore,
+    this.nimaScore,
   });
+
+  _PhotoQuality withNimaScore(double score) => _PhotoQuality(
+    blurScore: blurScore,
+    hash: hash,
+    avgLuma: avgLuma,
+    compositionScore: compositionScore,
+    nimaScore: score,
+  );
 }

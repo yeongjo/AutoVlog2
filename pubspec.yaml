@@ -44,6 +44,12 @@ dependencies:
   media_kit_video: ^1.2.4
   media_kit_libs_video: ^1.0.4
 
+  # TFLite inference (NIMA aesthetic scorer fallback)
+  tflite_flutter: ^0.11.0
+
+  # ONNX inference (LAION aesthetic scorer)
+  onnxruntime: ^1.4.1
+
   # Utilities
   image: ^4.2.0
   intl: ^0.20.2
@@ -59,3 +65,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/prompts/
+    - assets/models/aesthetic_mlp.onnx

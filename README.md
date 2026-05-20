@@ -111,3 +111,18 @@ flutter run -d android
 ## 개발 메모
 
 현재 루트 README는 프로젝트 소개와 실행 안내를 담당합니다. 세부 기능 기획이나 긴 UI 아이디어는 `docs/` 아래 문서로 분리해 관리합니다.
+
+ # 패키지 설치                                                                                                                
+  pip install torch torchvision clip pillow
+                                                                                                                               
+  # clip은 openai 것                                           
+  pip install git+https://github.com/openai/CLIP.git
+
+  # 실행
+  python tools/laion_test.py --folder "C:/사진폴더"
+
+  # 상위 10장만 보기
+  python tools/laion_test.py --folder "C:/사진폴더" --top 10
+
+  # 6점 이상만
+  python tools/laion_test.py --folder "C:/사진폴더" --min-score 6.0

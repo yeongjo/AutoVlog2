@@ -11,6 +11,8 @@ import '../services/renderer.dart';
 import '../services/motion_analyzer.dart';
 import '../services/whisper_transcriber.dart';
 import '../services/bpm_analyzer.dart';
+import '../services/nima_scorer.dart';
+import '../services/aesthetic_scorer.dart';
 
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
@@ -27,7 +29,9 @@ class AppState extends ChangeNotifier {
   static const _kStabilizationEnabled = 'stabilization_enabled';
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
 
-  final _scanner = MediaScanner();
+  final _nima = NimaScorer();
+  final _aesthetic = AestheticScorer();
+  late final MediaScanner _scanner;
   final _analyzer = AiAnalyzer();
   final _analysisCache = AnalysisCache();
   final _extractor = FrameExtractor();
@@ -135,6 +139,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> loadPreferences() async {
+    await _nima.init();
+    await _aesthetic.init();
+    _scanner = MediaScanner(
+      nima: _nima.isAvailable ? _nima : null,
+      aesthetic: _aesthetic.isAvailable ? _aesthetic : null,
+    );
     _prefs = await SharedPreferences.getInstance();
     _lastFolders = _prefs!.getStringList(_kLastFolders) ?? [];
     _targetDuration = Duration(
@@ -384,7 +394,13 @@ class AppState extends ChangeNotifier {
         try {
           final score = await _motionAnalyzer.analyze(a.item.path);
           final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
+          final aiScore = analyses[idx].score;
+          final videoQuality = ((aiScore / 10.0) * 0.6 +
+                  score.motionScore * 0.2 -
+                  score.shakeScore * 0.2)
+              .clamp(0.0, 1.0);
           analyses[idx] = analyses[idx].copyWith(
+            item: analyses[idx].item.copyWith(qualityScore: videoQuality),
             motionScore: score.motionScore,
             shakeScore: score.shakeScore,
           );
@@ -639,6 +655,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _analyzer.dispose();
+    _nima.dispose();
+    _aesthetic.dispose();
     super.dispose();
   }
 }

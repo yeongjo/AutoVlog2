@@ -198,6 +198,7 @@ class ClipAnalysis {
   };
 
   ClipAnalysis copyWith({
+    MediaItem? item,
     int? score,
     List<String>? keywords,
     String? scene,
@@ -217,7 +218,7 @@ class ClipAnalysis {
     double? shakeScore,
   }) {
     return ClipAnalysis(
-      item: item,
+      item: item ?? this.item,
       score: score ?? this.score,
       keywords: keywords ?? this.keywords,
       scene: scene ?? this.scene,
