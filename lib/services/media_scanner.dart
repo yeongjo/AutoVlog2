@@ -123,19 +123,35 @@ class MediaScanner {
         continue;
       }
 
-      final duplicateOf = _findDuplicate(signatures, quality.hash);
-      if (duplicateOf != null) {
-        filtered.add(
-          item.copyWith(
-            selected: false,
-            filterReason: '중복: ${duplicateOf.name}',
-            qualityScore: qualityScore,
-          ),
-        );
+      final duplicateEntry = _findDuplicateEntry(signatures, quality.hash);
+      if (duplicateEntry != null) {
+        final existingItem = duplicateEntry.value;
+        final existingScore = existingItem.qualityScore ?? 0.0;
+        if (qualityScore > existingScore) {
+          // 새 항목이 더 좋음 → 기존 걸 중복으로 표시하고 교체
+          final existingIdx = filtered.indexWhere((e) => e.path == existingItem.path);
+          if (existingIdx >= 0) {
+            filtered[existingIdx] = existingItem.copyWith(
+              selected: false,
+              filterReason: '중복: ${item.name}',
+            );
+          }
+          signatures[duplicateEntry.key] = item.copyWith(qualityScore: qualityScore);
+          filtered.add(item.copyWith(qualityScore: qualityScore));
+        } else {
+          // 기존 항목이 더 좋음 → 새 걸 버림
+          filtered.add(
+            item.copyWith(
+              selected: false,
+              filterReason: '중복: ${existingItem.name}',
+              qualityScore: qualityScore,
+            ),
+          );
+        }
         continue;
       }
 
-      signatures[quality.hash] = item;
+      signatures[quality.hash] = item.copyWith(qualityScore: qualityScore);
       filtered.add(item.copyWith(qualityScore: qualityScore));
     }
 
@@ -213,9 +229,9 @@ class MediaScanner {
     return 0.5 + (score - 0.3) / 0.55 * 0.5;
   }
 
-  MediaItem? _findDuplicate(Map<int, MediaItem> signatures, int hash) {
+  MapEntry<int, MediaItem>? _findDuplicateEntry(Map<int, MediaItem> signatures, int hash) {
     for (final entry in signatures.entries) {
-      if (_hammingDistance(entry.key, hash) <= 6) return entry.value;
+      if (_hammingDistance(entry.key, hash) <= 6) return entry;
     }
     return null;
   }
