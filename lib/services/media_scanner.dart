@@ -86,54 +86,50 @@ class MediaScanner {
     final total = photos.length;
     if (total == 0) return items;
 
-    // Phase 1: parallel CPU preprocessing in isolates
-    onProgress?.call(0.0, '사진 전처리 중 (0/$total)...');
+    // Pipeline: CPU isolates 병렬, ONNX는 Future 큐로 직렬화
+    // CPU완료 즉시 ONNX 큐에 투입 → CPU/GPU overlap
+    onProgress?.call(0.0, '사진 분석 중 (0/$total)...');
     await Future.delayed(Duration.zero);
 
-    int cpuDone = 0;
-    final cpuResults = await Future.wait(
-      photos.map((item) async {
-        final result = await compute(_cpuPreprocess, item.path);
-        cpuDone++;
-        onProgress?.call(cpuDone / total * 0.5, '사진 전처리 중 ($cpuDone/$total)');
-        return result;
-      }),
-    );
-
-    // Phase 2: sequential ONNX scoring on main thread (GPU)
     final qualities = <String, _PhotoQuality>{};
-    for (var i = 0; i < photos.length; i++) {
-      final item = photos[i];
-      final cpu = cpuResults[i];
-      if (cpu == null) continue;
+    int done = 0;
+    // ONNX 직렬 큐: 이전 ONNX가 끝난 후 다음 실행
+    var onnxQueue = Future<void>.value();
 
-      double? aestheticScore;
-      if (_aesthetic?.hasClip == true) {
-        final decoded = img.decodeImage(cpu.bytes);
-        if (decoded != null) {
-          aestheticScore = await _aesthetic!.score(decoded);
-          if (aestheticScore != null) {
-            aestheticScore = ((aestheticScore - 1.0) / 9.0).clamp(0.0, 1.0);
+    await Future.wait(photos.map((item) async {
+      final cpu = await compute(_cpuPreprocess, item.path);
+      if (cpu == null) return;
+
+      // ONNX 큐에 추가 — CPU는 병렬, ONNX는 순서 보장
+      await (onnxQueue = onnxQueue.then((_) async {
+        double? aestheticScore;
+        if (_aesthetic?.hasClip == true) {
+          final decoded = img.decodeImage(cpu.bytes);
+          if (decoded != null) {
+            aestheticScore = await _aesthetic!.score(decoded);
+            if (aestheticScore != null) {
+              aestheticScore = ((aestheticScore - 1.0) / 9.0).clamp(0.0, 1.0);
+            }
           }
         }
-      }
 
-      final nimaScore = aestheticScore ??
-          ((_nima?.isAvailable == true && cpu.bytes.isNotEmpty)
-              ? _nima!.score(img.decodeImage(cpu.bytes)!)
-              : null);
+        final nimaScore = aestheticScore ??
+            ((_nima?.isAvailable == true)
+                ? _nima!.score(img.decodeImage(cpu.bytes)!)
+                : null);
 
-      qualities[item.path] = _PhotoQuality(
-        blurScore: cpu.blurScore,
-        hash: cpu.hash,
-        avgLuma: cpu.avgLuma,
-        compositionScore: cpu.compositionScore,
-        nimaScore: nimaScore,
-      );
+        qualities[item.path] = _PhotoQuality(
+          blurScore: cpu.blurScore,
+          hash: cpu.hash,
+          avgLuma: cpu.avgLuma,
+          compositionScore: cpu.compositionScore,
+          nimaScore: nimaScore,
+        );
 
-      onProgress?.call(0.5 + (i + 1) / total * 0.5, '사진 분석 중 ${i + 1}/$total: ${item.name}');
-      await Future.delayed(Duration.zero); // yield to UI
-    }
+        done++;
+        onProgress?.call(done / total, '사진 분석 중 $done/$total: ${item.name}');
+      }));
+    }));
 
     // Normalize aesthetic scores
     final aestheticScores = qualities.values
