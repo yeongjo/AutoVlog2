@@ -18,16 +18,19 @@ class AestheticScorer {
   static const _mean = [0.48145466, 0.4578275, 0.40821073];
   static const _std = [0.26862954, 0.26130258, 0.27577711];
 
-  OrtSession? _clipSession;
+  OrtSession? _clipSession;     // GPU (DirectML / CoreML)
+  OrtSession? _clipCpuSession;  // CPU — parallel to GPU
   OrtSession? _mlpSession;
 
   bool get isAvailable => _mlpSession != null;
   bool get hasClip => _clipSession != null;
+  bool get hasCpuClip => _clipCpuSession != null;
 
   Future<void> init() async {
     OrtEnv.instance.init();
     await _loadMlp();
     await _tryLoadClip();
+    await _tryLoadClipCpu();
   }
 
   OrtSessionOptions _makeSessionOptions() {
@@ -45,6 +48,8 @@ class AestheticScorer {
     }
     return opts;
   }
+
+  OrtSessionOptions _makeCpuSessionOptions() => OrtSessionOptions();
 
   Future<void> _loadMlp() async {
     try {
@@ -69,21 +74,50 @@ class AestheticScorer {
       final bytes = await File(path).readAsBytes();
       _clipSession = OrtSession.fromBuffer(bytes, _makeSessionOptions());
       // ignore: avoid_print
-      print('[AestheticScorer] CLIP loaded OK');
+      print('[AestheticScorer] CLIP GPU loaded OK');
     } catch (e) {
       // ignore: avoid_print
-      print('[AestheticScorer] CLIP load failed: $e');
+      print('[AestheticScorer] CLIP GPU load failed: $e');
       _clipSession = null;
     }
   }
 
-  // Score image. Returns null if models not available.
-  // If CLIP is not loaded, returns null (caller can use NIMA fallback).
+  Future<void> _tryLoadClipCpu() async {
+    if (_clipSession == null) return; // GPU 없으면 CPU도 의미없음
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final path = p.join(dir.path, 'models', _clipFileName);
+      if (!File(path).existsSync()) return;
+      final bytes = await File(path).readAsBytes();
+      _clipCpuSession = OrtSession.fromBuffer(bytes, _makeCpuSessionOptions());
+      // ignore: avoid_print
+      print('[AestheticScorer] CLIP CPU loaded OK (dual-session mode)');
+    } catch (e) {
+      // ignore: avoid_print
+      print('[AestheticScorer] CLIP CPU load failed: $e');
+      _clipCpuSession = null;
+    }
+  }
+
+  // Score image via GPU session.
   Future<double?> score(img.Image image) async {
     if (_mlpSession == null || _clipSession == null) return null;
     try {
       final input = _preprocess(image);
-      final embedding = await _runClip(input);
+      final embedding = await _runClip(input, _clipSession!);
+      if (embedding == null) return null;
+      return await _runMlp(embedding);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Score image via CPU session (for parallel execution alongside GPU).
+  Future<double?> scoreCpu(img.Image image) async {
+    if (_mlpSession == null || _clipCpuSession == null) return null;
+    try {
+      final input = _preprocess(image);
+      final embedding = await _runClip(input, _clipCpuSession!);
       if (embedding == null) return null;
       return await _runMlp(embedding);
     } catch (_) {
@@ -119,10 +153,10 @@ class AestheticScorer {
     return data;
   }
 
-  Future<Float32List?> _runClip(Float32List input) async {
+  Future<Float32List?> _runClip(Float32List input, OrtSession session) async {
     final shape = [1, 3, _inputSize, _inputSize];
     final tensor = OrtValueTensor.createTensorWithDataList(input, shape);
-    final result = await _clipSession!.runAsync(
+    final result = await session.runAsync(
       OrtRunOptions(),
       {'image': tensor},
     );
@@ -155,8 +189,10 @@ class AestheticScorer {
 
   void dispose() {
     _clipSession?.release();
+    _clipCpuSession?.release();
     _mlpSession?.release();
     _clipSession = null;
+    _clipCpuSession = null;
     _mlpSession = null;
     OrtEnv.instance.release();
   }

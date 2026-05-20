@@ -93,20 +93,27 @@ class MediaScanner {
 
     final qualities = <String, _PhotoQuality>{};
     int done = 0;
-    // ONNX 직렬 큐: 이전 ONNX가 끝난 후 다음 실행
-    var onnxQueue = Future<void>.value();
+
+    // GPU 큐 + CPU 큐 — 짝수 인덱스→GPU, 홀수→CPU (CPU세션 없으면 GPU큐로)
+    var onnxQueueGpu = Future<void>.value();
+    var onnxQueueCpu = Future<void>.value();
+    int photoIdx = 0;
 
     await Future.wait(photos.map((item) async {
+      final myIdx = photoIdx++;
       final cpu = await compute(_cpuPreprocess, item.path);
       if (cpu == null) return;
 
-      // ONNX 큐에 추가 — CPU는 병렬, ONNX는 순서 보장
-      await (onnxQueue = onnxQueue.then((_) async {
+      final useCpu = myIdx.isOdd && (_aesthetic?.hasCpuClip == true);
+
+      Future<void> runOnnx(_) async {
         double? aestheticScore;
         if (_aesthetic?.hasClip == true) {
           final decoded = img.decodeImage(cpu.bytes);
           if (decoded != null) {
-            aestheticScore = await _aesthetic!.score(decoded);
+            aestheticScore = useCpu
+                ? await _aesthetic!.scoreCpu(decoded)
+                : await _aesthetic!.score(decoded);
             if (aestheticScore != null) {
               aestheticScore = ((aestheticScore - 1.0) / 9.0).clamp(0.0, 1.0);
             }
@@ -128,7 +135,13 @@ class MediaScanner {
 
         done++;
         onProgress?.call(done / total, '사진 분석 중 $done/$total: ${item.name}');
-      }));
+      }
+
+      if (useCpu) {
+        await (onnxQueueCpu = onnxQueueCpu.then(runOnnx));
+      } else {
+        await (onnxQueueGpu = onnxQueueGpu.then(runOnnx));
+      }
     }));
 
     // Normalize aesthetic scores
