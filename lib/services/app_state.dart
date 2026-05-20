@@ -218,7 +218,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      scannedItems = await _scanner.scanFolders(folderPaths);
+      scannedItems = await _scanner.scanFolders(
+        folderPaths,
+        onProgress: (p, msg) {
+          progress = p;
+          statusMessage = msg;
+          notifyListeners();
+        },
+      );
       if (scannedItems.isEmpty) {
         throw Exception('폴더에 사진/영상이 없습니다.');
       }
@@ -269,7 +276,14 @@ class AppState extends ChangeNotifier {
         progress = 0.0;
         notifyListeners();
 
-        scannedItems = await _scanner.scanFolders(folderPaths);
+        scannedItems = await _scanner.scanFolders(
+          folderPaths,
+          onProgress: (p, msg) {
+            progress = p;
+            statusMessage = msg;
+            notifyListeners();
+          },
+        );
       }
       if (scannedItems.isEmpty) {
         throw Exception('폴더에 사진/영상이 없습니다.');

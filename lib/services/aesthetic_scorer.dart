@@ -30,13 +30,26 @@ class AestheticScorer {
     await _tryLoadClip();
   }
 
+  OrtSessionOptions _makeSessionOptions() {
+    final opts = OrtSessionOptions();
+    try {
+      if (Platform.isWindows) {
+        opts.addDirectML(0); // DirectML EP — GPU 0
+      } else if (Platform.isLinux || Platform.isMacOS) {
+        opts.addCoreML(0);   // CoreML on macOS, CUDA on Linux (fallback to CPU if unavailable)
+      }
+    } catch (_) {
+      // GPU EP 없으면 CPU fallback
+    }
+    return opts;
+  }
+
   Future<void> _loadMlp() async {
     try {
       final bytes = await rootBundle.load(_mlpAsset);
-      final sessionOptions = OrtSessionOptions();
       _mlpSession = OrtSession.fromBuffer(
         bytes.buffer.asUint8List(),
-        sessionOptions,
+        _makeSessionOptions(),
       );
     } catch (e) {
       _mlpSession = null;
@@ -50,10 +63,9 @@ class AestheticScorer {
       // ignore: avoid_print
       print('[AestheticScorer] clip path: $path  exists=${File(path).existsSync()}');
       if (!File(path).existsSync()) return;
-      final sessionOptions = OrtSessionOptions();
       // OrtSession.fromFile has a UTF-16 path bug on Windows; use fromBuffer
       final bytes = await File(path).readAsBytes();
-      _clipSession = OrtSession.fromBuffer(bytes, sessionOptions);
+      _clipSession = OrtSession.fromBuffer(bytes, _makeSessionOptions());
       // ignore: avoid_print
       print('[AestheticScorer] CLIP loaded OK');
     } catch (e) {

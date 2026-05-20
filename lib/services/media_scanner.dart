@@ -18,10 +18,13 @@ class MediaScanner {
       : _nima = nima,
         _aesthetic = aesthetic;
 
-  Future<List<MediaItem>> scanFolders(List<String> folderPaths) async {
+  Future<List<MediaItem>> scanFolders(
+    List<String> folderPaths, {
+    void Function(double progress, String message)? onProgress,
+  }) async {
     final all = <MediaItem>[];
     for (final path in folderPaths) {
-      final items = await scanFolder(path);
+      final items = await scanFolder(path, onProgress: onProgress);
       for (final item in items) {
         if (!all.any((e) => e.path == item.path)) all.add(item);
       }
@@ -32,7 +35,10 @@ class MediaScanner {
     return all;
   }
 
-  Future<List<MediaItem>> scanFolder(String folderPath) async {
+  Future<List<MediaItem>> scanFolder(
+    String folderPath, {
+    void Function(double progress, String message)? onProgress,
+  }) async {
     final dir = Directory(folderPath);
     if (!await dir.exists()) return [];
 
@@ -68,16 +74,24 @@ class MediaScanner {
     items.sort(
       (a, b) => (a.takenAt ?? DateTime(0)).compareTo(b.takenAt ?? DateTime(0)),
     );
-    return _autoSelectPhotos(items);
+    return _autoSelectPhotos(items, onProgress: onProgress);
   }
 
-  Future<List<MediaItem>> _autoSelectPhotos(List<MediaItem> items) async {
+  Future<List<MediaItem>> _autoSelectPhotos(
+    List<MediaItem> items, {
+    void Function(double progress, String message)? onProgress,
+  }) async {
     // Pass 1: collect raw quality data for all photos
+    final photos = items.where((e) => e.type == MediaType.photo).toList();
+    final total = photos.length;
     final qualities = <String, _PhotoQuality>{};
-    for (final item in items) {
-      if (item.type != MediaType.photo) continue;
+    for (var i = 0; i < photos.length; i++) {
+      final item = photos[i];
       final q = await _photoQuality(item.path);
       if (q != null) qualities[item.path] = q;
+      if (onProgress != null && total > 0) {
+        onProgress((i + 1) / total, '사진 분석 중 ${i + 1}/$total: ${item.name}');
+      }
     }
 
     // Normalize aesthetic scores across the batch so full 0-1 range is used

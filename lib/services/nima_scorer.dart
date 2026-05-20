@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
@@ -10,11 +11,25 @@ class NimaScorer {
   Interpreter? _interpreter;
 
   Future<void> init() async {
+    _interpreter = await _tryLoadWithGpu() ?? await _tryLoadCpu();
+  }
+
+  Future<Interpreter?> _tryLoadWithGpu() async {
+    if (!Platform.isAndroid) return null;
     try {
-      final opts = InterpreterOptions()..threads = 2;
-      _interpreter = await Interpreter.fromAsset(_modelAsset, options: opts);
-    } catch (e) {
-      _interpreter = null;
+      final opts = InterpreterOptions()..addDelegate(GpuDelegateV2());
+      return await Interpreter.fromAsset(_modelAsset, options: opts);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Interpreter?> _tryLoadCpu() async {
+    try {
+      final opts = InterpreterOptions()..threads = 4;
+      return await Interpreter.fromAsset(_modelAsset, options: opts);
+    } catch (_) {
+      return null;
     }
   }
 
