@@ -95,6 +95,16 @@ if(EXISTS "${FFMPEG_EXE}")
     COMPONENT Runtime)
 endif()
 
+# ONNX Runtime DirectML build — overrides the CPU-only DLL from the plugin
+foreach(_ort_dll onnxruntime.dll onnxruntime_providers_shared.dll)
+  set(_ort_dll_path "${CMAKE_CURRENT_SOURCE_DIR}/runner/${_ort_dll}")
+  if(EXISTS "${_ort_dll_path}")
+    install(FILES "${_ort_dll_path}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  endif()
+endforeach()
+
 # gyroflow_stabilizer native library
 set(GYROFLOW_STABILIZER_DLL
   "${CMAKE_CURRENT_SOURCE_DIR}/runner/gyroflow_stabilizer.dll")

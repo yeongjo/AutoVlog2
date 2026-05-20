@@ -187,18 +187,20 @@ class _AutoSelectionPanel extends StatelessWidget {
     final items = state.scannedItems;
 
     if (state.status == AppStatus.scanning) {
-      return const _PanelShell(
+      return _PanelShell(
         child: Column(
           children: [
             LinearProgressIndicator(
+              value: state.progress > 0 ? state.progress : null,
               minHeight: 6,
-              backgroundColor: Color(0xFF2A2A2A),
-              valueColor: AlwaysStoppedAnimation(Colors.deepPurple),
+              backgroundColor: const Color(0xFF2A2A2A),
+              valueColor: const AlwaysStoppedAnimation(Colors.deepPurple),
             ),
-            SizedBox(height: 12),
+            const SizedBox(height: 12),
             Text(
-              '흔들린 사진과 중복 사진을 거르는 중...',
-              style: TextStyle(color: Colors.white70),
+              state.statusMessage,
+              style: const TextStyle(color: Colors.white70),
+              textAlign: TextAlign.center,
             ),
           ],
         ),

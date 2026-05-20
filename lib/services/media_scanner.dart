@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import '../models/clip_analysis.dart';
@@ -81,20 +82,60 @@ class MediaScanner {
     List<MediaItem> items, {
     void Function(double progress, String message)? onProgress,
   }) async {
-    // Pass 1: collect raw quality data for all photos
     final photos = items.where((e) => e.type == MediaType.photo).toList();
     final total = photos.length;
+    if (total == 0) return items;
+
+    // Phase 1: parallel CPU preprocessing in isolates
+    onProgress?.call(0.0, '사진 전처리 중 (0/$total)...');
+    await Future.delayed(Duration.zero);
+
+    int cpuDone = 0;
+    final cpuResults = await Future.wait(
+      photos.map((item) async {
+        final result = await compute(_cpuPreprocess, item.path);
+        cpuDone++;
+        onProgress?.call(cpuDone / total * 0.5, '사진 전처리 중 ($cpuDone/$total)');
+        return result;
+      }),
+    );
+
+    // Phase 2: sequential ONNX scoring on main thread (GPU)
     final qualities = <String, _PhotoQuality>{};
     for (var i = 0; i < photos.length; i++) {
       final item = photos[i];
-      final q = await _photoQuality(item.path);
-      if (q != null) qualities[item.path] = q;
-      if (onProgress != null && total > 0) {
-        onProgress((i + 1) / total, '사진 분석 중 ${i + 1}/$total: ${item.name}');
+      final cpu = cpuResults[i];
+      if (cpu == null) continue;
+
+      double? aestheticScore;
+      if (_aesthetic?.hasClip == true) {
+        final decoded = img.decodeImage(cpu.bytes);
+        if (decoded != null) {
+          aestheticScore = await _aesthetic!.score(decoded);
+          if (aestheticScore != null) {
+            aestheticScore = ((aestheticScore - 1.0) / 9.0).clamp(0.0, 1.0);
+          }
+        }
       }
+
+      final nimaScore = aestheticScore ??
+          ((_nima?.isAvailable == true && cpu.bytes.isNotEmpty)
+              ? _nima!.score(img.decodeImage(cpu.bytes)!)
+              : null);
+
+      qualities[item.path] = _PhotoQuality(
+        blurScore: cpu.blurScore,
+        hash: cpu.hash,
+        avgLuma: cpu.avgLuma,
+        compositionScore: cpu.compositionScore,
+        nimaScore: nimaScore,
+      );
+
+      onProgress?.call(0.5 + (i + 1) / total * 0.5, '사진 분석 중 ${i + 1}/$total: ${item.name}');
+      await Future.delayed(Duration.zero); // yield to UI
     }
 
-    // Normalize aesthetic scores across the batch so full 0-1 range is used
+    // Normalize aesthetic scores
     final aestheticScores = qualities.values
         .map((q) => q.nimaScore)
         .whereType<double>()
@@ -104,10 +145,10 @@ class MediaScanner {
       aestheticMin = aestheticScores.reduce(math.min);
       final aestheticMax = aestheticScores.reduce(math.max);
       aestheticRange = aestheticMax - aestheticMin;
-      if (aestheticRange < 0.01) aestheticRange = 1; // all same → skip normalize
+      if (aestheticRange < 0.01) aestheticRange = 1;
     }
 
-    // Pass 2: apply normalized scores and filter
+    // Pass 2: filter
     final signatures = <int, MediaItem>{};
     final filtered = <MediaItem>[];
 
@@ -142,7 +183,6 @@ class MediaScanner {
         final existingItem = duplicateEntry.value;
         final existingScore = existingItem.qualityScore ?? 0.0;
         if (qualityScore > existingScore) {
-          // 새 항목이 더 좋음 → 기존 걸 중복으로 표시하고 교체
           final existingIdx = filtered.indexWhere((e) => e.path == existingItem.path);
           if (existingIdx >= 0) {
             filtered[existingIdx] = existingItem.copyWith(
@@ -153,7 +193,6 @@ class MediaScanner {
           signatures[duplicateEntry.key] = item.copyWith(qualityScore: qualityScore);
           filtered.add(item.copyWith(qualityScore: qualityScore));
         } else {
-          // 기존 항목이 더 좋음 → 새 걸 버림
           filtered.add(
             item.copyWith(
               selected: false,
@@ -178,7 +217,6 @@ class MediaScanner {
     final composition = quality.compositionScore;
 
     if (quality.nimaScore != null) {
-      // NIMA available: aesthetic score dominates
       return quality.nimaScore! * 0.50 +
           sharpness * 0.30 +
           exposure * 0.15 +
@@ -193,7 +231,6 @@ class MediaScanner {
     return 1.0;
   }
 
-  // 삼분법: 3x3 구역별 엣지 밀도 계산 후 교차점 구역(0,2,6,8)이 높으면 좋은 구도
   double _compositionScore(img.Image image) {
     final w = image.width;
     final h = image.height;
@@ -230,14 +267,9 @@ class MediaScanner {
     final total = edgeDensity.reduce((a, b) => a + b);
     if (total == 0) return 0.5;
 
-    // 삼분법 교차점(4개 코너 구역)에 엣지가 집중될수록 높은 점수
-    final cornerEdge = edgeDensity[0] +
-        edgeDensity[2] +
-        edgeDensity[6] +
-        edgeDensity[8];
-    final score = cornerEdge / total; // 0~1 범위
+    final cornerEdge = edgeDensity[0] + edgeDensity[2] + edgeDensity[6] + edgeDensity[8];
+    final score = cornerEdge / total;
 
-    // 0.4~0.8 구간을 좋은 구도로 봄 (너무 한쪽 극단이면 낮게)
     if (score < 0.3) return score / 0.3 * 0.5;
     if (score > 0.85) return 0.7;
     return 0.5 + (score - 0.3) / 0.55 * 0.5;
@@ -260,86 +292,6 @@ class MediaScanner {
     return count;
   }
 
-  Future<_PhotoQuality?> _photoQuality(String path) async {
-    try {
-      final bytes = await File(path).readAsBytes();
-      final decoded = img.decodeImage(bytes);
-      if (decoded == null) return null;
-
-      final small = img.copyResize(decoded, width: 64);
-      // LAION aesthetic scorer (CLIP+MLP) takes priority; fall back to NIMA
-      double? aestheticScore;
-      if (_aesthetic?.hasClip == true) {
-        aestheticScore = await _aesthetic!.score(decoded);
-        // LAION score is ~1-10; normalize to 0-1
-        if (aestheticScore != null) aestheticScore = ((aestheticScore - 1.0) / 9.0).clamp(0.0, 1.0);
-      }
-      final nimaScore = aestheticScore ?? ((_nima?.isAvailable == true) ? _nima!.score(decoded) : null);
-      return _PhotoQuality(
-        blurScore: _laplacianVariance(small),
-        hash: _averageHash(small),
-        avgLuma: _averageLuma(small),
-        compositionScore: _compositionScore(small),
-        nimaScore: nimaScore,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  double _averageLuma(img.Image image) {
-    var sum = 0.0;
-    final total = image.width * image.height;
-    for (var y = 0; y < image.height; y++) {
-      for (var x = 0; x < image.width; x++) {
-        sum += _luma(image.getPixel(x, y));
-      }
-    }
-    return sum / total;
-  }
-
-  double _laplacianVariance(img.Image image) {
-    if (image.width < 3 || image.height < 3) return _blurThreshold;
-
-    final values = <double>[];
-    for (var y = 1; y < image.height - 1; y++) {
-      for (var x = 1; x < image.width - 1; x++) {
-        final center = _luma(image.getPixel(x, y)) * 4;
-        final edges =
-            _luma(image.getPixel(x - 1, y)) +
-            _luma(image.getPixel(x + 1, y)) +
-            _luma(image.getPixel(x, y - 1)) +
-            _luma(image.getPixel(x, y + 1));
-        values.add((center - edges).abs());
-      }
-    }
-
-    final mean = values.reduce((a, b) => a + b) / values.length;
-    final variance =
-        values
-            .map((v) => math.pow(v - mean, 2).toDouble())
-            .reduce((a, b) => a + b) /
-        values.length;
-    return variance;
-  }
-
-  int _averageHash(img.Image image) {
-    final thumb = img.copyResize(image, width: 8, height: 8);
-    final values = <int>[];
-    for (var y = 0; y < 8; y++) {
-      for (var x = 0; x < 8; x++) {
-        values.add(_luma(thumb.getPixel(x, y)).round());
-      }
-    }
-
-    final avg = values.reduce((a, b) => a + b) / values.length;
-    var hash = 0;
-    for (var i = 0; i < values.length; i++) {
-      if (values[i] >= avg) hash |= 1 << i;
-    }
-    return hash;
-  }
-
   double _luma(img.Pixel pixel) {
     return 0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b;
   }
@@ -347,10 +299,8 @@ class MediaScanner {
   Future<Duration?> _getVideoDuration(String path) async {
     try {
       final result = await Process.run('ffprobe', [
-        '-v',
-        'quiet',
-        '-print_format',
-        'json',
+        '-v', 'quiet',
+        '-print_format', 'json',
         '-show_format',
         path,
       ]);
@@ -366,6 +316,119 @@ class MediaScanner {
       return null;
     }
   }
+}
+
+// Top-level function for compute() isolate — no instance state allowed
+_CpuMetrics? _cpuPreprocess(String path) {
+  try {
+    final bytes = File(path).readAsBytesSync();
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return null;
+
+    final small = img.copyResize(decoded, width: 64);
+
+    // blur
+    double blurScore = 80.0;
+    if (small.width >= 3 && small.height >= 3) {
+      final values = <double>[];
+      for (var y = 1; y < small.height - 1; y++) {
+        for (var x = 1; x < small.width - 1; x++) {
+          double luma(img.Pixel p) => 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+          final center = luma(small.getPixel(x, y)) * 4;
+          final edges = luma(small.getPixel(x - 1, y)) +
+              luma(small.getPixel(x + 1, y)) +
+              luma(small.getPixel(x, y - 1)) +
+              luma(small.getPixel(x, y + 1));
+          values.add((center - edges).abs());
+        }
+      }
+      final mean = values.reduce((a, b) => a + b) / values.length;
+      blurScore = values.map((v) => math.pow(v - mean, 2).toDouble()).reduce((a, b) => a + b) / values.length;
+    }
+
+    // average hash
+    final thumb = img.copyResize(small, width: 8, height: 8);
+    double luma(img.Pixel p) => 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+    final vals = [for (var y = 0; y < 8; y++) for (var x = 0; x < 8; x++) luma(thumb.getPixel(x, y)).round()];
+    final avg = vals.reduce((a, b) => a + b) / vals.length;
+    var hash = 0;
+    for (var i = 0; i < vals.length; i++) {
+      if (vals[i] >= avg) hash |= 1 << i;
+    }
+
+    // avg luma
+    var lumaSum = 0.0;
+    final pixCount = small.width * small.height;
+    for (var y = 0; y < small.height; y++) {
+      for (var x = 0; x < small.width; x++) {
+        lumaSum += luma(small.getPixel(x, y));
+      }
+    }
+    final avgLuma = lumaSum / pixCount;
+
+    // composition (rule of thirds)
+    final w = small.width;
+    final h = small.height;
+    final cellW = w ~/ 3;
+    final cellH = h ~/ 3;
+    final edgeDensity = List.generate(9, (_) => 0.0);
+    for (var cy = 0; cy < 3; cy++) {
+      for (var cx = 0; cx < 3; cx++) {
+        var edgeSum = 0.0;
+        var count = 0;
+        final x0 = cx * cellW;
+        final y0 = cy * cellH;
+        final x1 = (cx == 2 ? w : x0 + cellW) - 1;
+        final y1 = (cy == 2 ? h : y0 + cellH) - 1;
+        for (var y = math.max(y0, 1); y < math.min(y1, h - 1); y++) {
+          for (var x = math.max(x0, 1); x < math.min(x1, w - 1); x++) {
+            final gx = (luma(small.getPixel(x + 1, y)) - luma(small.getPixel(x - 1, y))).abs();
+            final gy = (luma(small.getPixel(x, y + 1)) - luma(small.getPixel(x, y - 1))).abs();
+            edgeSum += math.sqrt(gx * gx + gy * gy);
+            count++;
+          }
+        }
+        edgeDensity[cy * 3 + cx] = count > 0 ? edgeSum / count : 0;
+      }
+    }
+    final edgeTotal = edgeDensity.reduce((a, b) => a + b);
+    double compositionScore = 0.5;
+    if (edgeTotal > 0) {
+      final cornerEdge = edgeDensity[0] + edgeDensity[2] + edgeDensity[6] + edgeDensity[8];
+      final score = cornerEdge / edgeTotal;
+      compositionScore = score < 0.3
+          ? score / 0.3 * 0.5
+          : score > 0.85
+              ? 0.7
+              : 0.5 + (score - 0.3) / 0.55 * 0.5;
+    }
+
+    return _CpuMetrics(
+      bytes: bytes,
+      blurScore: blurScore,
+      hash: hash,
+      avgLuma: avgLuma,
+      compositionScore: compositionScore,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+class _CpuMetrics {
+  final Uint8List bytes;
+  final double blurScore;
+  final int hash;
+  final double avgLuma;
+  final double compositionScore;
+
+  _CpuMetrics({
+    required this.bytes,
+    required this.blurScore,
+    required this.hash,
+    required this.avgLuma,
+    required this.compositionScore,
+  });
 }
 
 class _PhotoQuality {

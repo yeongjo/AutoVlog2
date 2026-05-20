@@ -34,12 +34,14 @@ class AestheticScorer {
     final opts = OrtSessionOptions();
     try {
       if (Platform.isWindows) {
-        opts.appendDirectMLProvider();
+        final ok = opts.appendDirectMLProvider();
+        print('[AestheticScorer] DirectML EP: ${ok ? "OK (GPU)" : "FAILED (CPU fallback)"}');
       } else if (Platform.isMacOS || Platform.isIOS) {
-        opts.appendCoreMLProvider(CoreMLFlags.onlyEnableDeviceWithANE);
+        final ok = opts.appendCoreMLProvider(CoreMLFlags.onlyEnableDeviceWithANE);
+        print('[AestheticScorer] CoreML EP: ${ok ? "OK" : "FAILED (CPU fallback)"}');
       }
-    } catch (_) {
-      // GPU EP 없으면 CPU fallback
+    } catch (e) {
+      print('[AestheticScorer] GPU EP exception: $e → CPU fallback');
     }
     return opts;
   }
