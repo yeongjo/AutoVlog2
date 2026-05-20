@@ -288,6 +288,24 @@ class AppState extends ChangeNotifier {
       final sampleOffsetsByPath = <String, List<Duration>>{};
       notifyListeners();
 
+      // 2a-pre. Whisper 자막 먼저 수집 (AI 분석 시 transcript 전달용)
+      final subtitlesByPath = <String, List<SubtitleSegment>>{};
+      if (_subtitleEnabled && _whisperAvailable) {
+        final videoItems = selectedItems
+            .where((item) => item.type == MediaType.video)
+            .toList();
+        for (var i = 0; i < videoItems.length; i++) {
+          final item = videoItems[i];
+          statusMessage = '자막 생성 중 ${i + 1}/${videoItems.length}: ${item.name}';
+          notifyListeners();
+          final segments = await _transcriber.transcribe(
+            item.path,
+            language: _subtitleLanguage,
+          );
+          if (segments.isNotEmpty) subtitlesByPath[item.path] = segments;
+        }
+      }
+
       for (var i = 0; i < selectedItems.length; i++) {
         final item = selectedItems[i];
         statusMessage =
@@ -322,6 +340,7 @@ class AppState extends ChangeNotifier {
               final analysis = await _analyzer.analyzeClip(
                 item,
                 thumbnailPath: sample.path,
+                subtitles: subtitlesByPath[item.path],
               );
               sampleAnalyses.add(analysis);
               final bestScore = sampleAnalyses
@@ -350,7 +369,10 @@ class AppState extends ChangeNotifier {
           analyses.add(cached);
           continue;
         }
-        final analysis = await _analyzer.analyzeClip(item);
+        final analysis = await _analyzer.analyzeClip(
+          item,
+          subtitles: subtitlesByPath[item.path],
+        );
         analysis.thumbnailPath = item.path;
         analyses.add(analysis);
         await _analysisCache.write(analysis, sampleOffsets: const []);
@@ -413,32 +435,22 @@ class AppState extends ChangeNotifier {
         }
       }
 
-      // 2d. Whisper 자막 생성 (활성화된 경우, 비디오 클립만)
-      if (_subtitleEnabled) {
-        for (var i = 0; i < videoAnalyses.length; i++) {
-          final a =
-              analyses[analyses.indexWhere(
-                (x) => x.item.path == videoAnalyses[i].item.path,
-              )];
-          statusMessage =
-              '자막 생성 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
-          notifyListeners();
-          final segments = await _transcriber.transcribe(
-            a.item.path,
-            language: _subtitleLanguage,
-          );
-          if (segments.isNotEmpty) {
-            final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
-            analyses[idx] = analyses[idx].copyWith(
-              subtitles: segments,
-              speechHighlight: _speechHighlightFromSubtitles(segments),
-            );
-            await _analysisCache.write(
-              analyses[idx],
-              sampleOffsets: sampleOffsetsByPath[a.item.path] ?? const [],
-            );
-          }
-        }
+      // 2d. 자막 데이터 분석 결과에 병합 (Whisper는 2a-pre에서 이미 실행됨)
+      for (final entry in subtitlesByPath.entries) {
+        final idx = analyses.indexWhere((x) => x.item.path == entry.key);
+        if (idx == -1) continue;
+        final existing = analyses[idx];
+        // Gemma가 speech_highlight를 반환했으면 유지, 없으면 휴리스틱으로 계산
+        final highlight = existing.speechHighlight ??
+            _speechHighlightFromSubtitles(entry.value);
+        analyses[idx] = existing.copyWith(
+          subtitles: entry.value,
+          speechHighlight: highlight,
+        );
+        await _analysisCache.write(
+          analyses[idx],
+          sampleOffsets: sampleOffsetsByPath[entry.key] ?? const [],
+        );
       }
 
       // 3. Story plan

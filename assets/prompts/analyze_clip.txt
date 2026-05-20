@@ -7,8 +7,14 @@ Analyze this image/video frame and respond ONLY with valid JSON, no other text:
   "time_of_day": "<morning|afternoon|evening|night|unknown>",
   "has_people": <true|false>,
   "is_blurry": <true|false>,
-  "is_dark": <true|false>
+  "is_dark": <true|false>,
+  "speech_highlight": <null, or {"start_ms": <milliseconds>, "score": <0.0-1.0>} pointing to the most meaningful/engaging speech segment>
 }
+
+If a Transcript is provided below, use it to:
+- Raise score if speech contains meaningful content (stories, explanations, emotions, humor)
+- Lower score if speech is trivial filler ("um", "uh", "ok", "yeah") or mostly silence
+- Set speech_highlight to the timestamp of the most interesting/engaging sentence (score 0.0-1.0 for how engaging it is); omit or set null if no meaningful speech
 
 Score guidelines (general, applies to video frames too):
 - 9-10: Great composition, sharp, well-lit, interesting subject

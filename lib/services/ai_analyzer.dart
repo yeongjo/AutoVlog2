@@ -133,13 +133,17 @@ class AiAnalyzer {
   Future<ClipAnalysis> analyzeClip(
     MediaItem item, {
     String? thumbnailPath,
+    List<SubtitleSegment>? subtitles,
   }) async {
     assert(_isLoaded, 'Model not loaded');
 
     final imagePath = thumbnailPath ?? item.path;
     final media = LlamaMedia.imageFile(imagePath);
     final marker = MultimodalContext.defaultMarker();
-    final userText = '$marker\n${_analyzePrompt!}';
+    final subtitleNote = (subtitles != null && subtitles.isNotEmpty)
+        ? '\nTranscript:\n${subtitles.map((s) => '[${s.start.inMilliseconds}ms] ${s.text.trim()}').where((t) => t.isNotEmpty).join('\n')}'
+        : '';
+    final userText = '$marker\n${_analyzePrompt!}$subtitleNote';
     final prompt = _buildGemmaPrompt(userText);
 
     _clearSequence();
