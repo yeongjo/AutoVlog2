@@ -131,6 +131,39 @@ class AestheticScorer {
     }
   }
 
+  // Batch score using pre-preprocessed Float32List inputs (NCHW, already normalized)
+  // Avoids img.decodeImage on the main thread — call this when isolates did the preprocessing
+  Future<List<double?>> scoreBatchPreprocessed(List<Float32List> inputs) async {
+    if (_mlpSession == null || _clipSession == null || inputs.isEmpty) {
+      return List.filled(inputs.length, null);
+    }
+    try {
+      final n = inputs.length;
+      final chSize = _inputSize * _inputSize;
+      final batchData = Float32List(n * 3 * chSize);
+      for (var i = 0; i < n; i++) {
+        batchData.setRange(i * 3 * chSize, (i + 1) * 3 * chSize, inputs[i]);
+      }
+      final shape = [n, 3, _inputSize, _inputSize];
+      final tensor = OrtValueTensor.createTensorWithDataList(batchData, shape);
+      final result = await _clipSession!.runAsync(OrtRunOptions(), {'image': tensor});
+      tensor.release();
+      final out = result?[0]?.value;
+      if (out == null) return List.filled(n, null);
+
+      final rows = out as List;
+      final scores = <double?>[];
+      for (var i = 0; i < n; i++) {
+        final row = rows[i] as List;
+        final emb = Float32List.fromList(row.map((v) => (v as num).toDouble()).toList());
+        scores.add(await _runMlp(emb));
+      }
+      return scores;
+    } catch (_) {
+      return List.filled(inputs.length, null);
+    }
+  }
+
   Float32List _preprocess(img.Image image) {
     final resized = img.copyResize(
       image,

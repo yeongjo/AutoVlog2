@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
@@ -86,56 +87,59 @@ class MediaScanner {
     final total = photos.length;
     if (total == 0) return items;
 
-    // Pipeline: CPU isolates 병렬 → 배치로 모아서 GPU 한번에 추론
-    const batchSize = 8; // DirectML은 배치가 클수록 GPU 활용률↑
+    // Pipeline: 세마포어로 CPU isolate 수 제한 → batchSize 누적 즉시 GPU 투입
+    // img.decodeImage도 isolate 내부(_cpuPreprocess2)에서 수행 → 메인스레드 블록 없음
+    const batchSize = 16;
+    const maxConcurrent = 6; // isolate 동시 실행 수 제한
     onProgress?.call(0.0, '사진 분석 중 (0/$total)...');
     await Future.delayed(Duration.zero);
 
     final qualities = <String, _PhotoQuality>{};
     int done = 0;
-
-    // 1단계: 모든 CPU preprocess 병렬 실행
-    final cpuResults = await Future.wait(
-      photos.map((item) async {
-        final cpu = await compute(_cpuPreprocess, item.path);
-        return (item: item, cpu: cpu);
-      }),
-    );
-
-    // 2단계: batchSize 단위로 GPU 배치 추론
     final hasClip = _aesthetic?.hasClip == true;
-    for (var start = 0; start < cpuResults.length; start += batchSize) {
-      final end = (start + batchSize).clamp(0, cpuResults.length);
-      final batch = cpuResults.sublist(start, end);
-      final validBatch = batch.where((e) => e.cpu != null).toList();
-      if (validBatch.isEmpty) continue;
+
+    // 세마포어: 동시에 maxConcurrent개 isolate만 실행
+    var running = 0;
+    final canRun = Completer<void>.sync();
+    // ignore: prefer_function_declarations_over_variables
+    Future<void> acquireSem() async {
+      while (running >= maxConcurrent) {
+        await Future.delayed(const Duration(milliseconds: 10));
+      }
+      running++;
+    }
+    void releaseSem() {
+      running--;
+      if (!canRun.isCompleted) canRun.complete();
+    }
+
+    // 스트리밍 배치: CPU 결과가 batchSize 쌓이면 즉시 GPU 투입
+    final pendingBatch = <({MediaItem item, _CpuMetrics2 cpu})>[];
+    var gpuQueue = Future<void>.value();
+
+    Future<void> flushBatch(List<({MediaItem item, _CpuMetrics2 cpu})> batch) async {
+      if (batch.isEmpty) return;
 
       List<double?> aestheticScores;
       if (hasClip) {
-        final decoded = validBatch
-            .map((e) => img.decodeImage(e.cpu!.bytes))
-            .toList();
-        final validDecoded = decoded.where((d) => d != null).cast<img.Image>().toList();
-        final rawScores = await _aesthetic!.scoreBatch(validDecoded);
-        // map back (decoded null → null score)
-        int si = 0;
-        aestheticScores = decoded.map((d) {
-          if (d == null) return null;
-          final s = rawScores[si++];
-          return s != null ? ((s - 1.0) / 9.0).clamp(0.0, 1.0) : null;
-        }).toList();
+        // 이미 isolate에서 전처리된 Float32List 사용 → 메인스레드 디코딩 없음
+        final preprocessed = batch.map((e) => e.cpu.clipInput).toList();
+        final rawScores = await _aesthetic!.scoreBatchPreprocessed(preprocessed);
+        aestheticScores = rawScores.map((s) =>
+          s != null ? ((s - 1.0) / 9.0).clamp(0.0, 1.0) : null
+        ).toList();
       } else {
-        aestheticScores = List.filled(validBatch.length, null);
+        aestheticScores = List.filled(batch.length, null);
       }
 
-      for (var i = 0; i < validBatch.length; i++) {
-        final item = validBatch[i].item;
-        final cpu = validBatch[i].cpu!;
+      for (var i = 0; i < batch.length; i++) {
+        final item = batch[i].item;
+        final cpu = batch[i].cpu;
         double? aestheticScore = aestheticScores[i];
 
         final nimaScore = aestheticScore ??
-            ((_nima?.isAvailable == true)
-                ? _nima!.score(img.decodeImage(cpu.bytes)!)
+            ((_nima?.isAvailable == true && cpu.nimaInput != null)
+                ? _nima!.scorePreprocessed(cpu.nimaInput!)
                 : null);
 
         qualities[item.path] = _PhotoQuality(
@@ -150,6 +154,38 @@ class MediaScanner {
         onProgress?.call(done / total, '사진 분석 중 $done/$total: ${item.name}');
       }
     }
+
+    final allCpuDone = Completer<void>();
+    var remaining = photos.length;
+
+    for (final item in photos) {
+      await acquireSem();
+      compute(_cpuPreprocess2, item.path).then((cpu) {
+        releaseSem();
+        if (cpu == null) {
+          remaining--;
+          if (remaining == 0) allCpuDone.complete();
+          return;
+        }
+        pendingBatch.add((item: item, cpu: cpu));
+        if (pendingBatch.length >= batchSize) {
+          final flush = List.of(pendingBatch);
+          pendingBatch.clear();
+          gpuQueue = gpuQueue.then((_) => flushBatch(flush));
+        }
+        remaining--;
+        if (remaining == 0) {
+          // 마지막 남은 배치 flush
+          final flush = List.of(pendingBatch);
+          pendingBatch.clear();
+          gpuQueue = gpuQueue.then((_) => flushBatch(flush));
+          allCpuDone.complete();
+        }
+      });
+    }
+
+    await allCpuDone.future;
+    await gpuQueue;
 
     // Normalize aesthetic scores
     final aestheticScores = qualities.values
@@ -334,8 +370,26 @@ class MediaScanner {
   }
 }
 
-// Top-level function for compute() isolate — no instance state allowed
-_CpuMetrics? _cpuPreprocess(String path) {
+// CLIP/NIMA 전처리까지 isolate에서 완료 — 메인스레드 디코딩 없음
+class _CpuMetrics2 {
+  final Float32List clipInput; // [3, 224, 224] NCHW, CLIP normalized
+  final Float32List? nimaInput; // [1, 224, 224, 3] NHWC, MobileNet normalized
+  final double blurScore;
+  final int hash;
+  final double avgLuma;
+  final double compositionScore;
+
+  _CpuMetrics2({
+    required this.clipInput,
+    this.nimaInput,
+    required this.blurScore,
+    required this.hash,
+    required this.avgLuma,
+    required this.compositionScore,
+  });
+}
+
+_CpuMetrics2? _cpuPreprocess2(String path) {
   try {
     final bytes = File(path).readAsBytesSync();
     final decoded = img.decodeImage(bytes);
@@ -343,7 +397,7 @@ _CpuMetrics? _cpuPreprocess(String path) {
 
     final small = img.copyResize(decoded, width: 64);
 
-    // blur
+    // blur (Laplacian variance)
     double blurScore = 80.0;
     if (small.width >= 3 && small.height >= 3) {
       final values = <double>[];
@@ -362,7 +416,7 @@ _CpuMetrics? _cpuPreprocess(String path) {
       blurScore = values.map((v) => math.pow(v - mean, 2).toDouble()).reduce((a, b) => a + b) / values.length;
     }
 
-    // average hash
+    // average hash (8x8)
     final thumb = img.copyResize(small, width: 8, height: 8);
     double luma(img.Pixel p) => 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
     final vals = [for (var y = 0; y < 8; y++) for (var x = 0; x < 8; x++) luma(thumb.getPixel(x, y)).round()];
@@ -419,8 +473,25 @@ _CpuMetrics? _cpuPreprocess(String path) {
               : 0.5 + (score - 0.3) / 0.55 * 0.5;
     }
 
-    return _CpuMetrics(
-      bytes: bytes,
+    // CLIP 224x224 전처리 (NCHW, CLIP normalization) — isolate 내부에서 완료
+    const clipSize = 224;
+    const clipMean = [0.48145466, 0.4578275, 0.40821073];
+    const clipStd = [0.26862954, 0.26130258, 0.27577711];
+    final clip224 = img.copyResize(decoded, width: clipSize, height: clipSize, interpolation: img.Interpolation.linear);
+    final clipInput = Float32List(3 * clipSize * clipSize);
+    final chSize = clipSize * clipSize;
+    for (var y = 0; y < clipSize; y++) {
+      for (var x = 0; x < clipSize; x++) {
+        final px = clip224.getPixel(x, y);
+        final idx = y * clipSize + x;
+        clipInput[idx] = (px.r / 255.0 - clipMean[0]) / clipStd[0];
+        clipInput[chSize + idx] = (px.g / 255.0 - clipMean[1]) / clipStd[1];
+        clipInput[2 * chSize + idx] = (px.b / 255.0 - clipMean[2]) / clipStd[2];
+      }
+    }
+
+    return _CpuMetrics2(
+      clipInput: clipInput,
       blurScore: blurScore,
       hash: hash,
       avgLuma: avgLuma,
@@ -429,22 +500,6 @@ _CpuMetrics? _cpuPreprocess(String path) {
   } catch (_) {
     return null;
   }
-}
-
-class _CpuMetrics {
-  final Uint8List bytes;
-  final double blurScore;
-  final int hash;
-  final double avgLuma;
-  final double compositionScore;
-
-  _CpuMetrics({
-    required this.bytes,
-    required this.blurScore,
-    required this.hash,
-    required this.avgLuma,
-    required this.compositionScore,
-  });
 }
 
 class _PhotoQuality {

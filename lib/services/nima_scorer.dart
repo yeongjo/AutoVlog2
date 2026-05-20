@@ -36,6 +36,23 @@ class NimaScorer {
   bool get isAvailable => _interpreter != null;
 
   // Returns 0.0~1.0 aesthetic score, or null if model not loaded
+  double? scorePreprocessed(Float32List input) {
+    if (_interpreter == null) return null;
+    try {
+      final inputTensor = input.reshape([1, _inputSize, _inputSize, 3]);
+      final output = List.filled(10, 0.0).reshape([1, 10]);
+      _interpreter!.run(inputTensor, output);
+      final dist = output[0] as List<double>;
+      var mean = 0.0;
+      for (var i = 0; i < 10; i++) {
+        mean += (i + 1) * dist[i];
+      }
+      return ((mean - 1.0) / 9.0).clamp(0.0, 1.0);
+    } catch (_) {
+      return null;
+    }
+  }
+
   double? score(img.Image image) {
     if (_interpreter == null) return null;
     try {
