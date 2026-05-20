@@ -7,18 +7,23 @@ import 'package:path/path.dart' as p;
 import '../models/clip_analysis.dart';
 import 'nima_scorer.dart';
 import 'aesthetic_scorer.dart';
+import 'score_cache.dart';
 
 class MediaScanner {
   static const _photoExts = {'.jpg', '.jpeg', '.png', '.heic', '.webp'};
   static const _videoExts = {'.mp4', '.mov', '.avi', '.mkv', '.m4v'};
   static const _blurThreshold = 80.0;
+  static const _burstGap = Duration(seconds: 3);
 
   final NimaScorer? _nima;
   final AestheticScorer? _aesthetic;
+  final _scoreCache = PhotoScoreCache();
 
   MediaScanner({NimaScorer? nima, AestheticScorer? aesthetic})
       : _nima = nima,
         _aesthetic = aesthetic;
+
+  Future<void> init() => _scoreCache.load();
 
   Future<List<MediaItem>> scanFolders(
     List<String> folderPaths, {
@@ -92,11 +97,38 @@ class MediaScanner {
     const batchSize = 16;
     // 코어 수만큼 isolate 병렬 실행 (GPU는 별도 스레드이므로 코어 전부 CPU에 써도 됨)
     final maxConcurrent = Platform.numberOfProcessors;
-    onProgress?.call(0.0, '사진 분석 중 (0/$total)...');
+
+    // 캐시 히트 분리 — 이미 분석된 사진은 CPU/GPU 스킵
+    final qualities = <String, _PhotoQuality>{};
+    final photosToProcess = <MediaItem>[];
+    for (final photo in photos) {
+      if (photo.takenAt != null) {
+        final cached = _scoreCache.get(photo.path, photo.takenAt!);
+        if (cached != null) {
+          qualities[photo.path] = _PhotoQuality(
+            blurScore: cached.blurScore,
+            hash: cached.hash,
+            avgLuma: cached.avgLuma,
+            compositionScore: cached.compositionScore,
+            nimaScore: cached.nimaScore,
+          );
+          continue;
+        }
+      }
+      photosToProcess.add(photo);
+    }
+
+    final processTotal = photosToProcess.length;
+    final cachedCount = photos.length - processTotal;
+    onProgress?.call(
+      cachedCount / total,
+      processTotal > 0
+          ? '사진 분석 중 ($cachedCount/$total 캐시 적중)...'
+          : '캐시에서 로드 완료',
+    );
     await Future.delayed(Duration.zero);
 
-    final qualities = <String, _PhotoQuality>{};
-    int done = 0;
+    int done = cachedCount;
     final hasClip = _aesthetic?.hasClip == true;
 
     // 세마포어: Completer 체인 방식 — polling 없이 즉시 깨어남
@@ -156,15 +188,30 @@ class MediaScanner {
           nimaScore: nimaScore,
         );
 
+        // 캐시에 저장
+        if (item.takenAt != null) {
+          _scoreCache.put(item.path, item.takenAt!, CachedScore(
+            blurScore: cpu.blurScore,
+            hash: cpu.hash,
+            avgLuma: cpu.avgLuma,
+            compositionScore: cpu.compositionScore,
+            nimaScore: nimaScore,
+          ));
+        }
+
         done++;
         onProgress?.call(done / total, '사진 분석 중 $done/$total: ${item.name}');
       }
     }
 
     final allCpuDone = Completer<void>();
-    var remaining = photos.length;
+    var remaining = processTotal == 0 ? 1 : processTotal;
+    if (processTotal == 0) {
+      allCpuDone.complete();
+      remaining = 0;
+    }
 
-    for (final item in photos) {
+    for (final item in photosToProcess) {
       await acquireSem();
       compute(_cpuPreprocess2, item.path).then((cpu) {
         releaseSem();
@@ -181,7 +228,6 @@ class MediaScanner {
         }
         remaining--;
         if (remaining == 0) {
-          // 마지막 남은 배치 flush
           final flush = List.of(pendingBatch);
           pendingBatch.clear();
           gpuQueue = gpuQueue.then((_) => flushBatch(flush));
@@ -192,6 +238,7 @@ class MediaScanner {
 
     await allCpuDone.future;
     await gpuQueue;
+    unawaited(_scoreCache.save());
 
     // Normalize aesthetic scores
     final aestheticScores = qualities.values
@@ -264,6 +311,43 @@ class MediaScanner {
 
       signatures[quality.hash] = item.copyWith(qualityScore: qualityScore);
       filtered.add(item.copyWith(qualityScore: qualityScore));
+    }
+
+    // Pass 3: burst grouping — 연속 촬영(3초 이내) 중 최고 품질만 선택
+    final eligiblePhotos = filtered
+        .where((e) =>
+            e.type == MediaType.photo &&
+            e.filterReason == null &&
+            e.takenAt != null)
+        .toList();
+
+    int j = 0;
+    while (j < eligiblePhotos.length) {
+      int k = j + 1;
+      while (k < eligiblePhotos.length) {
+        final gap = eligiblePhotos[k].takenAt!
+            .difference(eligiblePhotos[k - 1].takenAt!)
+            .abs();
+        if (gap > _burstGap) break;
+        k++;
+      }
+      if (k - j > 1) {
+        final group = eligiblePhotos.sublist(j, k);
+        group.sort(
+          (a, b) => (b.qualityScore ?? 0).compareTo(a.qualityScore ?? 0),
+        );
+        final best = group.first;
+        for (final item in group.skip(1)) {
+          final idx = filtered.indexWhere((e) => e.path == item.path);
+          if (idx >= 0) {
+            filtered[idx] = item.copyWith(
+              selected: false,
+              filterReason: '연속 촬영: ${best.name}',
+            );
+          }
+        }
+      }
+      j = k;
     }
 
     return filtered;

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/clip_analysis.dart';
@@ -18,6 +19,7 @@ enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
 class AppState extends ChangeNotifier {
   static const _kLastFolders = 'last_folders';
+  static const _kQualityFilterPercent = 'quality_filter_percent';
   static const _kTargetDurationS = 'target_duration_s';
   static const _kAspectRatioIdx = 'aspect_ratio_idx';
   static const _kRenderFitModeIdx = 'render_fit_mode_idx';
@@ -49,6 +51,7 @@ class AppState extends ChangeNotifier {
   String statusMessage = '';
   String? errorMessage;
 
+  List<MediaItem> _baseScannedItems = [];
   List<MediaItem> scannedItems = [];
   List<ClipAnalysis> analyses = [];
   EditPlan? editPlan;
@@ -138,6 +141,60 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  double _qualityFilterPercent = 1.0;
+  double get qualityFilterPercent => _qualityFilterPercent;
+
+  void applyQualityFilter(double topPercent) {
+    _qualityFilterPercent = topPercent.clamp(0.05, 1.0);
+    _prefs?.setDouble(_kQualityFilterPercent, _qualityFilterPercent);
+    _reapplyQualityFilter();
+    notifyListeners();
+  }
+
+  void _reapplyQualityFilter() {
+    if (_baseScannedItems.isEmpty) return;
+
+    if (_qualityFilterPercent >= 1.0) {
+      scannedItems = List.from(_baseScannedItems);
+      return;
+    }
+
+    final eligible = _baseScannedItems
+        .where((e) =>
+            e.type == MediaType.photo &&
+            e.filterReason == null &&
+            !e.pinned &&
+            e.qualityScore != null)
+        .toList()
+      ..sort((a, b) => b.qualityScore!.compareTo(a.qualityScore!));
+
+    final keepCount = math.max(1, (eligible.length * _qualityFilterPercent).ceil());
+    final keepPaths = eligible.take(keepCount).map((e) => e.path).toSet();
+
+    scannedItems = _baseScannedItems.map((item) {
+      if (item.pinned ||
+          item.type != MediaType.photo ||
+          item.filterReason != null ||
+          item.qualityScore == null) {
+        return item;
+      }
+      return item.copyWith(selected: keepPaths.contains(item.path));
+    }).toList();
+  }
+
+  List<int> get scoreHistogram {
+    const buckets = 10;
+    final counts = List.filled(buckets, 0);
+    for (final item in _baseScannedItems) {
+      if (item.type != MediaType.photo ||
+          item.qualityScore == null ||
+          item.filterReason != null) continue;
+      final bucket = (item.qualityScore! * buckets).floor().clamp(0, buckets - 1);
+      counts[bucket]++;
+    }
+    return counts;
+  }
+
   Future<void> loadPreferences() async {
     await _aesthetic.init();
     // NIMA는 CLIP GPU가 없을 때만 로드 (CLIP이 더 정확하고 이미 VRAM 사용)
@@ -146,6 +203,7 @@ class AppState extends ChangeNotifier {
       nima: _nima.isAvailable ? _nima : null,
       aesthetic: _aesthetic.isAvailable ? _aesthetic : null,
     );
+    await _scanner.init();
     _prefs = await SharedPreferences.getInstance();
     _lastFolders = _prefs!.getStringList(_kLastFolders) ?? [];
     _targetDuration = Duration(
@@ -164,6 +222,8 @@ class AppState extends ChangeNotifier {
     _stabilizationEnabled = _prefs!.getBool(_kStabilizationEnabled) ?? false;
     _stabilizationSmoothness =
         _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
+    _qualityFilterPercent =
+        _prefs!.getDouble(_kQualityFilterPercent) ?? 1.0;
     notifyListeners();
 
     if (_lastFolders.isNotEmpty) {
@@ -212,6 +272,7 @@ class AppState extends ChangeNotifier {
     progress = 0.0;
     errorMessage = null;
     scannedItems = [];
+    _baseScannedItems = [];
     analyses = [];
     editPlan = null;
     editPlanEditor = null;
@@ -219,7 +280,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      scannedItems = await _scanner.scanFolders(
+      _baseScannedItems = await _scanner.scanFolders(
         folderPaths,
         onProgress: (p, msg) {
           progress = p;
@@ -227,9 +288,10 @@ class AppState extends ChangeNotifier {
           notifyListeners();
         },
       );
-      if (scannedItems.isEmpty) {
+      if (_baseScannedItems.isEmpty) {
         throw Exception('폴더에 사진/영상이 없습니다.');
       }
+      _reapplyQualityFilter();
       status = AppStatus.idle;
       progress = 0.0;
       statusMessage = '선택된 미디어 $selectedItemCount개';
@@ -242,28 +304,26 @@ class AppState extends ChangeNotifier {
   }
 
   void setItemSelected(String path, bool selected) {
+    _baseScannedItems = _baseScannedItems
+        .map((item) => item.path == path
+            ? item.copyWith(selected: selected, clearFilterReason: selected)
+            : item)
+        .toList();
     scannedItems = scannedItems
-        .map(
-          (item) => item.path == path
-              ? item.copyWith(selected: selected, clearFilterReason: selected)
-              : item,
-        )
+        .map((item) => item.path == path
+            ? item.copyWith(selected: selected, clearFilterReason: selected)
+            : item)
         .toList();
     notifyListeners();
   }
 
   void setItemPinned(String path, bool pinned) {
-    scannedItems = scannedItems
-        .map(
-          (item) => item.path == path
-              ? item.copyWith(
-                  pinned: pinned,
-                  selected: true,
-                  clearFilterReason: pinned,
-                )
-              : item,
-        )
+    _baseScannedItems = _baseScannedItems
+        .map((item) => item.path == path
+            ? item.copyWith(pinned: pinned, selected: true, clearFilterReason: pinned)
+            : item)
         .toList();
+    _reapplyQualityFilter();
     notifyListeners();
   }
 
@@ -593,6 +653,7 @@ class AppState extends ChangeNotifier {
     statusMessage = '';
     errorMessage = null;
     scannedItems = [];
+    _baseScannedItems = [];
     analyses = [];
     editPlan = null;
     editPlanEditor = null;

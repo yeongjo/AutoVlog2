@@ -240,6 +240,12 @@ class _AutoSelectionPanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
+          _QualityFilterSlider(
+            percent: state.qualityFilterPercent,
+            histogram: state.scoreHistogram,
+            onChanged: (v) => context.read<AppState>().applyQualityFilter(v),
+          ),
+          const SizedBox(height: 10),
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 430),
             child: _MediaScrollView(
@@ -248,6 +254,115 @@ class _AutoSelectionPanel extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _QualityFilterSlider extends StatelessWidget {
+  final double percent;
+  final List<int> histogram;
+  final ValueChanged<double> onChanged;
+
+  const _QualityFilterSlider({
+    required this.percent,
+    required this.histogram,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasScores = histogram.any((c) => c > 0);
+    if (!hasScores) return const SizedBox.shrink();
+
+    final label = percent >= 1.0
+        ? '전체 사용'
+        : '상위 ${(percent * 100).round()}%';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.tune, size: 13, color: Colors.deepPurpleAccent),
+            const SizedBox(width: 6),
+            Text(
+              '품질 필터: $label',
+              style: const TextStyle(
+                color: Colors.deepPurpleAccent,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        _ScoreHistogram(histogram: histogram, percent: percent),
+        SliderTheme(
+          data: SliderThemeData(
+            trackHeight: 3,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+            activeTrackColor: Colors.deepPurpleAccent,
+            inactiveTrackColor: const Color(0xFF2A2A2A),
+            thumbColor: Colors.deepPurpleAccent,
+            overlayColor: Colors.deepPurple.withValues(alpha: 0.2),
+          ),
+          child: Slider(
+            value: percent,
+            min: 0.05,
+            max: 1.0,
+            divisions: 19,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ScoreHistogram extends StatelessWidget {
+  final List<int> histogram;
+  final double percent;
+
+  const _ScoreHistogram({required this.histogram, required this.percent});
+
+  @override
+  Widget build(BuildContext context) {
+    final maxCount = histogram.reduce((a, b) => a > b ? a : b);
+    if (maxCount == 0) return const SizedBox.shrink();
+
+    // cutoff bucket: items with score >= (1 - percent) are selected
+    final cutoffBucket = ((1.0 - percent) * 10).floor().clamp(0, 9);
+
+    return SizedBox(
+      height: 32,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: List.generate(10, (i) {
+          final count = histogram[i];
+          final barH = count > 0 ? (count / maxCount * 28).clamp(2.0, 28.0) : 0.0;
+          final active = i >= cutoffBucket;
+          return Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 1),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Container(
+                    height: barH,
+                    decoration: BoxDecoration(
+                      color: active
+                          ? Colors.deepPurpleAccent.withValues(alpha: 0.8)
+                          : Colors.grey[700],
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
       ),
     );
   }
