@@ -302,7 +302,10 @@ class AppState extends ChangeNotifier {
       final sampleOffsetsByPath = <String, List<Duration>>{};
       notifyListeners();
 
-      // 2a-pre. Whisper 자막 먼저 수집 (AI 분석 시 transcript 전달용)
+      // 2a-pre. Whisper 자막 수집 → loadModel → llama 분석 순서로
+      // llama를 분석 직전에 로드해서 whisper가 GPU 전부 사용할 수 있게 함
+      _analyzer.dispose();
+
       final subtitlesByPath = <String, List<SubtitleSegment>>{};
       if (_subtitleEnabled && _whisperAvailable) {
         final videoItems = selectedItems
@@ -319,6 +322,8 @@ class AppState extends ChangeNotifier {
           if (segments.isNotEmpty) subtitlesByPath[item.path] = segments;
         }
       }
+
+      await loadModel();
 
       for (var i = 0; i < selectedItems.length; i++) {
         final item = selectedItems[i];
