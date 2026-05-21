@@ -144,13 +144,14 @@ class Renderer {
     }
 
     // Step 2: Write concat list
+    if (segmentPaths.isEmpty) {
+      throw Exception('렌더링할 클립이 없습니다. 클립이 선택되었는지 확인해 주세요.');
+    }
     onProgress?.call(0.75, '영상 합치는 중...');
     final concatFile = p.join(tmpDir, 'concat.txt');
+    // Use filenames only (relative paths) so FFmpeg concat parser works on Windows.
     final concatLines = segmentPaths
-        .map((s) {
-          final normalized = s.replaceAll(r'\', '/');
-          return "file '${normalized.replaceAll("'", "'\\''")}'\n";
-        })
+        .map((s) => "file '${p.basename(s)}'\n")
         .join();
     await File(concatFile).writeAsString(concatLines);
 
@@ -175,6 +176,7 @@ class Renderer {
       timeOffset,
       srtPath: srtPath,
       encoder: encoder,
+      workingDirectory: tmpDir,
     );
 
     // Cleanup tmp
@@ -272,8 +274,9 @@ class Renderer {
     Duration totalDur, {
     String? srtPath,
     required _VideoEncoder encoder,
+    String? workingDirectory,
   }) async {
-    final args = <String>['-f', 'concat', '-safe', '0', '-i', concatFile];
+    final args = <String>['-f', 'concat', '-safe', '0', '-i', p.basename(concatFile)];
 
     if (bgmPath != null) {
       args.addAll([
@@ -356,7 +359,7 @@ class Renderer {
       output,
     ]);
 
-    await _ffmpegWithEncoderFallback(args, encoder);
+    await _ffmpegWithEncoderFallback(args, encoder, workingDirectory: workingDirectory);
   }
 
   String? _buildGlobalSrt(EditPlan plan) {
@@ -534,13 +537,14 @@ class Renderer {
 
   Future<void> _ffmpegWithEncoderFallback(
     List<String> args,
-    _VideoEncoder encoder,
-  ) async {
+    _VideoEncoder encoder, {
+    String? workingDirectory,
+  }) async {
     try {
-      await _ffmpeg(args);
+      await _ffmpeg(args, workingDirectory: workingDirectory);
     } catch (_) {
       if (encoder.name == 'libx264') rethrow;
-      await _ffmpeg(_replaceEncoder(args, _libx264Encoder));
+      await _ffmpeg(_replaceEncoder(args, _libx264Encoder), workingDirectory: workingDirectory);
     }
   }
 
@@ -562,8 +566,12 @@ class Renderer {
 
   String _pad(int n) => n.toString().padLeft(2, '0');
 
-  Future<void> _ffmpeg(List<String> args) async {
-    final result = await Process.run('ffmpeg', args);
+  Future<void> _ffmpeg(List<String> args, {String? workingDirectory}) async {
+    final result = await Process.run(
+      'ffmpeg',
+      args,
+      workingDirectory: workingDirectory,
+    );
     if (result.exitCode != 0) {
       throw Exception('FFmpeg error: ${result.stderr}');
     }

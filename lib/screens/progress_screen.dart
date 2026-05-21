@@ -30,58 +30,56 @@ class ProgressScreen extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 480),
           child: Padding(
             padding: const EdgeInsets.all(32),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (state.status == AppStatus.error) ...[
-                  const Icon(Icons.error_outline, color: Colors.red, size: 64),
-                  const SizedBox(height: 16),
-                  Text(
-                    state.errorMessage ?? '알 수 없는 오류',
-                    style: const TextStyle(color: Colors.red),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  ElevatedButton(
-                    onPressed: () {
-                      state.reset();
-                      Navigator.of(context).pop();
-                    },
-                    child: const Text('돌아가기'),
-                  ),
-                ] else ...[
-                  _StatusIcon(status: state.status),
-                  const SizedBox(height: 32),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: LinearProgressIndicator(
-                      value: state.progress,
-                      minHeight: 8,
-                      backgroundColor: const Color(0xFF2A2A2A),
-                      valueColor: const AlwaysStoppedAnimation(Colors.deepPurple),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (state.status == AppStatus.error) ...[
+                    const Icon(Icons.error_outline, color: Colors.red, size: 64),
+                    const SizedBox(height: 16),
+                    Text(
+                      state.errorMessage ?? '알 수 없는 오류',
+                      style: const TextStyle(color: Colors.red),
+                      textAlign: TextAlign.center,
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    state.statusMessage,
-                    style: const TextStyle(color: Colors.white70, fontSize: 14),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${(state.progress * 100).toInt()}%',
-                    style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold),
-                  ),
-                  if (state.status == AppStatus.analyzing && state.analyses.isNotEmpty) ...[
+                    const SizedBox(height: 24),
+                    ElevatedButton(
+                      onPressed: () {
+                        state.reset();
+                        Navigator.of(context).pop();
+                      },
+                      child: const Text('돌아가기'),
+                    ),
+                  ] else ...[
+                    _StatusIcon(status: state.status),
                     const SizedBox(height: 32),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        child: _AnalyzedClipsList(analyses: state.analyses),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: state.progress,
+                        minHeight: 8,
+                        backgroundColor: const Color(0xFF2A2A2A),
+                        valueColor: const AlwaysStoppedAnimation(Colors.deepPurple),
                       ),
                     ),
+                    const SizedBox(height: 16),
+                    Text(
+                      state.statusMessage,
+                      style: const TextStyle(color: Colors.white70, fontSize: 14),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${(state.progress * 100).toInt()}%',
+                      style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold),
+                    ),
+                    if (state.status == AppStatus.analyzing && state.analyses.isNotEmpty) ...[
+                      const SizedBox(height: 32),
+                      _AnalyzedClipsList(analyses: state.analyses),
+                    ],
                   ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

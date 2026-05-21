@@ -578,7 +578,14 @@ class AppState extends ChangeNotifier {
         sampleOffsetsByPath[item.path] = offsets;
         final cached = await _analysisCache.read(item, sampleOffsets: offsets);
         if (cached != null) {
-          cachedAnalyses[item.path] = cached;
+          // Re-apply qualityScore blending for photos (cache stores raw AI score).
+          if (item.type == MediaType.photo && item.qualityScore != null) {
+            final qs = (item.qualityScore! * 10).round();
+            final blended = ((cached.score * 0.4) + (qs * 0.6)).round().clamp(0, 10);
+            cachedAnalyses[item.path] = cached.copyWith(score: blended);
+          } else {
+            cachedAnalyses[item.path] = cached;
+          }
         } else {
           needsAnalysis.add(item);
         }
@@ -632,8 +639,15 @@ class AppState extends ChangeNotifier {
             sampleOffsets: sampleOffsetsByPath[item.path]!,
           );
         } else {
-          final analysis = await _analyzer.analyzeClip(item);
+          var analysis = await _analyzer.analyzeClip(item);
           analysis.thumbnailPath = item.path;
+          // Blend NIMA/CLIP pre-score into AI score for photos.
+          // qualityScore (0.0–1.0) is reliable for photos; AI alone can be too strict.
+          if (item.qualityScore != null) {
+            final qs = (item.qualityScore! * 10).round();
+            final blended = ((analysis.score * 0.4) + (qs * 0.6)).round().clamp(0, 10);
+            analysis = analysis.copyWith(score: blended);
+          }
           freshAnalyses[item.path] = analysis;
           await _analysisCache.write(analysis, sampleOffsets: const []);
         }

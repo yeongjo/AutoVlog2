@@ -18,7 +18,11 @@ class EditDecision {
   /// Returns the filtered + sorted clip list that [decide] will use.
   /// Pass this same list to AI story generation so clip_indices match.
   List<ClipAnalysis> sortUsable(List<ClipAnalysis> analyses) {
-    final usable = analyses.where((a) => a.isUsable || a.item.pinned).toList();
+    var usable = analyses.where((a) => a.isUsable || a.item.pinned).toList();
+    // Fallback: if strict filter eliminates everything, use all clips sorted by score.
+    if (usable.isEmpty && analyses.isNotEmpty) {
+      usable = List.of(analyses);
+    }
     usable.sort((a, b) {
       final timeCmp = _timeOrder
           .indexOf(a.timeOfDay)
