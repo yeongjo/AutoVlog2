@@ -56,6 +56,10 @@ class Renderer {
     double stabilizationSmoothness = 0.5,
     StabilizationMethod stabilizationMethod = StabilizationMethod.vidstab,
     bool stabilizationCropBorders = true,
+    double gfMaxZoom = 130.0,
+    double gfZoomWindow = 4.0,
+    double gfLensCorrection = 1.0,
+    double gfRollingShutter = 0.0,
     ProgressCallback? onProgress,
   }) async {
     onProgress?.call(0.0, '임시 파일 준비 중...');
@@ -103,6 +107,10 @@ class Renderer {
               smoothing: stabilizationSmoothness,
               method: stabilizationMethod,
               cropBorders: stabilizationCropBorders,
+              gfMaxZoom: gfMaxZoom,
+              gfZoomWindow: gfZoomWindow,
+              gfLensCorrection: gfLensCorrection,
+              gfRollingShutter: gfRollingShutter,
               onProgress: (p) => onProgress?.call(
                 stabProgress + p * 0.05,
                 '손떨림 보정 중 ${i + 1}/${plan.clips.length}',

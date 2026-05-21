@@ -4,7 +4,7 @@ import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-enum StabilizationMethod { gyroflow, vidstab }
+enum StabilizationMethod { gyroflow, vidstab, gyroflowCli }
 
 // ── C FFI signatures ──────────────────────────────────────────────────────────
 
@@ -78,10 +78,21 @@ class StabilizerService {
     double smoothing = 0.5,
     StabilizationMethod method = StabilizationMethod.gyroflow,
     bool cropBorders = true,
+    double gfMaxZoom = 130.0,
+    double gfZoomWindow = 4.0,
+    double gfLensCorrection = 1.0,
+    double gfRollingShutter = 0.0,
     void Function(double)? onProgress,
   }) async {
     if (method == StabilizationMethod.vidstab) {
       return _stabilizeVidstab(inputVideoPath, smoothing: smoothing, cropBorders: cropBorders, onProgress: onProgress);
+    }
+    if (method == StabilizationMethod.gyroflowCli) {
+      return _stabilizeGyroflowCli(inputVideoPath,
+        smoothing: smoothing, cropBorders: cropBorders,
+        maxZoom: gfMaxZoom, zoomWindow: gfZoomWindow,
+        lensCorrection: gfLensCorrection, rollingShutter: gfRollingShutter,
+        onProgress: onProgress);
     }
     _ensureLoaded();
 
@@ -170,6 +181,104 @@ class StabilizerService {
   // Gyroflow progress happens synchronously in Rust; for async progress updates
   // the user can poll the progress callback or we use a simpler no-op here.
   static int _nativeProgressNoop(double progress) => 1; // 1 = continue
+
+  Future<String> _stabilizeGyroflowCli(
+    String inputVideoPath, {
+    double smoothing = 0.5,
+    bool cropBorders = true,
+    double maxZoom = 130.0,
+    double zoomWindow = 4.0,
+    double lensCorrection = 1.0,
+    double rollingShutter = 0.0,
+    void Function(double)? onProgress,
+  }) async {
+    final exe = await _findGyroflowExe();
+    if (exe == null) throw Exception('Gyroflow executable not found');
+
+    final tmpBase = await getTemporaryDirectory();
+    final jobId = DateTime.now().millisecondsSinceEpoch;
+    final tmpInput = p.join(tmpBase.path, 'gf_in_$jobId${p.extension(inputVideoPath)}');
+    final outputPath = p.join(tmpBase.path, 'gf_in_${jobId}_stab${p.extension(inputVideoPath)}');
+
+    await File(inputVideoPath).copy(tmpInput);
+    onProgress?.call(0.05);
+
+    try {
+      final fov = (1.0 + (1.0 - smoothing) * 0.5).toStringAsFixed(2);
+      final adaptiveZoom = cropBorders ? zoomWindow.toStringAsFixed(1) : '0.0';
+      final preset = '{'
+        '"version": 2, '
+        '"stabilization": {'
+          '"fov": $fov, '
+          '"adaptive_zoom_window": $adaptiveZoom, '
+          '"max_zoom": ${maxZoom.toStringAsFixed(1)}, '
+          '"lens_correction_amount": ${lensCorrection.toStringAsFixed(2)}, '
+          '"frame_readout_time": ${rollingShutter.toStringAsFixed(2)}'
+        '}'
+      '}';
+      final process = await Process.start(exe, [
+        tmpInput,
+        '-t', '_stab',
+        '-f',
+        '--stdout-progress',
+        '--preset', preset,
+      ]);
+
+      final progressRe = RegExp(r'Rendering progress: (\d+)/(\d+) frames');
+      process.stdout.transform(const SystemEncoding().decoder).listen((chunk) {
+        for (final line in chunk.split('\n')) {
+          final m = progressRe.firstMatch(line);
+          if (m != null) {
+            final cur = int.parse(m.group(1)!);
+            final total = int.parse(m.group(2)!);
+            onProgress?.call(0.05 + (cur / total) * 0.95);
+          }
+        }
+      });
+
+      final exitCode = await process.exitCode;
+      if (exitCode != 0) {
+        final err = await process.stderr.transform(const SystemEncoding().decoder).join();
+        throw Exception('Gyroflow CLI failed ($exitCode): $err');
+      }
+
+      if (!await File(outputPath).exists()) {
+        throw Exception('Gyroflow output not found: $outputPath');
+      }
+
+      onProgress?.call(1.0);
+      return outputPath;
+    } finally {
+      await File(tmpInput).delete().catchError((_) => File(tmpInput));
+    }
+  }
+
+  Future<String?> _findGyroflowExe() async {
+    // 1. PATH에 있으면 바로 사용
+    final which = await Process.run(
+      Platform.isWindows ? 'where' : 'which',
+      ['gyroflow'],
+    );
+    if (which.exitCode == 0) {
+      return (which.stdout as String).trim().split('\n').first.trim();
+    }
+
+    // 2. Windows: Get-AppxPackage로 MS Store 설치 경로 조회
+    if (Platform.isWindows) {
+      final ps = await Process.run('powershell', [
+        '-NoProfile', '-Command',
+        "(Get-AppxPackage -Name '*Gyroflow*').InstallLocation",
+      ]);
+      if (ps.exitCode == 0) {
+        final installDir = (ps.stdout as String).trim();
+        if (installDir.isNotEmpty) {
+          final exe = File(p.join(installDir, 'gyroflow.exe'));
+          if (await exe.exists()) return exe.path;
+        }
+      }
+    }
+    return null;
+  }
 
   Future<_VideoInfo> _probeVideo(String path) async {
     final result = await Process.run('ffprobe', [

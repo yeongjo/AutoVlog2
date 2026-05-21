@@ -6,6 +6,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../services/stabilizer_service.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
 import '../services/app_state.dart';
@@ -51,6 +53,32 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         backgroundColor: const Color(0xFF1A1A2E),
         title: const Text('AutoVlog', style: TextStyle(color: Colors.white)),
+        actions: [
+          PopupMenuButton<_CacheAction>(
+            icon: const Icon(Icons.delete_sweep_outlined, color: Colors.white70),
+            tooltip: '캐시 지우기',
+            color: const Color(0xFF1A1A2E),
+            onSelected: (action) => _clearCache(context, action),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: _CacheAction.stabilizer,
+                child: _CacheMenuItem(Icons.videocam_off_outlined, '손떨방 캐시'),
+              ),
+              PopupMenuItem(
+                value: _CacheAction.aiModel,
+                child: _CacheMenuItem(Icons.smart_toy_outlined, 'AI 모델 (Gemma)'),
+              ),
+              PopupMenuItem(
+                value: _CacheAction.clipModel,
+                child: _CacheMenuItem(Icons.image_search_outlined, 'CLIP 모델'),
+              ),
+              PopupMenuItem(
+                value: _CacheAction.all,
+                child: _CacheMenuItem(Icons.delete_forever_outlined, '전체 캐시'),
+              ),
+            ],
+          ),
+        ],
       ),
       body: Center(
         child: ConstrainedBox(
@@ -160,6 +188,69 @@ class _HomeScreenState extends State<HomeScreen> {
 
     state.runPipeline(_selectedFolders);
   }
+
+  Future<void> _clearCache(BuildContext ctx, _CacheAction action) async {
+    int bytes = 0;
+
+    Future<int> deleteFiles(Directory dir, bool Function(String) filter) async {
+      int total = 0;
+      if (!await dir.exists()) return 0;
+      await for (final f in dir.list()) {
+        if (f is File && filter(p.basename(f.path))) {
+          total += await f.length().catchError((_) => 0);
+          await f.delete().catchError((_) => f);
+        }
+      }
+      return total;
+    }
+
+    Future<int> deleteDir(Directory dir) async {
+      if (!await dir.exists()) return 0;
+      int total = 0;
+      await for (final f in dir.list(recursive: true)) {
+        if (f is File) total += await f.length().catchError((_) => 0);
+      }
+      await dir.delete(recursive: true).catchError((_) => dir);
+      return total;
+    }
+
+    if (action == _CacheAction.stabilizer || action == _CacheAction.all) {
+      final tmp = await getTemporaryDirectory();
+      bytes += await deleteFiles(tmp, (n) =>
+        n.startsWith('stabilized_') || n.startsWith('gf_in_') || n.startsWith('vidstab_'));
+    }
+    if (action == _CacheAction.aiModel || action == _CacheAction.all) {
+      final appSupport = await getApplicationSupportDirectory();
+      bytes += await deleteDir(Directory(p.join(appSupport.path, 'autovlog_models')));
+    }
+    if (action == _CacheAction.clipModel || action == _CacheAction.all) {
+      final docs = await getApplicationDocumentsDirectory();
+      bytes += await deleteDir(Directory(p.join(docs.path, 'models')));
+    }
+
+    if (!ctx.mounted) return;
+    final mb = (bytes / 1024 / 1024).toStringAsFixed(1);
+    ScaffoldMessenger.of(ctx).showSnackBar(
+      SnackBar(content: Text('${mb}MB 삭제됨'), duration: const Duration(seconds: 2)),
+    );
+  }
+}
+
+enum _CacheAction { stabilizer, aiModel, clipModel, all }
+
+class _CacheMenuItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  const _CacheMenuItem(this.icon, this.label);
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Icon(icon, size: 18, color: Colors.white70),
+      const SizedBox(width: 10),
+      Text(label, style: const TextStyle(color: Colors.white, fontSize: 13)),
+    ],
+  );
 }
 
 class _AutoSelectionPanel extends StatelessWidget {
@@ -2379,10 +2470,13 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                 ToggleButtons(
                   isSelected: [
                     state.stabilizationMethod == StabilizationMethod.vidstab,
+                    state.stabilizationMethod == StabilizationMethod.gyroflowCli,
                     state.stabilizationMethod == StabilizationMethod.gyroflow,
                   ],
                   onPressed: (i) => state.setStabilizationMethod(
-                    i == 0 ? StabilizationMethod.vidstab : StabilizationMethod.gyroflow,
+                    i == 0 ? StabilizationMethod.vidstab
+                    : i == 1 ? StabilizationMethod.gyroflowCli
+                    : StabilizationMethod.gyroflow,
                   ),
                   borderRadius: BorderRadius.circular(8),
                   selectedColor: Colors.white,
@@ -2392,6 +2486,7 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                   children: const [
                     Text('vidstab', style: TextStyle(fontSize: 12)),
                     Text('gyroflow', style: TextStyle(fontSize: 12)),
+                    Text('gyroflow\n(legacy)', style: TextStyle(fontSize: 10)),
                   ],
                 ),
               ],
@@ -2399,11 +2494,12 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
             const Padding(
               padding: EdgeInsets.only(top: 4, bottom: 8),
               child: Text(
-                'vidstab: 빠름 · gyroflow: 느림(OpenCV 필요)',
+                'vidstab: 빠름 · gyroflow: 내장자이로 · legacy: OpenCV필요',
                 style: TextStyle(color: Colors.grey, fontSize: 11),
               ),
             ),
-            if (state.stabilizationMethod == StabilizationMethod.vidstab) ...[
+            if (state.stabilizationMethod == StabilizationMethod.vidstab ||
+                state.stabilizationMethod == StabilizationMethod.gyroflowCli) ...[
               const Divider(height: 16, color: Color(0xFF2A2A2A)),
               Row(
                 children: [
@@ -2427,6 +2523,37 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                       : '꺼짐: 검은 테두리 그대로 표시',
                   style: const TextStyle(color: Colors.grey, fontSize: 11),
                 ),
+              ),
+            ],
+            if (state.stabilizationMethod == StabilizationMethod.gyroflowCli) ...[
+              const Divider(height: 16, color: Color(0xFF2A2A2A)),
+              _GfSlider(
+                label: '줌 한계',
+                value: state.gfMaxZoom,
+                min: 100, max: 200,
+                format: (v) => '${v.round()}%',
+                onChanged: state.setGfMaxZoom,
+              ),
+              _GfSlider(
+                label: '줌 속도',
+                value: state.gfZoomWindow,
+                min: 1, max: 30,
+                format: (v) => '${v.round()}s',
+                onChanged: state.setGfZoomWindow,
+              ),
+              _GfSlider(
+                label: '렌즈 보정',
+                value: state.gfLensCorrection,
+                min: 0, max: 1,
+                format: (v) => '${(v * 100).round()}%',
+                onChanged: state.setGfLensCorrection,
+              ),
+              _GfSlider(
+                label: '롤링셔터',
+                value: state.gfRollingShutter,
+                min: 0, max: 50,
+                format: (v) => v == 0 ? '꺼짐' : '${v.round()}ms',
+                onChanged: state.setGfRollingShutter,
               ),
             ],
             const SizedBox(height: 4),
@@ -2679,4 +2806,53 @@ class _DurationSelector extends StatelessWidget {
       ],
     );
   }
+}
+
+
+class _GfSlider extends StatelessWidget {
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final String Function(double) format;
+  final ValueChanged<double> onChanged;
+
+  const _GfSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.format,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 2),
+    child: Row(
+      children: [
+        SizedBox(
+          width: 72,
+          child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min, max: max,
+            activeColor: Colors.deepPurple,
+            inactiveColor: Colors.white12,
+            onChanged: onChanged,
+          ),
+        ),
+        SizedBox(
+          width: 44,
+          child: Text(
+            format(value),
+            style: const TextStyle(color: Colors.white60, fontSize: 12),
+            textAlign: TextAlign.right,
+          ),
+        ),
+      ],
+    ),
+  );
 }

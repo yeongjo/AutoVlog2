@@ -38,6 +38,10 @@ class AppState extends ChangeNotifier {
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
   static const _kStabilizationMethod = 'stabilization_method';
   static const _kStabilizationCropBorders = 'stabilization_crop_borders';
+  static const _kGfMaxZoom = 'gf_max_zoom';
+  static const _kGfZoomWindow = 'gf_zoom_window';
+  static const _kGfLensCorrection = 'gf_lens_correction';
+  static const _kGfRollingShutter = 'gf_rolling_shutter';
   static const _kVideoRatio = 'video_ratio';
 
   final _nima = NimaScorer();
@@ -179,6 +183,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Gyroflow CLI 고급 옵션
+  double _gfMaxZoom = 130.0;
+  double get gfMaxZoom => _gfMaxZoom;
+  void setGfMaxZoom(double v) { _gfMaxZoom = v; _prefs?.setDouble(_kGfMaxZoom, v); notifyListeners(); }
+
+  double _gfZoomWindow = 4.0;
+  double get gfZoomWindow => _gfZoomWindow;
+  void setGfZoomWindow(double v) { _gfZoomWindow = v; _prefs?.setDouble(_kGfZoomWindow, v); notifyListeners(); }
+
+  double _gfLensCorrection = 1.0;
+  double get gfLensCorrection => _gfLensCorrection;
+  void setGfLensCorrection(double v) { _gfLensCorrection = v; _prefs?.setDouble(_kGfLensCorrection, v); notifyListeners(); }
+
+  double _gfRollingShutter = 0.0;
+  double get gfRollingShutter => _gfRollingShutter;
+  void setGfRollingShutter(double v) { _gfRollingShutter = v; _prefs?.setDouble(_kGfRollingShutter, v); notifyListeners(); }
+
   double _qualityFilterPercent = 1.0;
   double get qualityFilterPercent => _qualityFilterPercent;
 
@@ -300,6 +321,10 @@ class AppState extends ChangeNotifier {
       orElse: () => StabilizationMethod.vidstab,
     );
     _stabilizationCropBorders = _prefs!.getBool(_kStabilizationCropBorders) ?? true;
+    _gfMaxZoom = _prefs!.getDouble(_kGfMaxZoom) ?? 130.0;
+    _gfZoomWindow = _prefs!.getDouble(_kGfZoomWindow) ?? 4.0;
+    _gfLensCorrection = _prefs!.getDouble(_kGfLensCorrection) ?? 1.0;
+    _gfRollingShutter = _prefs!.getDouble(_kGfRollingShutter) ?? 0.0;
     _qualityFilterPercent =
         _prefs!.getDouble(_kQualityFilterPercent) ?? 1.0;
     _videoRatio = _prefs!.containsKey(_kVideoRatio)
@@ -749,6 +774,10 @@ class AppState extends ChangeNotifier {
         stabilizationSmoothness: _stabilizationSmoothness,
         stabilizationMethod: _stabilizationMethod,
         stabilizationCropBorders: _stabilizationCropBorders,
+        gfMaxZoom: _gfMaxZoom,
+        gfZoomWindow: _gfZoomWindow,
+        gfLensCorrection: _gfLensCorrection,
+        gfRollingShutter: _gfRollingShutter,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;
@@ -807,6 +836,10 @@ class AppState extends ChangeNotifier {
         stabilizationSmoothness: _stabilizationSmoothness,
         stabilizationMethod: _stabilizationMethod,
         stabilizationCropBorders: _stabilizationCropBorders,
+        gfMaxZoom: _gfMaxZoom,
+        gfZoomWindow: _gfZoomWindow,
+        gfLensCorrection: _gfLensCorrection,
+        gfRollingShutter: _gfRollingShutter,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;
