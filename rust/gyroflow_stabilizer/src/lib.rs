@@ -98,12 +98,13 @@ fn run(
     for (i, path) in paths.iter().enumerate() {
         let rgba = image::open(path)?.into_rgba8();
         // Convert RGBA → grayscale for feature detector
-        // gyroflow-core has an off-by-one: reads 4 bytes past the buffer end on some resolutions
+        // gyroflow-core slices the buffer to stride*height internally, then reads past that end.
+        // Pad by 64 bytes so any such overread is safe regardless of alignment.
         let mut raw = rgba.into_raw();
-        raw.extend_from_slice(&[0u8; 4]);
+        raw.extend_from_slice(&[0u8; 64]);
         let gray = PoseEstimator::rgba_to_gray(width, height, stride as u32, &raw);
         let mut gray_raw = gray.into_raw();
-        gray_raw.extend_from_slice(&[0u8; 4]); // gyroflow-core off-by-one: reads 4 bytes past buffer end
+        gray_raw.extend_from_slice(&[0u8; 64]);
         let gray_padded = image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(width, height, gray_raw)
             .ok_or("Failed to reconstruct gray buffer")?;
         let gray_arc = Arc::new(gray_padded);
@@ -146,8 +147,8 @@ fn run(
     for (i, path) in paths.iter().enumerate() {
         let rgba = image::open(path)?.into_rgba8();
         let mut input = rgba.into_raw();
-        input.extend_from_slice(&[0u8; 4]);
-        let mut output = vec![0u8; stride * height as usize + 4];
+        input.extend_from_slice(&[0u8; 64]);
+        let mut output = vec![0u8; stride * height as usize + 64];
         let timestamp_us = frame_to_us(i, fps);
 
         let mut buffers = Buffers {
