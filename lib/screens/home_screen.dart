@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import '../services/stabilizer_service.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
@@ -2213,8 +2215,82 @@ class _LangChip extends StatelessWidget {
   }
 }
 
-class _StabilizationPanel extends StatelessWidget {
+class _StabilizationPanel extends StatefulWidget {
   const _StabilizationPanel();
+
+  @override
+  State<_StabilizationPanel> createState() => _StabilizationPanelState();
+}
+
+class _StabilizationPanelState extends State<_StabilizationPanel> {
+  // preview state
+  String? _testVideoPath;
+  String? _stabilizedVideoPath;
+  bool _isTesting = false;
+  double _testProgress = 0;
+  String? _testError;
+
+  // media_kit players
+  Player? _origPlayer;
+  VideoController? _origCtrl;
+  Player? _stabPlayer;
+  VideoController? _stabCtrl;
+
+  @override
+  void dispose() {
+    _origPlayer?.dispose();
+    _stabPlayer?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickAndTest(double smoothness) async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.video,
+      allowMultiple: false,
+    );
+    if (result == null || result.files.isEmpty) return;
+    final path = result.files.first.path!;
+    await _runTest(path, smoothness);
+  }
+
+  Future<void> _runTest(String path, double smoothness) async {
+    setState(() {
+      _isTesting = true;
+      _testError = null;
+      _testProgress = 0;
+      _testVideoPath = path;
+      _stabilizedVideoPath = null;
+    });
+
+    // init original player
+    _origPlayer?.dispose();
+    _origPlayer = Player();
+    _origCtrl = VideoController(_origPlayer!);
+    await _origPlayer!.open(Media(path), play: false);
+
+    try {
+      final outPath = await StabilizerService().stabilize(
+        path,
+        smoothing: smoothness,
+        onProgress: (p) => setState(() => _testProgress = p),
+      );
+
+      _stabPlayer?.dispose();
+      _stabPlayer = Player();
+      _stabCtrl = VideoController(_stabPlayer!);
+      await _stabPlayer!.open(Media(outPath), play: false);
+
+      setState(() {
+        _stabilizedVideoPath = outPath;
+        _isTesting = false;
+      });
+    } catch (e) {
+      setState(() {
+        _testError = e.toString();
+        _isTesting = false;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2279,9 +2355,195 @@ class _StabilizationPanel extends StatelessWidget {
                 style: TextStyle(color: Colors.grey, fontSize: 11),
               ),
             ),
+            const SizedBox(height: 12),
+            _StabilizationTestSection(
+              smoothness: state.stabilizationSmoothness,
+              isTesting: _isTesting,
+              testProgress: _testProgress,
+              testError: _testError,
+              origCtrl: _origCtrl,
+              stabCtrl: _stabCtrl,
+              origPlayer: _origPlayer,
+              stabPlayer: _stabPlayer,
+              hasResult: _stabilizedVideoPath != null,
+              onPickVideo: () => _pickAndTest(state.stabilizationSmoothness),
+              onRetest: _testVideoPath != null
+                  ? () => _runTest(_testVideoPath!, state.stabilizationSmoothness)
+                  : null,
+            ),
           ],
         ],
       ),
+    );
+  }
+}
+
+class _StabilizationTestSection extends StatelessWidget {
+  final double smoothness;
+  final bool isTesting;
+  final double testProgress;
+  final String? testError;
+  final VideoController? origCtrl;
+  final VideoController? stabCtrl;
+  final Player? origPlayer;
+  final Player? stabPlayer;
+  final bool hasResult;
+  final VoidCallback onPickVideo;
+  final VoidCallback? onRetest;
+
+  const _StabilizationTestSection({
+    required this.smoothness,
+    required this.isTesting,
+    required this.testProgress,
+    required this.testError,
+    required this.origCtrl,
+    required this.stabCtrl,
+    required this.origPlayer,
+    required this.stabPlayer,
+    required this.hasResult,
+    required this.onPickVideo,
+    required this.onRetest,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: isTesting ? null : onPickVideo,
+                icon: const Icon(Icons.video_library, size: 16),
+                label: const Text('테스트 영상 선택'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.deepPurple,
+                  side: const BorderSide(color: Colors.deepPurple),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                ),
+              ),
+            ),
+            if (onRetest != null) ...[
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: isTesting ? null : onRetest,
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('재테스트'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.orange,
+                  side: const BorderSide(color: Colors.orange),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (isTesting) ...[
+          const SizedBox(height: 8),
+          LinearProgressIndicator(
+            value: testProgress,
+            backgroundColor: const Color(0xFF2A2A2A),
+            valueColor: const AlwaysStoppedAnimation(Colors.deepPurple),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '처리 중... ${(testProgress * 100).toInt()}%',
+            style: const TextStyle(color: Colors.white54, fontSize: 11),
+            textAlign: TextAlign.center,
+          ),
+        ],
+        if (testError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            '오류: $testError',
+            style: const TextStyle(color: Colors.red, fontSize: 11),
+          ),
+        ],
+        if (!isTesting && origCtrl != null) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  children: [
+                    const Text(
+                      '원본',
+                      style: TextStyle(color: Colors.white54, fontSize: 11),
+                    ),
+                    const SizedBox(height: 4),
+                    AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Video(controller: origCtrl!),
+                      ),
+                    ),
+                    _VideoControls(player: origPlayer!),
+                  ],
+                ),
+              ),
+              if (hasResult && stabCtrl != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    children: [
+                      const Text(
+                        '보정 후',
+                        style: TextStyle(color: Colors.white54, fontSize: 11),
+                      ),
+                      const SizedBox(height: 4),
+                      AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Video(controller: stabCtrl!),
+                        ),
+                      ),
+                      _VideoControls(player: stabPlayer!),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _VideoControls extends StatelessWidget {
+  final Player player;
+  const _VideoControls({required this.player});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        StreamBuilder<bool>(
+          stream: player.stream.playing,
+          builder: (context, snap) {
+            final playing = snap.data ?? false;
+            return IconButton(
+              icon: Icon(
+                playing ? Icons.pause : Icons.play_arrow,
+                color: Colors.white70,
+                size: 20,
+              ),
+              onPressed: () => playing ? player.pause() : player.play(),
+            );
+          },
+        ),
+        IconButton(
+          icon: const Icon(Icons.replay, color: Colors.white70, size: 20),
+          onPressed: () async {
+            await player.seek(Duration.zero);
+            await player.play();
+          },
+        ),
+      ],
     );
   }
 }
