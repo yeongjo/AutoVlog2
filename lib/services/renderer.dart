@@ -48,6 +48,7 @@ class Renderer {
     EditPlan plan, {
     String? bgmPath,
     Duration bgmStartOffset = Duration.zero,
+    Duration? bgmEndOffset,
     bool keepOriginalAudio = true,
     VideoAspectRatio aspectRatio = VideoAspectRatio.portrait,
     RenderFitMode fitMode = RenderFitMode.crop,
@@ -141,6 +142,7 @@ class Renderer {
       outputPath,
       bgmPath,
       bgmStartOffset,
+      bgmEndOffset,
       keepOriginalAudio,
       null,
       timeOffset,
@@ -235,6 +237,7 @@ class Renderer {
     String output,
     String? bgmPath,
     Duration bgmStartOffset,
+    Duration? bgmEndOffset,
     bool keepOriginalAudio,
     String? chapterFilter,
     Duration totalDur, {
@@ -265,11 +268,17 @@ class Renderer {
     final vf = parts.isEmpty ? 'null' : parts.join(',');
     final durSec = (totalDur.inMilliseconds / 1000.0).toStringAsFixed(3);
 
+    // bgmEndOffset → atrim end, otherwise atrim duration
+    final bgmAtrimMix = bgmEndOffset != null
+        ? 'atrim=end=${(bgmEndOffset.inMilliseconds / 1000.0).toStringAsFixed(3)},asetpts=PTS-STARTPTS'
+        : 'atrim=duration=$durSec';
+
     if (bgmPath != null && keepOriginalAudio) {
       // mix original audio + bgm
+      final bgmAtrim = bgmAtrimMix;
       args.addAll([
         '-filter_complex',
-        '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,atrim=duration=$durSec,volume=0.4[bgm];[0:a]volume=1.0[orig];[orig][bgm]amix=inputs=2:duration=first[a]',
+        '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,$bgmAtrim,volume=0.4[bgm];[0:a]volume=1.0[orig];[orig][bgm]amix=inputs=2:duration=first[a]',
         '-map',
         '[v]',
         '-map',
@@ -277,9 +286,10 @@ class Renderer {
       ]);
     } else if (bgmPath != null) {
       // bgm only, no original audio
+      final bgmAtrim = bgmAtrimMix;
       args.addAll([
         '-filter_complex',
-        '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,atrim=duration=$durSec[a]',
+        '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,$bgmAtrim[a]',
         '-map',
         '[v]',
         '-map',

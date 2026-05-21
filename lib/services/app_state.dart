@@ -26,6 +26,7 @@ class AppState extends ChangeNotifier {
   static const _kRenderFitModeIdx = 'render_fit_mode_idx';
   static const _kBgmPath = 'bgm_path';
   static const _kBgmStartS = 'bgm_start_s';
+  static const _kBgmEndS = 'bgm_end_s';
   static const _kKeepOriginalAudio = 'keep_original_audio';
   static const _kSubtitleEnabled = 'subtitle_enabled';
   static const _kSubtitleLanguage = 'subtitle_language';
@@ -100,6 +101,17 @@ class AppState extends ChangeNotifier {
   set bgmStartOffset(Duration v) {
     _bgmStartOffset = v;
     _prefs?.setInt(_kBgmStartS, v.inSeconds);
+  }
+
+  Duration? _bgmEndOffset;
+  Duration? get bgmEndOffset => _bgmEndOffset;
+  set bgmEndOffset(Duration? v) {
+    _bgmEndOffset = v;
+    if (v == null) {
+      _prefs?.remove(_kBgmEndS);
+    } else {
+      _prefs?.setInt(_kBgmEndS, v.inSeconds);
+    }
   }
 
   bool _keepOriginalAudio = true;
@@ -249,6 +261,8 @@ class AppState extends ChangeNotifier {
         .values[_prefs!.getInt(_kRenderFitModeIdx) ?? RenderFitMode.crop.index];
     _bgmPath = _prefs!.getString(_kBgmPath);
     _bgmStartOffset = Duration(seconds: _prefs!.getInt(_kBgmStartS) ?? 0);
+    final bgmEndS = _prefs!.getInt(_kBgmEndS);
+    _bgmEndOffset = bgmEndS != null ? Duration(seconds: bgmEndS) : null;
     _keepOriginalAudio = _prefs!.getBool(_kKeepOriginalAudio) ?? true;
     _subtitleEnabled = _prefs!.getBool(_kSubtitleEnabled) ?? false;
     _subtitleLanguage = _prefs!.getString(_kSubtitleLanguage) ?? 'ko';
@@ -628,6 +642,7 @@ class AppState extends ChangeNotifier {
         editPlan!,
         bgmPath: _bgmPath,
         bgmStartOffset: bgmStartOffset,
+        bgmEndOffset: bgmEndOffset,
         keepOriginalAudio: _keepOriginalAudio,
         aspectRatio: aspectRatio,
         fitMode: renderFitMode,
@@ -683,6 +698,7 @@ class AppState extends ChangeNotifier {
         editPlan!,
         bgmPath: _bgmPath,
         bgmStartOffset: bgmStartOffset,
+        bgmEndOffset: bgmEndOffset,
         keepOriginalAudio: _keepOriginalAudio,
         aspectRatio: aspectRatio,
         fitMode: renderFitMode,

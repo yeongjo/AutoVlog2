@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
@@ -1591,15 +1593,114 @@ class _FolderPicker extends StatelessWidget {
   }
 }
 
-class _AudioPanel extends StatelessWidget {
+class _AudioPanel extends StatefulWidget {
   final TextEditingController bgmStartController;
 
   const _AudioPanel({required this.bgmStartController});
 
   @override
+  State<_AudioPanel> createState() => _AudioPanelState();
+}
+
+class _AudioPanelState extends State<_AudioPanel> {
+  Player? _player;
+  Duration _bgmDuration = Duration.zero;
+  bool _isPlaying = false;
+  Duration _playPosition = Duration.zero;
+  String? _loadedPath;
+
+  // range handles: fraction 0.0~1.0 of bgmDuration
+  double _startFrac = 0.0;
+  double _endFrac = 1.0;
+
+  @override
+  void dispose() {
+    _player?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadBgm(String path, AppState state) async {
+    if (_loadedPath == path) return;
+    _loadedPath = path;
+    await _player?.dispose();
+    _player = Player();
+
+    final media = Media('file:///${path.replaceAll('\\', '/')}');
+    await _player!.open(media, play: false);
+
+    // wait for duration
+    for (var i = 0; i < 30; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final dur = _player!.state.duration;
+      if (dur > Duration.zero) {
+        final targetSec = state.targetDuration.inSeconds.toDouble();
+        final durSec = dur.inSeconds.toDouble();
+        setState(() {
+          _bgmDuration = dur;
+          final existStart = state.bgmStartOffset.inSeconds.toDouble();
+          _startFrac = (existStart / durSec).clamp(0.0, 1.0);
+          final existEnd = state.bgmEndOffset?.inSeconds.toDouble() ??
+              math.min(existStart + targetSec, durSec);
+          _endFrac = (existEnd / durSec).clamp(_startFrac, 1.0);
+        });
+        break;
+      }
+    }
+
+    _player!.stream.position.listen((pos) {
+      if (!mounted) return;
+      setState(() => _playPosition = pos);
+      // stop at end of selected range
+      final endPos = Duration(
+        milliseconds: (_endFrac * _bgmDuration.inMilliseconds).round(),
+      );
+      if (pos >= endPos && _isPlaying) {
+        _player?.pause();
+        setState(() => _isPlaying = false);
+      }
+    });
+    _player!.stream.playing.listen((p) {
+      if (mounted) setState(() => _isPlaying = p);
+    });
+  }
+
+  void _seekAndPlay(AppState state) async {
+    if (_player == null || _bgmDuration == Duration.zero) return;
+    final startPos = Duration(
+      milliseconds: (_startFrac * _bgmDuration.inMilliseconds).round(),
+    );
+    await _player!.seek(startPos);
+    await _player!.play();
+  }
+
+  void _applyRange(AppState state) {
+    if (_bgmDuration == Duration.zero) return;
+    state.bgmStartOffset = Duration(
+      milliseconds: (_startFrac * _bgmDuration.inMilliseconds).round(),
+    );
+    state.bgmEndOffset = Duration(
+      milliseconds: (_endFrac * _bgmDuration.inMilliseconds).round(),
+    );
+    final startSec = state.bgmStartOffset.inSeconds;
+    widget.bgmStartController.text = startSec.toString();
+  }
+
+  String _fmtDur(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final hasBgm = state.bgmPath != null;
+
+    if (hasBgm && state.bgmPath != _loadedPath) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _loadBgm(state.bgmPath!, state),
+      );
+    }
 
     return _PanelShell(
       child: Column(
@@ -1659,6 +1760,7 @@ class _AudioPanel extends StatelessWidget {
                     dialogTitle: 'BGM 선택',
                   );
                   if (result != null && result.files.single.path != null) {
+                    _loadedPath = null;
                     state.setBgmPath(result.files.single.path);
                   }
                 },
@@ -1674,42 +1776,87 @@ class _AudioPanel extends StatelessWidget {
               ),
               if (hasBgm)
                 GestureDetector(
-                  onTap: () => state.setBgmPath(null),
+                  onTap: () {
+                    _player?.stop();
+                    _loadedPath = null;
+                    setState(() {
+                      _bgmDuration = Duration.zero;
+                      _startFrac = 0.0;
+                      _endFrac = 1.0;
+                      _isPlaying = false;
+                    });
+                    state.setBgmPath(null);
+                  },
                   child: const Icon(Icons.close, size: 16, color: Colors.grey),
                 ),
             ],
           ),
-          if (hasBgm) ...[
-            const SizedBox(height: 10),
+          if (hasBgm && _bgmDuration > Duration.zero) ...[
+            const SizedBox(height: 12),
+            _BgmRangeBar(
+              bgmDuration: _bgmDuration,
+              targetDuration: state.targetDuration,
+              startFrac: _startFrac,
+              endFrac: _endFrac,
+              playPosition: _playPosition,
+              isPlaying: _isPlaying,
+              onRangeChanged: (s, e) {
+                setState(() {
+                  _startFrac = s;
+                  _endFrac = e;
+                });
+                _applyRange(state);
+              },
+              onPlayTap: () {
+                if (_isPlaying) {
+                  _player?.pause();
+                } else {
+                  _seekAndPlay(state);
+                }
+              },
+            ),
+            const SizedBox(height: 6),
             Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'BGM 시작 위치',
-                  style: TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 64,
-                  child: TextField(
-                    controller: bgmStartController,
-                    keyboardType: TextInputType.number,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 6,
-                      ),
-                      filled: true,
-                      fillColor: Color(0xFF2A2A2A),
-                      border: OutlineInputBorder(borderSide: BorderSide.none),
+                Text(
+                  _fmtDur(
+                    Duration(
+                      milliseconds: (_startFrac * _bgmDuration.inMilliseconds)
+                          .round(),
                     ),
                   ),
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
-                const SizedBox(width: 6),
-                const Text(
-                  '초',
-                  style: TextStyle(color: Colors.white54, fontSize: 13),
+                Text(
+                  _fmtDur(_bgmDuration),
+                  style: const TextStyle(color: Colors.white38, fontSize: 11),
+                ),
+                Text(
+                  _fmtDur(
+                    Duration(
+                      milliseconds:
+                          (_endFrac * _bgmDuration.inMilliseconds).round(),
+                    ),
+                  ),
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+              ],
+            ),
+          ],
+          if (hasBgm && _bgmDuration == Duration.zero) ...[
+            const SizedBox(height: 8),
+            const Row(
+              children: [
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 1.5),
+                ),
+                SizedBox(width: 8),
+                Text(
+                  'BGM 불러오는 중...',
+                  style: TextStyle(color: Colors.white38, fontSize: 12),
                 ),
               ],
             ),
@@ -1718,6 +1865,225 @@ class _AudioPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+class _BgmRangeBar extends StatefulWidget {
+  final Duration bgmDuration;
+  final Duration targetDuration;
+  final double startFrac;
+  final double endFrac;
+  final Duration playPosition;
+  final bool isPlaying;
+  final void Function(double start, double end) onRangeChanged;
+  final VoidCallback onPlayTap;
+
+  const _BgmRangeBar({
+    required this.bgmDuration,
+    required this.targetDuration,
+    required this.startFrac,
+    required this.endFrac,
+    required this.playPosition,
+    required this.isPlaying,
+    required this.onRangeChanged,
+    required this.onPlayTap,
+  });
+
+  @override
+  State<_BgmRangeBar> createState() => _BgmRangeBarState();
+}
+
+class _BgmRangeBarState extends State<_BgmRangeBar> {
+  static const double _barH = 36.0;
+  static const double _handleW = 10.0;
+
+  _DragTarget? _dragging;
+
+  double _clampFrac(double v) => v.clamp(0.0, 1.0);
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        GestureDetector(
+          onTap: widget.onPlayTap,
+          child: Icon(
+            widget.isPlaying ? Icons.pause_circle : Icons.play_circle,
+            color: Colors.deepPurpleAccent,
+            size: 28,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (ctx, constraints) {
+              final totalW = constraints.maxWidth;
+              final trackW = totalW - _handleW * 2;
+
+              final startX = _handleW + widget.startFrac * trackW;
+              final endX = _handleW + widget.endFrac * trackW;
+
+              // play cursor position within selected range
+              final posFrac = widget.bgmDuration.inMilliseconds > 0
+                  ? widget.playPosition.inMilliseconds /
+                      widget.bgmDuration.inMilliseconds
+                  : 0.0;
+              // target window size as fraction
+              final targetFrac = math.min(
+                widget.targetDuration.inMilliseconds /
+                    widget.bgmDuration.inMilliseconds,
+                1.0,
+              );
+
+              return GestureDetector(
+                onHorizontalDragStart: (d) {
+                  final x = d.localPosition.dx;
+                  if ((x - startX).abs() < 16) {
+                    _dragging = _DragTarget.start;
+                  } else if ((x - endX).abs() < 16) {
+                    _dragging = _DragTarget.end;
+                  } else if (x >= startX && x <= endX) {
+                    _dragging = _DragTarget.range;
+                  }
+                },
+                onHorizontalDragUpdate: (d) {
+                  if (_dragging == null || trackW == 0) return;
+                  final dx = d.delta.dx / trackW;
+                  double s = widget.startFrac;
+                  double e = widget.endFrac;
+                  if (_dragging == _DragTarget.start) {
+                    s = _clampFrac(s + dx);
+                    if (s > e - 0.01) s = e - 0.01;
+                  } else if (_dragging == _DragTarget.end) {
+                    e = _clampFrac(e + dx);
+                    if (e < s + 0.01) e = s + 0.01;
+                  } else {
+                    final rangeW = e - s;
+                    s = _clampFrac(s + dx);
+                    e = _clampFrac(s + rangeW);
+                    if (e > 1.0) {
+                      e = 1.0;
+                      s = _clampFrac(e - rangeW);
+                    }
+                  }
+                  widget.onRangeChanged(s, e);
+                },
+                onHorizontalDragEnd: (_) => _dragging = null,
+                child: SizedBox(
+                  height: _barH,
+                  width: totalW,
+                  child: CustomPaint(
+                    painter: _RangeBarPainter(
+                      startFrac: widget.startFrac,
+                      endFrac: widget.endFrac,
+                      posFrac: posFrac,
+                      targetFrac: targetFrac,
+                      handleW: _handleW,
+                      isPlaying: widget.isPlaying,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+enum _DragTarget { start, end, range }
+
+class _RangeBarPainter extends CustomPainter {
+  final double startFrac;
+  final double endFrac;
+  final double posFrac;
+  final double targetFrac;
+  final double handleW;
+  final bool isPlaying;
+
+  _RangeBarPainter({
+    required this.startFrac,
+    required this.endFrac,
+    required this.posFrac,
+    required this.targetFrac,
+    required this.handleW,
+    required this.isPlaying,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final trackW = size.width - handleW * 2;
+    final trackY = size.height / 2;
+    final trackH = 6.0;
+
+    // background track
+    final bgPaint = Paint()..color = const Color(0xFF3A3A3A);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(handleW, trackY - trackH / 2, trackW, trackH),
+        const Radius.circular(3),
+      ),
+      bgPaint,
+    );
+
+    // target duration hint (semi-transparent)
+    final targetPaint = Paint()..color = const Color(0xFF5A3A7A);
+    final startX = handleW + startFrac * trackW;
+    final targetEndX = math.min(startX + targetFrac * trackW, handleW + trackW);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(startX, trackY - trackH / 2, targetEndX - startX, trackH),
+        const Radius.circular(3),
+      ),
+      targetPaint,
+    );
+
+    // selected range
+    final selPaint = Paint()..color = const Color(0xFF7C4DFF);
+    final endX = handleW + endFrac * trackW;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(startX, trackY - trackH / 2, endX - startX, trackH),
+        const Radius.circular(3),
+      ),
+      selPaint,
+    );
+
+    // handles
+    final handlePaint = Paint()..color = Colors.white;
+    final handleRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(startX - handleW / 2, trackY - 10, handleW, 20),
+      const Radius.circular(3),
+    );
+    canvas.drawRRect(handleRect, handlePaint);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(endX - handleW / 2, trackY - 10, handleW, 20),
+        const Radius.circular(3),
+      ),
+      handlePaint,
+    );
+
+    // play cursor
+    if (posFrac > 0) {
+      final cursorX = handleW + posFrac * trackW;
+      final cursorPaint = Paint()
+        ..color = Colors.amberAccent
+        ..strokeWidth = 2;
+      canvas.drawLine(
+        Offset(cursorX, trackY - 12),
+        Offset(cursorX, trackY + 12),
+        cursorPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RangeBarPainter old) =>
+      old.startFrac != startFrac ||
+      old.endFrac != endFrac ||
+      old.posFrac != posFrac ||
+      old.isPlaying != isPlaying;
 }
 
 class _SubtitlePanel extends StatefulWidget {
