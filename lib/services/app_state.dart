@@ -35,6 +35,7 @@ class AppState extends ChangeNotifier {
   static const _kSubtitleLanguage = 'subtitle_language';
   static const _kStabilizationEnabled = 'stabilization_enabled';
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
+  static const _kVideoRatio = 'video_ratio';
 
   final _nima = NimaScorer();
   final _aesthetic = AestheticScorer();
@@ -275,6 +276,9 @@ class AppState extends ChangeNotifier {
         _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
     _qualityFilterPercent =
         _prefs!.getDouble(_kQualityFilterPercent) ?? 1.0;
+    _videoRatio = _prefs!.containsKey(_kVideoRatio)
+        ? _prefs!.getDouble(_kVideoRatio)
+        : null;
     notifyListeners();
 
     if (_lastFolders.isNotEmpty) {
@@ -309,6 +313,11 @@ class AppState extends ChangeNotifier {
   double? get videoRatio => _videoRatio;
   void setVideoRatio(double? ratio) {
     _videoRatio = ratio;
+    if (ratio == null) {
+      _prefs?.remove(_kVideoRatio);
+    } else {
+      _prefs?.setDouble(_kVideoRatio, ratio);
+    }
     notifyListeners();
   }
 
