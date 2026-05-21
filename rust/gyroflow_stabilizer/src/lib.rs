@@ -143,7 +143,7 @@ fn run(
         let rgba = image::open(path)?.into_rgba8();
         let mut input = rgba.into_raw();
         input.extend_from_slice(&[0u8; 4]);
-        let mut output = vec![0u8; stride * height as usize];
+        let mut output = vec![0u8; stride * height as usize + 4];
         let timestamp_us = frame_to_us(i, fps);
 
         let mut buffers = Buffers {
