@@ -128,7 +128,8 @@ class WhisperTranscriber {
         '--output_format', 'srt',
         '--output_dir', outDir,
         '--temperature', '0',
-        '--no_speech_threshold', '0.6',
+        '--no_speech_threshold', '0.8',
+        '--compression_ratio_threshold', '1.8',
         '--condition_on_previous_text', 'False',
         if (forceCpu) ...['--device', 'cpu'] else ...['--device', 'cuda', '--compute_type', 'int8'],
       ];
@@ -140,8 +141,9 @@ class WhisperTranscriber {
       '--output_format', 'srt',
       '--output_dir', outDir,
       '--temperature', '0',
-      '--no_speech_threshold', '0.6',
-      '--logprob_threshold', '-0.5',
+      '--no_speech_threshold', '0.8',
+      '--logprob_threshold', '-0.3',
+      '--compression_ratio_threshold', '1.8',
       '--condition_on_previous_text', 'False',
       if (!forceCpu) ...['--device', 'cuda'],
     ];

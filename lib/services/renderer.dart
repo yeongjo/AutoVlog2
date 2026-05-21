@@ -212,14 +212,16 @@ class Renderer {
     final startSeconds = start.inMilliseconds / 1000.0;
     final seconds = dur.inMilliseconds / 1000.0;
     await _ffmpegWithEncoderFallback([
-      '-ss',
-      startSeconds.toStringAsFixed(3),
       '-i',
       input,
+      '-ss',
+      startSeconds.toStringAsFixed(3),
       '-t',
       seconds.toStringAsFixed(3),
       '-vf',
-      _fitFilter(aspectRatio, fitMode),
+      '${_fitFilter(aspectRatio, fitMode)},setpts=PTS-STARTPTS',
+      '-af',
+      'asetpts=PTS-STARTPTS',
       ...encoder.args,
       '-c:a',
       'aac',
