@@ -51,12 +51,26 @@ class EditDecision {
     );
     final reliableBeat = beatAnalysis?.isReliable == true ? beatAnalysis : null;
 
-    for (final clip in candidates) {
-      if (accumulated >= targetDuration) break;
+    final videoPool = candidates
+        .where((c) => c.item.type == MediaType.video)
+        .toList();
+    // Mirror the user's input ratio of videos to total clips in the output.
+    // e.g. 38 videos / 50 total → 76% video slots reserved.
+    final totalUsable = usable.length;
+    final inputVideoRatio = totalUsable > 0 ? videoPool.length / totalUsable : 0.0;
 
-      final remaining = targetDuration - accumulated;
-      if (remaining < minClipDuration) break;
+    final avgSlotMs = (videoPool.isNotEmpty ? maxClipDuration.inMilliseconds : 0) * inputVideoRatio
+        + photoDuration.inMilliseconds * (1 - inputVideoRatio);
+    final estimatedTotalClips = avgSlotMs > 0
+        ? (targetDuration.inMilliseconds / avgSlotMs).ceil()
+        : candidates.length;
+    final minVideoSlots = videoPool.isNotEmpty
+        ? (estimatedTotalClips * inputVideoRatio).round().clamp(1, videoPool.length)
+        : 0;
 
+    final reservedVideoPaths = videoPool.take(minVideoSlots).map((c) => c.item.path).toSet();
+
+    EditClip makeClip(ClipAnalysis clip, Duration remaining) {
       var desiredDuration = clip.item.type == MediaType.photo
           ? _photoQualityDuration(clip, minClipDuration, photoDuration)
           : _scoreBasedDuration(clip, minClipDuration, maxClipDuration);
@@ -80,20 +94,54 @@ class EditDecision {
       final start = clip.item.type == MediaType.video
           ? _highlightStartFor(clip, clipDuration)
           : Duration.zero;
-
-      clips.add(
-        EditClip(
-          analysis: clip,
-          start: start,
-          duration: clipDuration,
-          selectionReasons: _selectionReasons(
-            clip,
-            storyNeededPaths.contains(clip.item.path),
-          ),
+      return EditClip(
+        analysis: clip,
+        start: start,
+        duration: clipDuration,
+        selectionReasons: _selectionReasons(
+          clip,
+          storyNeededPaths.contains(clip.item.path),
         ),
       );
-      accumulated += clipDuration;
     }
+
+    final pickedPaths = <String>{};
+
+    // Pass 1: fill reserved video slots first (sorted by score, best first).
+    for (final clip in videoPool.take(minVideoSlots)) {
+      if (accumulated >= targetDuration) break;
+      final remaining = targetDuration - accumulated;
+      if (remaining < minClipDuration) break;
+      final ec = makeClip(clip, remaining);
+      clips.add(ec);
+      accumulated += ec.duration;
+      pickedPaths.add(clip.item.path);
+    }
+
+    // Pass 2: fill remaining time with candidates in story-score order,
+    // skipping already-picked reserved videos.
+    for (final clip in candidates) {
+      if (accumulated >= targetDuration) break;
+      if (pickedPaths.contains(clip.item.path)) continue;
+      // Skip non-reserved videos that are crowded out by reserved ones to
+      // avoid double-counting; non-reserved videos are still eligible here.
+      if (reservedVideoPaths.contains(clip.item.path)) continue;
+
+      final remaining = targetDuration - accumulated;
+      if (remaining < minClipDuration) break;
+      final ec = makeClip(clip, remaining);
+      clips.add(ec);
+      accumulated += ec.duration;
+      pickedPaths.add(clip.item.path);
+    }
+
+    // Re-sort clips into chronological (time-of-day) order.
+    clips.sort((a, b) {
+      final timeCmp = _timeOrder
+          .indexOf(a.analysis.timeOfDay)
+          .compareTo(_timeOrder.indexOf(b.analysis.timeOfDay));
+      return timeCmp;
+    });
 
     return EditPlan(clips: clips, story: story, targetDuration: accumulated);
   }
