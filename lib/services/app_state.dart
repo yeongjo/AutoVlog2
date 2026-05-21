@@ -34,7 +34,7 @@ class AppState extends ChangeNotifier {
 
   final _nima = NimaScorer();
   final _aesthetic = AestheticScorer();
-  late final MediaScanner _scanner;
+  MediaScanner? _scanner;
   final _analyzer = AiAnalyzer();
   final _analysisCache = AnalysisCache();
   final _extractor = FrameExtractor();
@@ -216,11 +216,13 @@ class AppState extends ChangeNotifier {
     await _aesthetic.init();
     // NIMA는 CLIP GPU가 없을 때만 로드 (CLIP이 더 정확하고 이미 VRAM 사용)
     if (!_aesthetic.hasClip) await _nima.init();
-    _scanner = MediaScanner(
-      nima: _nima.isAvailable ? _nima : null,
-      aesthetic: _aesthetic.isAvailable ? _aesthetic : null,
-    );
-    await _scanner.init();
+    if (_scanner == null) {
+      _scanner = MediaScanner(
+        nima: _nima.isAvailable ? _nima : null,
+        aesthetic: _aesthetic.isAvailable ? _aesthetic : null,
+      );
+      await _scanner!.init();
+    }
     _prefs = await SharedPreferences.getInstance();
     _lastFolders = _prefs!.getStringList(_kLastFolders) ?? [];
     _targetDuration = Duration(
@@ -297,7 +299,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      _baseScannedItems = await _scanner.scanFolders(
+      _baseScannedItems = await _scanner!.scanFolders(
         folderPaths,
         onProgress: (p, msg) {
           progress = p;
@@ -354,7 +356,7 @@ class AppState extends ChangeNotifier {
         progress = 0.0;
         notifyListeners();
 
-        scannedItems = await _scanner.scanFolders(
+        scannedItems = await _scanner!.scanFolders(
           folderPaths,
           onProgress: (p, msg) {
             progress = p;

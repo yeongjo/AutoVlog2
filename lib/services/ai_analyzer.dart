@@ -50,7 +50,7 @@ class AiAnalyzer {
 
     _ctx = LlamaContext.create(
       _model!,
-      const ContextParams(nCtx: 4096, nBatch: 512),
+      const ContextParams(nCtx: 8192, nBatch: 512),
     );
 
     _tokenizer = Tokenizer(_model!.vocab);
@@ -142,7 +142,10 @@ class AiAnalyzer {
     final userText = '$marker\n${_analyzePrompt!}';
     final prompt = _buildGemmaPrompt(userText);
 
+    final promptTokenCount = _tokenizer!.encode(prompt).length;
+    print('[AI] analyzeClip: ${item.name} | prompt tokens=$promptTokenCount | nCtx=${_ctx!.nCtx}');
     _clearSequence();
+    print('[AI] _clearSequence done');
     final buffer = await _generateWithMedia(prompt, [media], maxTokens: 512);
     final json = _extractJson(buffer);
     return ClipAnalysis.fromJson(json, item);
@@ -196,6 +199,7 @@ class AiAnalyzer {
     List<LlamaMedia> media, {
     int maxTokens = 256,
   }) async {
+    print('[AI] evalChunks start | nBatch=${_ctx!.nBatch} nCtx=${_ctx!.nCtx}');
     final nPast = _mmCtx!.evalChunks(
       llamaContext: _ctx!,
       prompt: prompt,
@@ -205,6 +209,7 @@ class AiAnalyzer {
       nBatch: _ctx!.nBatch,
       logitsLast: true,
     );
+    print('[AI] evalChunks done | nPast=$nPast');
 
     return _sampleAfterPrefill(
       initialPos: nPast,
