@@ -60,7 +60,7 @@ class StabilizerService {
         '"stabilization": {'
           '"fov": $fov, '
           '"adaptive_zoom_window": $adaptiveZoom, '
-          '"max_zoom": ${maxZoom.toStringAsFixed(1)}, '
+          '"max_zoom": ${(maxZoom / 100.0).toStringAsFixed(3)}, '
           '"lens_correction_amount": ${lensCorrection.toStringAsFixed(2)}, '
           '"frame_readout_time": ${rollingShutter.toStringAsFixed(2)}'
         '}'
