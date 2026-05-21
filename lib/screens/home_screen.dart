@@ -1970,25 +1970,13 @@ class _BgmRangeBarState extends State<_BgmRangeBar> {
                   double s = widget.startFrac;
                   double e = widget.endFrac;
                   if (_dragging == _DragTarget.start) {
-                    s = _clampFrac(s + dx);
-                    if (s > e - 0.01) s = e - 0.01;
+                    s = (s + dx).clamp(0.0, e - 0.01);
                   } else if (_dragging == _DragTarget.end) {
-                    final rangeW = e - s;
-                    e = _clampFrac(e + dx);
-                    if (e > 1.0) e = 1.0;
-                    s = _clampFrac(e - rangeW);
-                    if (s < 0.0) {
-                      s = 0.0;
-                      e = _clampFrac(s + rangeW);
-                    }
+                    e = (e + dx).clamp(s + 0.01, 1.0);
                   } else {
                     final rangeW = e - s;
-                    s = _clampFrac(s + dx);
-                    e = _clampFrac(s + rangeW);
-                    if (e > 1.0) {
-                      e = 1.0;
-                      s = _clampFrac(e - rangeW);
-                    }
+                    s = (s + dx).clamp(0.0, 1.0 - rangeW);
+                    e = s + rangeW;
                   }
                   widget.onRangeChanged(s, e);
                 },
