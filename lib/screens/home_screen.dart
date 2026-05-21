@@ -1973,8 +1973,14 @@ class _BgmRangeBarState extends State<_BgmRangeBar> {
                     s = _clampFrac(s + dx);
                     if (s > e - 0.01) s = e - 0.01;
                   } else if (_dragging == _DragTarget.end) {
+                    final rangeW = e - s;
                     e = _clampFrac(e + dx);
-                    if (e < s + 0.01) e = s + 0.01;
+                    if (e > 1.0) e = 1.0;
+                    s = _clampFrac(e - rangeW);
+                    if (s < 0.0) {
+                      s = 0.0;
+                      e = _clampFrac(s + rangeW);
+                    }
                   } else {
                     final rangeW = e - s;
                     s = _clampFrac(s + dx);
