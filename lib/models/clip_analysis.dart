@@ -73,6 +73,28 @@ class MediaItem {
   File get file => File(path);
   String get name => path.split(Platform.pathSeparator).last;
 
+  factory MediaItem.fromJson(Map<String, dynamic> json) => MediaItem(
+    path: json['path'] as String,
+    type: MediaType.values.firstWhere((e) => e.name == json['type']),
+    takenAt: json['takenAt'] != null ? DateTime.fromMillisecondsSinceEpoch(json['takenAt'] as int) : null,
+    duration: json['duration'] != null ? Duration(milliseconds: json['duration'] as int) : null,
+    selected: json['selected'] as bool? ?? true,
+    filterReason: json['filterReason'] as String?,
+    qualityScore: json['qualityScore'] != null ? (json['qualityScore'] as num).toDouble() : null,
+    pinned: json['pinned'] as bool? ?? false,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'path': path,
+    'type': type.name,
+    if (takenAt != null) 'takenAt': takenAt!.millisecondsSinceEpoch,
+    if (duration != null) 'duration': duration!.inMilliseconds,
+    'selected': selected,
+    if (filterReason != null) 'filterReason': filterReason,
+    if (qualityScore != null) 'qualityScore': qualityScore,
+    'pinned': pinned,
+  };
+
   MediaItem copyWith({
     String? path,
     MediaType? type,

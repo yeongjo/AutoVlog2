@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +16,7 @@ import '../services/whisper_transcriber.dart';
 import '../services/bpm_analyzer.dart';
 import '../services/nima_scorer.dart';
 import '../services/aesthetic_scorer.dart';
+import '../services/media_item_cache.dart';
 
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
@@ -45,6 +47,7 @@ class AppState extends ChangeNotifier {
   final _transcriber = WhisperTranscriber();
   final _decider = EditDecision();
   final _renderer = Renderer();
+  final _mediaItemCache = MediaItemCache();
   final modelManager = ModelManager();
 
   SharedPreferences? _prefs;
@@ -330,16 +333,30 @@ class AppState extends ChangeNotifier {
   Future<void> scanFolders(List<String> folderPaths) async {
     _lastFolders = folderPaths;
     _prefs?.setStringList(_kLastFolders, folderPaths);
-    status = AppStatus.scanning;
-    statusMessage = '사진 필터링 중...';
-    progress = 0.0;
     errorMessage = null;
-    scannedItems = [];
-    _baseScannedItems = [];
     analyses = [];
     editPlan = null;
     editPlanEditor = null;
     outputPath = null;
+
+    // 캐시 히트: 파일 목록/mtime이 동일하면 즉시 복원
+    final cached = await _mediaItemCache.load(folderPaths);
+    if (cached != null && cached.isNotEmpty) {
+      _baseScannedItems = cached;
+      _applyPersistedSelection();
+      _reapplyQualityFilter();
+      status = AppStatus.idle;
+      progress = 0.0;
+      statusMessage = '선택된 미디어 $selectedItemCount개';
+      notifyListeners();
+      return;
+    }
+
+    status = AppStatus.scanning;
+    statusMessage = '사진 필터링 중...';
+    progress = 0.0;
+    scannedItems = [];
+    _baseScannedItems = [];
     notifyListeners();
 
     try {
@@ -360,6 +377,7 @@ class AppState extends ChangeNotifier {
       progress = 0.0;
       statusMessage = '선택된 미디어 $selectedItemCount개';
       notifyListeners();
+      unawaited(_mediaItemCache.save(folderPaths, _baseScannedItems));
     } catch (e) {
       status = AppStatus.error;
       errorMessage = e.toString();
