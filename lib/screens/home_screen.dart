@@ -2254,17 +2254,17 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
     super.dispose();
   }
 
-  Future<void> _pickAndTest(double smoothness) async {
+  Future<void> _pickAndTest(double smoothness, StabilizationMethod method) async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.video,
       allowMultiple: false,
     );
     if (result == null || result.files.isEmpty) return;
     final path = result.files.first.path!;
-    await _runTest(path, smoothness);
+    await _runTest(path, smoothness, method);
   }
 
-  Future<void> _runTest(String path, double smoothness) async {
+  Future<void> _runTest(String path, double smoothness, StabilizationMethod method) async {
     setState(() {
       _isTesting = true;
       _testError = null;
@@ -2283,6 +2283,7 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
       final outPath = await StabilizerService().stabilize(
         path,
         smoothing: smoothness,
+        method: method,
         onProgress: (p) => setState(() => _testProgress = p),
       );
 
@@ -2366,7 +2367,42 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                 style: TextStyle(color: Colors.grey, fontSize: 11),
               ),
             ),
-            const SizedBox(height: 12),
+            const Divider(height: 16, color: Color(0xFF2A2A2A)),
+            Row(
+              children: [
+                const Text(
+                  '방식',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(width: 12),
+                ToggleButtons(
+                  isSelected: [
+                    state.stabilizationMethod == StabilizationMethod.vidstab,
+                    state.stabilizationMethod == StabilizationMethod.gyroflow,
+                  ],
+                  onPressed: (i) => state.setStabilizationMethod(
+                    i == 0 ? StabilizationMethod.vidstab : StabilizationMethod.gyroflow,
+                  ),
+                  borderRadius: BorderRadius.circular(8),
+                  selectedColor: Colors.white,
+                  fillColor: Colors.deepPurple,
+                  color: Colors.white54,
+                  constraints: const BoxConstraints(minHeight: 30, minWidth: 80),
+                  children: const [
+                    Text('vidstab', style: TextStyle(fontSize: 12)),
+                    Text('gyroflow', style: TextStyle(fontSize: 12)),
+                  ],
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 4, bottom: 8),
+              child: Text(
+                'vidstab: 빠름 · gyroflow: 느림(OpenCV 필요)',
+                style: TextStyle(color: Colors.grey, fontSize: 11),
+              ),
+            ),
+            const SizedBox(height: 4),
             _StabilizationTestSection(
               smoothness: state.stabilizationSmoothness,
               isTesting: _isTesting,
@@ -2377,9 +2413,9 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
               origPlayer: _origPlayer,
               stabPlayer: _stabPlayer,
               hasResult: _stabilizedVideoPath != null,
-              onPickVideo: () => _pickAndTest(state.stabilizationSmoothness),
+              onPickVideo: () => _pickAndTest(state.stabilizationSmoothness, state.stabilizationMethod),
               onRetest: _testVideoPath != null
-                  ? () => _runTest(_testVideoPath!, state.stabilizationSmoothness)
+                  ? () => _runTest(_testVideoPath!, state.stabilizationSmoothness, state.stabilizationMethod)
                   : null,
             ),
           ],

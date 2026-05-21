@@ -82,8 +82,10 @@ fn run(
     mgr.set_size(width as usize, height as usize);
     mgr.set_output_size(width as usize, height as usize);
 
-    // Optical flow method: 2 = DISmedium (good speed/quality balance)
-    mgr.set_of_method(2);
+    // Optical flow method: 0 = Akaze (pure Rust, no OpenCV required)
+    mgr.set_of_method(0);
+    // Pose estimation method: 1 = Almeida (pure Rust). Default 0 = FindEssentialMat requires OpenCV.
+    mgr.pose_estimator.pose_method.store(1, std::sync::atomic::Ordering::SeqCst);
 
     // Smoothing — index 0 = Gaussian. set_smoothing_param invalidates automatically.
     mgr.smoothing.write().set_current(0);
@@ -102,7 +104,7 @@ fn run(
         // Pad by 64 bytes so any such overread is safe regardless of alignment.
         let mut raw = rgba.into_raw();
         raw.extend_from_slice(&[0u8; 64]);
-        let gray = PoseEstimator::rgba_to_gray(width, height, stride as u32, &raw);
+        let gray = PoseEstimator::rgba_to_gray(width, height, width, &raw);
         let mut gray_raw = gray.into_raw();
         gray_raw.extend_from_slice(&[0u8; 64]);
         let gray_padded = image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(width, height, gray_raw)

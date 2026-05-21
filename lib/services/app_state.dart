@@ -11,6 +11,7 @@ import '../services/frame_extractor.dart';
 import '../services/media_scanner.dart';
 import '../services/audio_analyzer.dart';
 import '../services/renderer.dart';
+import '../services/stabilizer_service.dart';
 import '../services/motion_analyzer.dart';
 import '../services/whisper_transcriber.dart';
 import '../services/bpm_analyzer.dart';
@@ -35,6 +36,7 @@ class AppState extends ChangeNotifier {
   static const _kSubtitleLanguage = 'subtitle_language';
   static const _kStabilizationEnabled = 'stabilization_enabled';
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
+  static const _kStabilizationMethod = 'stabilization_method';
   static const _kVideoRatio = 'video_ratio';
 
   final _nima = NimaScorer();
@@ -153,6 +155,15 @@ class AppState extends ChangeNotifier {
 
   double _stabilizationSmoothness = 0.5;
   double get stabilizationSmoothness => _stabilizationSmoothness;
+
+  StabilizationMethod _stabilizationMethod = StabilizationMethod.vidstab;
+  StabilizationMethod get stabilizationMethod => _stabilizationMethod;
+  void setStabilizationMethod(StabilizationMethod value) {
+    _stabilizationMethod = value;
+    _prefs?.setString(_kStabilizationMethod, value.name);
+    notifyListeners();
+  }
+
   void setStabilizationSmoothness(double value) {
     _stabilizationSmoothness = value;
     _prefs?.setDouble(_kStabilizationSmoothness, value);
@@ -274,6 +285,11 @@ class AppState extends ChangeNotifier {
     _stabilizationEnabled = _prefs!.getBool(_kStabilizationEnabled) ?? false;
     _stabilizationSmoothness =
         _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
+    final methodName = _prefs!.getString(_kStabilizationMethod);
+    _stabilizationMethod = StabilizationMethod.values.firstWhere(
+      (m) => m.name == methodName,
+      orElse: () => StabilizationMethod.vidstab,
+    );
     _qualityFilterPercent =
         _prefs!.getDouble(_kQualityFilterPercent) ?? 1.0;
     _videoRatio = _prefs!.containsKey(_kVideoRatio)
@@ -721,6 +737,7 @@ class AppState extends ChangeNotifier {
         fitMode: renderFitMode,
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,
+        stabilizationMethod: _stabilizationMethod,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;
@@ -777,6 +794,7 @@ class AppState extends ChangeNotifier {
         fitMode: renderFitMode,
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,
+        stabilizationMethod: _stabilizationMethod,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;

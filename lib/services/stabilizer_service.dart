@@ -4,6 +4,8 @@ import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+enum StabilizationMethod { gyroflow, vidstab }
+
 // ── C FFI signatures ──────────────────────────────────────────────────────────
 
 typedef _StabilizeFramesNative = Int32 Function(
@@ -67,14 +69,19 @@ class StabilizerService {
   /// Stabilizes [inputVideoPath] and writes the stabilized video to a temp path.
   ///
   /// [smoothing] — 0.0 (aggressive/minimal crop) to 1.0 (very smooth/heavy crop).
+  /// [method] — gyroflow (Rust FFI) or vidstab (ffmpeg filter).
   /// [onProgress] — receives 0.0–1.0.
   ///
   /// Returns the path to the stabilized video, or throws on error.
   Future<String> stabilize(
     String inputVideoPath, {
     double smoothing = 0.5,
+    StabilizationMethod method = StabilizationMethod.gyroflow,
     void Function(double)? onProgress,
   }) async {
+    if (method == StabilizationMethod.vidstab) {
+      return _stabilizeVidstab(inputVideoPath, smoothing: smoothing, onProgress: onProgress);
+    }
     _ensureLoaded();
 
     final tmpBase = await getTemporaryDirectory();
@@ -186,6 +193,54 @@ class StabilizerService {
     if (result.exitCode != 0) {
       throw Exception('FFmpeg error: ${result.stderr}');
     }
+  }
+
+  Future<String> _stabilizeVidstab(
+    String inputVideoPath, {
+    double smoothing = 0.5,
+    void Function(double)? onProgress,
+  }) async {
+    final tmpBase = await getTemporaryDirectory();
+    final jobId = DateTime.now().millisecondsSinceEpoch;
+    final trfPath = p.join(tmpBase.path, 'vidstab_$jobId.trf');
+    final outputPath = p.join(
+      tmpBase.path,
+      'stabilized_${p.basenameWithoutExtension(inputVideoPath)}_$jobId.mp4',
+    );
+
+    // smoothing 0.0–1.0 → shakiness 1–10, smoothing 1–100
+    final shakiness = (smoothing * 9 + 1).round().clamp(1, 10);
+    final smoothFrames = (smoothing * 99 + 1).round().clamp(1, 100);
+    // crop zoom: 1–5% to compensate black borders
+    final zoom = (smoothing * 4 + 1).round().clamp(1, 5);
+
+    onProgress?.call(0.05);
+
+    // Pass 1: motion analysis
+    await _ffmpeg([
+      '-i', inputVideoPath,
+      '-vf', 'vidstabdetect=shakiness=$shakiness:accuracy=15:result=$trfPath',
+      '-f', 'null', '-',
+    ]);
+
+    onProgress?.call(0.6);
+
+    // Pass 2: stabilization
+    await _ffmpeg([
+      '-i', inputVideoPath,
+      '-vf', 'vidstabtransform=input=$trfPath:smoothing=$smoothFrames:zoom=$zoom:optzoom=0,unsharp=5:5:0.8:3:3:0.4',
+      '-map', '0:v',
+      '-map', '0:a?',
+      '-c:v', 'libx264',
+      '-c:a', 'aac',
+      '-pix_fmt', 'yuv420p',
+      '-y', outputPath,
+    ]);
+
+    onProgress?.call(1.0);
+
+    try { await File(trfPath).delete(); } catch (_) {}
+    return outputPath;
   }
 }
 
