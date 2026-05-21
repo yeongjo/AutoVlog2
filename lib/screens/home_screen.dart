@@ -2409,7 +2409,7 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
               const SizedBox(width: 6),
               const Expanded(
                 child: Text(
-                  '손떨림 보정 (Gyroflow)',
+                  '손떨림 보정',
                   style: TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
@@ -2471,12 +2471,10 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                   isSelected: [
                     state.stabilizationMethod == StabilizationMethod.vidstab,
                     state.stabilizationMethod == StabilizationMethod.gyroflowCli,
-                    state.stabilizationMethod == StabilizationMethod.gyroflow,
                   ],
                   onPressed: (i) => state.setStabilizationMethod(
                     i == 0 ? StabilizationMethod.vidstab
-                    : i == 1 ? StabilizationMethod.gyroflowCli
-                    : StabilizationMethod.gyroflow,
+                    : StabilizationMethod.gyroflowCli,
                   ),
                   borderRadius: BorderRadius.circular(8),
                   selectedColor: Colors.white,
@@ -2486,7 +2484,6 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                   children: const [
                     Text('vidstab', style: TextStyle(fontSize: 12)),
                     Text('gyroflow', style: TextStyle(fontSize: 12)),
-                    Text('gyroflow\n(legacy)', style: TextStyle(fontSize: 10)),
                   ],
                 ),
               ],
@@ -2494,12 +2491,11 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
             const Padding(
               padding: EdgeInsets.only(top: 4, bottom: 8),
               child: Text(
-                'vidstab: 빠름 · gyroflow: 내장자이로 · legacy: OpenCV필요',
+                'vidstab: 빠름 · gyroflow: 내장자이로 활용',
                 style: TextStyle(color: Colors.grey, fontSize: 11),
               ),
             ),
-            if (state.stabilizationMethod == StabilizationMethod.vidstab ||
-                state.stabilizationMethod == StabilizationMethod.gyroflowCli) ...[
+            ...[
               const Divider(height: 16, color: Color(0xFF2A2A2A)),
               Row(
                 children: [

@@ -105,15 +105,6 @@ foreach(_ort_dll onnxruntime.dll onnxruntime_providers_shared.dll)
   endif()
 endforeach()
 
-# gyroflow_stabilizer native library
-set(GYROFLOW_STABILIZER_DLL
-  "${CMAKE_CURRENT_SOURCE_DIR}/runner/gyroflow_stabilizer.dll")
-if(EXISTS "${GYROFLOW_STABILIZER_DLL}")
-  install(FILES "${GYROFLOW_STABILIZER_DLL}"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime)
-endif()
-
 set(LLAMA_CPP_DART_BIN_DIR
   "${CMAKE_CURRENT_SOURCE_DIR}/../../llama_cpp_dart/build/windows/bin")
 file(GLOB LLAMA_CPP_DART_LIBRARIES

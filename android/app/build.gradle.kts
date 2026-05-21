@@ -30,15 +30,7 @@ android {
         versionName = flutter.versionName
     }
 
-    sourceSets {
-        getByName("main") {
-            // gyroflow_stabilizer prebuilt .so files
-            // Run rust/gyroflow_stabilizer/build_android.sh to generate these
-            jniLibs.srcDirs("src/main/jniLibs")
-        }
-    }
-
-    buildTypes {
+buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
