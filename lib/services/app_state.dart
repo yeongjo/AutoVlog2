@@ -183,6 +183,20 @@ class AppState extends ChangeNotifier {
     }).toList();
   }
 
+  /// Resets XMP rating to 0 for all scanned photos.
+  Future<Map<String, String>> resetAllPhotoRatings() async {
+    final photos = scannedItems.where((e) => e.type == MediaType.photo).toList();
+    final errors = <String, String>{};
+    for (final item in photos) {
+      try {
+        await ExifRating.ratePhoto(item.path, 0);
+      } catch (e) {
+        errors[item.name] = e.toString();
+      }
+    }
+    return errors;
+  }
+
   /// Writes XMP rating=1 to all currently selected photos (and matching RAW sidecars).
   Future<Map<String, String>> rateSelectedPhotos() async {
     final photos = scannedItems

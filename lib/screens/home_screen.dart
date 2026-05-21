@@ -263,7 +263,13 @@ class _AutoSelectionPanel extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          _RateSelectedButton(selectedCount: state.selectedItemCount),
+          Row(
+            children: [
+              const _ResetAllRatingsButton(),
+              const SizedBox(width: 8),
+              Expanded(child: _RateSelectedButton(selectedCount: state.selectedItemCount)),
+            ],
+          ),
         ],
       ),
     );
@@ -320,6 +326,63 @@ class _RateSelectedButtonState extends State<_RateSelectedButton> {
               : '선택된 ${widget.selectedCount}개 사진에 별점 1개 추가',
           style: const TextStyle(fontSize: 13),
         ),
+      ),
+    );
+  }
+}
+
+class _ResetAllRatingsButton extends StatefulWidget {
+  const _ResetAllRatingsButton();
+
+  @override
+  State<_ResetAllRatingsButton> createState() => _ResetAllRatingsButtonState();
+}
+
+class _ResetAllRatingsButtonState extends State<_ResetAllRatingsButton> {
+  bool _loading = false;
+
+  Future<void> _reset() async {
+    final state = context.read<AppState>();
+    final photoCount = state.scannedItems
+        .where((e) => e.type == MediaType.photo)
+        .length;
+    if (photoCount == 0) return;
+    setState(() => _loading = true);
+    final errors = await state.resetAllPhotoRatings();
+    if (!mounted) return;
+    setState(() => _loading = false);
+
+    final msg = errors.isEmpty
+        ? '$photoCount개 사진 별점을 초기화했습니다.'
+        : '${photoCount - errors.length}개 성공, ${errors.length}개 실패';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final photoCount = state.scannedItems
+        .where((e) => e.type == MediaType.photo)
+        .length;
+    return OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: Colors.grey[400],
+        side: BorderSide(color: Colors.grey[600]!, width: 1),
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+      ),
+      onPressed: photoCount == 0 || _loading ? null : _reset,
+      icon: _loading
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.star_border, size: 16),
+      label: Text(
+        _loading ? '초기화 중...' : '별점 초기화',
+        style: const TextStyle(fontSize: 13),
       ),
     );
   }
