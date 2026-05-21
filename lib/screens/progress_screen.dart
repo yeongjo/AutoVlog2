@@ -74,7 +74,11 @@ class ProgressScreen extends StatelessWidget {
                   ),
                   if (state.status == AppStatus.analyzing && state.analyses.isNotEmpty) ...[
                     const SizedBox(height: 32),
-                    _AnalyzedClipsList(analyses: state.analyses),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: _AnalyzedClipsList(analyses: state.analyses),
+                      ),
+                    ),
                   ],
                 ],
               ],

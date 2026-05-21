@@ -12,6 +12,7 @@ import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
 import '../services/app_state.dart';
 import '../services/frame_extractor.dart';
+import '../services/whisper_transcriber.dart';
 import '../services/renderer.dart';
 import 'progress_screen.dart';
 
@@ -226,6 +227,10 @@ class _HomeScreenState extends State<HomeScreen> {
     if (action == _CacheAction.clipModel || action == _CacheAction.all) {
       final docs = await getApplicationDocumentsDirectory();
       bytes += await deleteDir(Directory(p.join(docs.path, 'models')));
+    }
+    if (action == _CacheAction.all) {
+      final appSupport = await getApplicationSupportDirectory();
+      bytes += await deleteDir(Directory(p.join(appSupport.path, 'analysis_cache')));
     }
 
     if (!ctx.mounted) return;
@@ -2198,12 +2203,49 @@ class _SubtitlePanel extends StatefulWidget {
 }
 
 class _SubtitlePanelState extends State<_SubtitlePanel> {
+  bool _testing = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<AppState>().checkWhisper();
     });
+  }
+
+  Future<void> _testSubtitle(AppState state) async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.video,
+      allowMultiple: false,
+    );
+    if (result == null || result.files.isEmpty) return;
+    final videoPath = result.files.single.path!;
+
+    setState(() => _testing = true);
+    List<SubtitleSegment> segments = [];
+    try {
+      final transcriber = WhisperTranscriber();
+      segments = await transcriber.transcribe(
+        videoPath,
+        language: state.subtitleLanguage,
+      );
+    } finally {
+      setState(() => _testing = false);
+    }
+
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1A1A1A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (_) => _SubtitlePreviewSheet(
+        videoPath: videoPath,
+        subtitles: segments,
+      ),
+    );
   }
 
   @override
@@ -2272,6 +2314,36 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
                   group: state.subtitleLanguage,
                   onTap: state.setSubtitleLanguage,
                 ),
+                const Spacer(),
+                _testing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.deepPurpleAccent,
+                        ),
+                      )
+                    : GestureDetector(
+                        onTap: () => _testSubtitle(state),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF2A2A2A),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: Colors.deepPurpleAccent, width: 1),
+                          ),
+                          child: const Text(
+                            '테스트',
+                            style: TextStyle(
+                              color: Colors.deepPurpleAccent,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
               ],
             ),
           ],
@@ -2864,4 +2936,219 @@ class _GfSlider extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _SubtitlePreviewSheet extends StatefulWidget {
+  final String videoPath;
+  final List<SubtitleSegment> subtitles;
+
+  const _SubtitlePreviewSheet({
+    required this.videoPath,
+    required this.subtitles,
+  });
+
+  @override
+  State<_SubtitlePreviewSheet> createState() => _SubtitlePreviewSheetState();
+}
+
+class _SubtitlePreviewSheetState extends State<_SubtitlePreviewSheet> {
+  late final Player _player;
+  late final VideoController _videoCtrl;
+  bool _initialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _player = Player();
+    _videoCtrl = VideoController(_player);
+    _initPlayer();
+  }
+
+  Future<void> _initPlayer() async {
+    await _player.open(Media(widget.videoPath), play: false);
+    if (mounted) {
+      setState(() => _initialized = true);
+      await _player.play();
+    }
+  }
+
+  @override
+  void dispose() {
+    _player.dispose();
+    super.dispose();
+  }
+
+  String? _currentSubtitle(Duration pos) {
+    for (final s in widget.subtitles) {
+      if (pos >= s.start && pos < s.end) return s.text;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = p.basename(widget.videoPath);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(
+              color: Colors.white24,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            name,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 8),
+          if (widget.subtitles.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                '인식된 자막이 없습니다.',
+                style: TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              ),
+            ),
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Stack(
+                alignment: Alignment.bottomCenter,
+                children: [
+                  _initialized
+                      ? Video(controller: _videoCtrl)
+                      : const ColoredBox(
+                          color: Colors.black,
+                          child: Center(
+                            child: CircularProgressIndicator(
+                                color: Colors.deepPurple),
+                          ),
+                        ),
+                  if (_initialized)
+                    StreamBuilder<Duration>(
+                      stream: _player.stream.position,
+                      builder: (_, snap) {
+                        final text = _currentSubtitle(snap.data ?? Duration.zero);
+                        if (text == null) return const SizedBox.shrink();
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              text,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                shadows: [
+                                  Shadow(
+                                    blurRadius: 3,
+                                    color: Colors.black,
+                                    offset: Offset(1, 1),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (_initialized)
+            StreamBuilder<bool>(
+              stream: _player.stream.playing,
+              builder: (_, snap) {
+                final playing = snap.data ?? false;
+                return IconButton(
+                  iconSize: 44,
+                  icon: Icon(
+                    playing
+                        ? Icons.pause_circle_filled
+                        : Icons.play_circle_filled,
+                    color: Colors.deepPurple,
+                  ),
+                  onPressed: () async {
+                    if (_player.state.playing) {
+                      await _player.pause();
+                    } else {
+                      await _player.play();
+                    }
+                  },
+                );
+              },
+            ),
+          const SizedBox(height: 8),
+          if (widget.subtitles.isNotEmpty) ...[
+            const Divider(color: Color(0xFF2A2A2A)),
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '인식된 자막',
+                style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold),
+              ),
+            ),
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 160),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: widget.subtitles.length,
+                itemBuilder: (_, i) {
+                  final s = widget.subtitles[i];
+                  final start =
+                      '${s.start.inMinutes}:${(s.start.inSeconds % 60).toString().padLeft(2, '0')}';
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          start,
+                          style: const TextStyle(
+                              color: Colors.deepPurpleAccent, fontSize: 11),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            s.text,
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

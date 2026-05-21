@@ -1,5 +1,5 @@
-import 'dart:developer' as dev;
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../models/clip_analysis.dart';
@@ -98,8 +98,9 @@ class Renderer {
         final clipDur = editClip.duration;
         String sourcePath = clip.item.path;
         final shakeScore = clip.shakeScore ?? 0.0;
-        if (stabilizationEnabled &&
-            shakeScore >= 0.35) {
+        debugPrint('[Renderer] clip $i | shakeScore=$shakeScore | stabilizationEnabled=$stabilizationEnabled | method=$stabilizationMethod');
+        if (stabilizationEnabled && shakeScore >= 0.35) {
+          debugPrint('[Renderer] clip $i → stabilizing: ${clip.item.path}');
           try {
             final stabProgress = i / plan.clips.length * 0.7;
             sourcePath = await _stabilizer.stabilize(
@@ -116,18 +117,17 @@ class Renderer {
                 '손떨림 보정 중 ${i + 1}/${plan.clips.length}',
               ),
             );
+            debugPrint('[Renderer] clip $i → stabilization OK: $sourcePath');
           } catch (e, st) {
-            dev.log(
-              '[Renderer] stabilization FAILED for clip $i (${clip.item.path}): $e\n$st',
-              name: 'Renderer',
-              level: 900,
-            );
+            debugPrint('[Renderer] clip $i → stabilization FAILED: $e\n$st');
             onProgress?.call(
               i / plan.clips.length * 0.7,
               '⚠️ 안정화 실패 (클립 ${i + 1}): 원본 사용',
             );
             sourcePath = clip.item.path;
           }
+        } else {
+          debugPrint('[Renderer] clip $i → skipped stabilization (enabled=$stabilizationEnabled, score=$shakeScore)');
         }
         await _trimVideo(
           sourcePath,
@@ -147,7 +147,10 @@ class Renderer {
     onProgress?.call(0.75, '영상 합치는 중...');
     final concatFile = p.join(tmpDir, 'concat.txt');
     final concatLines = segmentPaths
-        .map((s) => "file '${s.replaceAll("'", "'\\''")}'\n")
+        .map((s) {
+          final normalized = s.replaceAll(r'\', '/');
+          return "file '${normalized.replaceAll("'", "'\\''")}'\n";
+        })
         .join();
     await File(concatFile).writeAsString(concatLines);
 
@@ -245,7 +248,7 @@ class Renderer {
       '-vf',
       '${_fitFilter(aspectRatio, fitMode)},setpts=PTS-STARTPTS',
       '-af',
-      'asetpts=PTS-STARTPTS',
+      'aresample=async=1,asetpts=PTS-STARTPTS',
       ...encoder.args,
       '-c:a',
       'aac',

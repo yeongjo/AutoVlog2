@@ -665,7 +665,8 @@ class AppState extends ChangeNotifier {
         videoAnalyses.map((a) async {
           final needsAudio = a.audioHighlightStart == null;
           final needsMotion =
-              a.motionScore == null || a.shakeScore == null;
+              a.motionScore == null || a.shakeScore == null ||
+              (a.shakeScore == 0.0 && a.motionScore == 0.0);
 
           final results = await Future.wait([
             needsAudio
