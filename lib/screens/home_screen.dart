@@ -69,10 +69,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 24),
                 _AudioPanel(bgmStartController: _bgmStartController),
                 const SizedBox(height: 24),
-                const _SubtitlePanel(),
-                const SizedBox(height: 24),
-                const _StabilizationPanel(),
-                const SizedBox(height: 24),
                 _DurationSelector(
                   value: context.watch<AppState>().targetDuration,
                   onChange: (d) {
@@ -80,6 +76,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     setState(() {});
                   },
                 ),
+                const SizedBox(height: 24),
+                const _SubtitlePanel(),
+                const SizedBox(height: 24),
+                const _StabilizationPanel(),
                 const SizedBox(height: 24),
                 _AspectRatioSelector(
                   value: context.watch<AppState>().aspectRatio,
@@ -1614,6 +1614,7 @@ class _AudioPanelState extends State<_AudioPanel> {
   // range handles: fraction 0.0~1.0 of bgmDuration
   double _startFrac = 0.0;
   double _endFrac = 1.0;
+  Duration? _lastTargetDuration;
 
   @override
   void dispose() {
@@ -1703,6 +1704,22 @@ class _AudioPanelState extends State<_AudioPanel> {
         (_) => _loadBgm(state.bgmPath!, state),
       );
     }
+
+    if (_bgmDuration > Duration.zero &&
+        _lastTargetDuration != null &&
+        state.targetDuration != _lastTargetDuration) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final durSec = _bgmDuration.inSeconds.toDouble();
+        final targetSec = state.targetDuration.inSeconds.toDouble();
+        final newEnd = (_startFrac * durSec + targetSec) / durSec;
+        setState(() {
+          _endFrac = newEnd.clamp(_startFrac, 1.0);
+        });
+        _applyRange(state);
+      });
+    }
+    _lastTargetDuration = state.targetDuration;
 
     return _PanelShell(
       child: Column(
