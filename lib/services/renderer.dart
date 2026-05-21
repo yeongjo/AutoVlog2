@@ -90,7 +90,10 @@ class Renderer {
       } else {
         final clipDur = editClip.duration;
         String sourcePath = clip.item.path;
-        if (stabilizationEnabled && StabilizerService.isAvailable) {
+        final shakeScore = clip.shakeScore ?? 0.0;
+        if (stabilizationEnabled &&
+            StabilizerService.isAvailable &&
+            shakeScore >= 0.35) {
           try {
             final stabProgress = i / plan.clips.length * 0.7;
             sourcePath = await _stabilizer.stabilize(

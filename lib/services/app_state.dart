@@ -565,60 +565,70 @@ class AppState extends ChangeNotifier {
       await _aesthetic.init();
       if (!_aesthetic.hasClip) await _nima.init();
 
-      // 2b. Audio highlight detection for video clips
+      // 2b+2c. Audio highlight + motion score detection (parallel per clip)
       final videoAnalyses = analyses
           .where((a) => a.item.type == MediaType.video)
           .toList();
-      for (var i = 0; i < videoAnalyses.length; i++) {
-        final a = videoAnalyses[i];
-        statusMessage =
-            '오디오 분석 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
-        notifyListeners();
-        if (a.audioHighlightStart != null) continue;
-        final audioTs = await _audioAnalyzer.detectHighlight(a.item.path);
-        if (audioTs != null) {
-          final idx = analyses.indexOf(a);
-          analyses[idx] = a.copyWith(audioHighlightStart: audioTs);
-          await _analysisCache.write(
-            analyses[idx],
-            sampleOffsets: sampleOffsetsByPath[a.item.path] ?? const [],
-          );
-        }
-      }
 
-      // 2c. Motion score detection for video clips
-      for (var i = 0; i < videoAnalyses.length; i++) {
-        final a = videoAnalyses[i];
-        statusMessage =
-            '모션 분석 중 ${i + 1}/${videoAnalyses.length}: ${a.item.name}';
-        notifyListeners();
-        final currentIdx = analyses.indexWhere(
-          (x) => x.item.path == a.item.path,
-        );
-        if (currentIdx >= 0 &&
-            analyses[currentIdx].motionScore != null &&
-            analyses[currentIdx].shakeScore != null) {
-          continue;
+      statusMessage = '오디오/모션 분석 중...';
+      notifyListeners();
+
+      final audioResults = <String, Duration?>{};
+      final motionResults = <String, MotionAnalysis?>{};
+
+      await Future.wait(
+        videoAnalyses.map((a) async {
+          final needsAudio = a.audioHighlightStart == null;
+          final needsMotion =
+              a.motionScore == null || a.shakeScore == null;
+
+          final results = await Future.wait([
+            needsAudio
+                ? _audioAnalyzer.detectHighlight(a.item.path)
+                : Future.value(null),
+            needsMotion
+                ? _motionAnalyzer
+                    .analyze(a.item.path)
+                    .then<MotionAnalysis?>((r) => r)
+                    .catchError((_) => null)
+                : Future.value(null),
+          ]);
+
+          if (needsAudio) audioResults[a.item.path] = results[0] as Duration?;
+          if (needsMotion) motionResults[a.item.path] = results[1] as MotionAnalysis?;
+        }),
+      );
+
+      for (var i = 0; i < analyses.length; i++) {
+        final a = analyses[i];
+        if (a.item.type != MediaType.video) continue;
+
+        final audioTs = audioResults[a.item.path];
+        final motion = motionResults[a.item.path];
+
+        ClipAnalysis updated = a;
+        if (audioTs != null) {
+          updated = updated.copyWith(audioHighlightStart: audioTs);
         }
-        try {
-          final score = await _motionAnalyzer.analyze(a.item.path);
-          final idx = analyses.indexWhere((x) => x.item.path == a.item.path);
-          final aiScore = analyses[idx].score;
+        if (motion != null) {
+          final aiScore = updated.score;
           final videoQuality = ((aiScore / 10.0) * 0.6 +
-                  score.motionScore * 0.2 -
-                  score.shakeScore * 0.2)
+                  motion.motionScore * 0.2 -
+                  motion.shakeScore * 0.2)
               .clamp(0.0, 1.0);
-          analyses[idx] = analyses[idx].copyWith(
-            item: analyses[idx].item.copyWith(qualityScore: videoQuality),
-            motionScore: score.motionScore,
-            shakeScore: score.shakeScore,
+          updated = updated.copyWith(
+            item: updated.item.copyWith(qualityScore: videoQuality),
+            motionScore: motion.motionScore,
+            shakeScore: motion.shakeScore,
           );
+        }
+
+        if (!identical(updated, a)) {
+          analyses[i] = updated;
           await _analysisCache.write(
-            analyses[idx],
+            updated,
             sampleOffsets: sampleOffsetsByPath[a.item.path] ?? const [],
           );
-        } catch (_) {
-          // motionScore stays null → edit_decision falls back to score-only
         }
       }
 
