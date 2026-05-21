@@ -20,6 +20,7 @@ enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
 class AppState extends ChangeNotifier {
   static const _kLastFolders = 'last_folders';
+  static const _kDeselectedPaths = 'deselected_paths';
   static const _kQualityFilterPercent = 'quality_filter_percent';
   static const _kTargetDurationS = 'target_duration_s';
   static const _kAspectRatioIdx = 'aspect_ratio_idx';
@@ -353,6 +354,7 @@ class AppState extends ChangeNotifier {
       if (_baseScannedItems.isEmpty) {
         throw Exception('폴더에 사진/영상이 없습니다.');
       }
+      _applyPersistedSelection();
       _reapplyQualityFilter();
       status = AppStatus.idle;
       progress = 0.0;
@@ -376,7 +378,26 @@ class AppState extends ChangeNotifier {
             ? item.copyWith(selected: selected, clearFilterReason: selected)
             : item)
         .toList();
+    _saveDeselectedPaths();
     notifyListeners();
+  }
+
+  void _applyPersistedSelection() {
+    final deselected = (_prefs?.getStringList(_kDeselectedPaths) ?? []).toSet();
+    if (deselected.isEmpty) return;
+    _baseScannedItems = _baseScannedItems
+        .map((item) => deselected.contains(item.path)
+            ? item.copyWith(selected: false)
+            : item)
+        .toList();
+  }
+
+  void _saveDeselectedPaths() {
+    final deselected = _baseScannedItems
+        .where((item) => !item.selected && !item.pinned)
+        .map((item) => item.path)
+        .toList();
+    _prefs?.setStringList(_kDeselectedPaths, deselected);
   }
 
   void setItemPinned(String path, bool pinned) {
