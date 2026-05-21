@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -99,6 +100,32 @@ class StabilizerService {
     } finally {
       await File(tmpInput).delete().catchError((_) => File(tmpInput));
     }
+  }
+
+  /// Returns frame_readout_time (ms) auto-detected from video metadata by Gyroflow, or null.
+  Future<double?> readRollingShutter(String videoPath) async {
+    final exe = await _findGyroflowExe();
+    if (exe == null) return null;
+    try {
+      final tmpBase = await getTemporaryDirectory();
+      final jobId = DateTime.now().millisecondsSinceEpoch;
+      final tmpInput = p.join(tmpBase.path, 'gf_probe_$jobId${p.extension(videoPath)}');
+      await File(videoPath).copy(tmpInput);
+      final gfPath = '${p.withoutExtension(tmpInput)}.gyroflow';
+      try {
+        await Process.run(exe, [tmpInput, '--export-project', '1']);
+        final file = File(gfPath);
+        if (await file.exists()) {
+          final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+          await file.delete().catchError((_) => file);
+          final val = (json['stabilization'] as Map<String, dynamic>?)?['frame_readout_time'];
+          if (val != null) return (val as num).toDouble();
+        }
+      } finally {
+        await File(tmpInput).delete().catchError((_) => File(tmpInput));
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<String?> _findGyroflowExe() async {

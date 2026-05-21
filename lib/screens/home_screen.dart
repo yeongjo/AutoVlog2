@@ -2352,10 +2352,17 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
     );
     if (result == null || result.files.isEmpty) return;
     final path = result.files.first.path!;
+    if (method == StabilizationMethod.gyroflowCli) {
+      final rs = await StabilizerService().readRollingShutter(path);
+      if (rs != null && mounted) {
+        context.read<AppState>().setGfRollingShutter(rs);
+      }
+    }
     await _runTest(path, smoothness, method, cropBorders: cropBorders);
   }
 
   Future<void> _runTest(String path, double smoothness, StabilizationMethod method, {bool cropBorders = true}) async {
+    final appState = context.read<AppState>();
     setState(() {
       _isTesting = true;
       _testError = null;
@@ -2376,6 +2383,10 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
         smoothing: smoothness,
         method: method,
         cropBorders: cropBorders,
+        gfMaxZoom: appState.gfMaxZoom,
+        gfZoomWindow: appState.gfZoomWindow,
+        gfLensCorrection: appState.gfLensCorrection,
+        gfRollingShutter: appState.gfRollingShutter,
         onProgress: (p) => setState(() => _testProgress = p),
       );
 
