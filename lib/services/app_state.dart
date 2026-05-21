@@ -475,74 +475,89 @@ class AppState extends ChangeNotifier {
         }
       }
 
-      await loadModel();
-
-      for (var i = 0; i < selectedItems.length; i++) {
-        final item = selectedItems[i];
-        statusMessage =
-            'AI 분석 중 ${i + 1}/${selectedItems.length}: ${item.name}';
-        progress = i / selectedItems.length;
-        notifyListeners();
-
+      // 캐시 사전 확인 — 캐시 미스가 있을 때만 Gemma 로드
+      final samplesByPath = <String, List<FrameSample>>{};
+      final cachedAnalyses = <String, ClipAnalysis>{};
+      final needsAnalysis = <MediaItem>[];
+      for (final item in selectedItems) {
+        final List<FrameSample> samples;
         if (item.type == MediaType.video) {
-          final samples = item.duration == null
+          samples = item.duration == null
               ? <FrameSample>[]
               : await _extractor.extractSamples(item.path, item.duration!);
-          final sampleOffsets = samples.map((s) => s.offset).toList();
-          sampleOffsetsByPath[item.path] = sampleOffsets;
-          final cached = await _analysisCache.read(
-            item,
-            sampleOffsets: sampleOffsets,
-          );
-          if (cached != null) {
-            analyses.add(cached);
-            continue;
-          }
-          if (samples.isNotEmpty) {
-            final sampleAnalyses = <ClipAnalysis>[];
-            FrameSample? bestSample;
-
-            for (var j = 0; j < samples.length; j++) {
-              statusMessage =
-                  'AI 분석 중 ${i + 1}/${selectedItems.length}: ${item.name} (${j + 1}/${samples.length})';
-              notifyListeners();
-
-              final sample = samples[j];
-              final analysis = await _analyzer.analyzeClip(
-                item,
-                thumbnailPath: sample.path,
-              );
-              sampleAnalyses.add(analysis);
-              final bestScore = sampleAnalyses
-                  .map((a) => a.score)
-                  .reduce((a, b) => a > b ? a : b);
-              if (analysis.score >= bestScore) {
-                bestSample = sample;
-              }
-            }
-
-            final analysis = _mergeVideoSamples(
-              item,
-              sampleAnalyses,
-              samples,
-              bestSample!,
-            );
-            analyses.add(analysis);
-            await _analysisCache.write(analysis, sampleOffsets: sampleOffsets);
-            continue;
-          }
+        } else {
+          samples = const [];
         }
-
-        sampleOffsetsByPath[item.path] = const [];
-        final cached = await _analysisCache.read(item, sampleOffsets: const []);
+        samplesByPath[item.path] = samples;
+        final offsets = samples.map((s) => s.offset).toList();
+        sampleOffsetsByPath[item.path] = offsets;
+        final cached = await _analysisCache.read(item, sampleOffsets: offsets);
         if (cached != null) {
-          analyses.add(cached);
-          continue;
+          cachedAnalyses[item.path] = cached;
+        } else {
+          needsAnalysis.add(item);
         }
-        final analysis = await _analyzer.analyzeClip(item);
-        analysis.thumbnailPath = item.path;
-        analyses.add(analysis);
-        await _analysisCache.write(analysis, sampleOffsets: const []);
+      }
+
+      if (needsAnalysis.isNotEmpty) {
+        await loadModel();
+      }
+
+      final freshAnalyses = <String, ClipAnalysis>{};
+      for (var i = 0; i < needsAnalysis.length; i++) {
+        final item = needsAnalysis[i];
+        statusMessage =
+            'AI 분석 중 ${i + 1}/${needsAnalysis.length}: ${item.name}';
+        progress = i / needsAnalysis.length;
+        notifyListeners();
+
+        final samples = samplesByPath[item.path]!;
+        if (item.type == MediaType.video && samples.isNotEmpty) {
+          final sampleAnalyses = <ClipAnalysis>[];
+          FrameSample? bestSample;
+
+          for (var j = 0; j < samples.length; j++) {
+            statusMessage =
+                'AI 분석 중 ${i + 1}/${needsAnalysis.length}: ${item.name} (${j + 1}/${samples.length})';
+            notifyListeners();
+
+            final sample = samples[j];
+            final analysis = await _analyzer.analyzeClip(
+              item,
+              thumbnailPath: sample.path,
+            );
+            sampleAnalyses.add(analysis);
+            final bestScore = sampleAnalyses
+                .map((a) => a.score)
+                .reduce((a, b) => a > b ? a : b);
+            if (analysis.score >= bestScore) {
+              bestSample = sample;
+            }
+          }
+
+          final analysis = _mergeVideoSamples(
+            item,
+            sampleAnalyses,
+            samples,
+            bestSample!,
+          );
+          freshAnalyses[item.path] = analysis;
+          await _analysisCache.write(
+            analysis,
+            sampleOffsets: sampleOffsetsByPath[item.path]!,
+          );
+        } else {
+          final analysis = await _analyzer.analyzeClip(item);
+          analysis.thumbnailPath = item.path;
+          freshAnalyses[item.path] = analysis;
+          await _analysisCache.write(analysis, sampleOffsets: const []);
+        }
+      }
+
+      // selectedItems 순서 유지하며 analyses 조립
+      for (final item in selectedItems) {
+        final analysis = cachedAnalyses[item.path] ?? freshAnalyses[item.path];
+        if (analysis != null) analyses.add(analysis);
       }
 
       // AI 분석 완료 → Gemma 해제 후 aesthetic/nima 재초기화
