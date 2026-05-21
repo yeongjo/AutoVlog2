@@ -2731,31 +2731,33 @@ class _VideoControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        StreamBuilder<bool>(
-          stream: player.stream.playing,
-          builder: (context, snap) {
-            final playing = snap.data ?? false;
-            return IconButton(
-              icon: Icon(
-                playing ? Icons.pause : Icons.play_arrow,
-                color: Colors.white70,
-                size: 20,
-              ),
-              onPressed: () => playing ? player.pause() : player.play(),
-            );
-          },
-        ),
-        IconButton(
-          icon: const Icon(Icons.replay, color: Colors.white70, size: 20),
-          onPressed: () async {
-            await player.seek(Duration.zero);
-            await player.play();
-          },
-        ),
-      ],
+    return ClipRect(
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          StreamBuilder<bool>(
+            stream: player.stream.playing,
+            builder: (context, snap) {
+              final playing = snap.data ?? false;
+              return IconButton(
+                icon: Icon(
+                  playing ? Icons.pause : Icons.play_arrow,
+                  color: Colors.white70,
+                  size: 20,
+                ),
+                onPressed: () => playing ? player.pause() : player.play(),
+              );
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.replay, color: Colors.white70, size: 20),
+            onPressed: () async {
+              await player.seek(Duration.zero);
+              await player.play();
+            },
+          ),
+        ],
+      ),
     );
   }
 }

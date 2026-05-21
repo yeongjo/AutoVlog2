@@ -53,14 +53,16 @@ class StabilizerService {
     onProgress?.call(0.05);
 
     try {
-      final fov = (1.0 + (1.0 - smoothing) * 0.5).toStringAsFixed(2);
+      final zoomingAlgo = cropBorders ? 1 : 0; // 1=Dynamic zoom, 0=No zoom
       final adaptiveZoom = cropBorders ? zoomWindow.toStringAsFixed(1) : '0.0';
       final preset = '{'
         '"version": 2, '
         '"stabilization": {'
-          '"fov": $fov, '
+          '"fov": 1.0, '
+          '"zooming_algorithm": $zoomingAlgo, '
           '"adaptive_zoom_window": $adaptiveZoom, '
           '"max_zoom": ${(maxZoom / 100.0).toStringAsFixed(3)}, '
+          '"smoothing_params": [{"name": "time_constant", "value": ${smoothing.toStringAsFixed(3)}}], '
           '"lens_correction_amount": ${lensCorrection.toStringAsFixed(2)}, '
           '"frame_readout_time": ${rollingShutter.toStringAsFixed(2)}'
         '}'
