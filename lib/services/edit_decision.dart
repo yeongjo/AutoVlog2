@@ -38,6 +38,7 @@ class EditDecision {
     Duration minClipDuration = const Duration(seconds: 1),
     BeatAnalysis? beatAnalysis,
     double? bpm,
+    double? videoRatio, // null = auto (mirror input ratio)
   }) {
     final usable = sortUsable(analyses);
 
@@ -54,18 +55,19 @@ class EditDecision {
     final videoPool = candidates
         .where((c) => c.item.type == MediaType.video)
         .toList();
-    // Mirror the user's input ratio of videos to total clips in the output.
-    // e.g. 38 videos / 50 total → 76% video slots reserved.
+    // Use manual ratio if set, otherwise mirror the user's input ratio.
     final totalUsable = usable.length;
     final inputVideoRatio = totalUsable > 0 ? videoPool.length / totalUsable : 0.0;
+    final effectiveVideoRatio = videoRatio ?? inputVideoRatio;
 
-    final avgSlotMs = (videoPool.isNotEmpty ? maxClipDuration.inMilliseconds : 0) * inputVideoRatio
-        + photoDuration.inMilliseconds * (1 - inputVideoRatio);
+    final avgSlotMs =
+        (videoPool.isNotEmpty ? maxClipDuration.inMilliseconds : 0) * effectiveVideoRatio
+        + photoDuration.inMilliseconds * (1 - effectiveVideoRatio);
     final estimatedTotalClips = avgSlotMs > 0
         ? (targetDuration.inMilliseconds / avgSlotMs).ceil()
         : candidates.length;
     final minVideoSlots = videoPool.isNotEmpty
-        ? (estimatedTotalClips * inputVideoRatio).round().clamp(1, videoPool.length)
+        ? (estimatedTotalClips * effectiveVideoRatio).round().clamp(0, videoPool.length)
         : 0;
 
     final reservedVideoPaths = videoPool.take(minVideoSlots).map((c) => c.item.path).toSet();

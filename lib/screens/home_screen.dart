@@ -245,6 +245,15 @@ class _AutoSelectionPanel extends StatelessWidget {
             histogram: state.scoreHistogram,
             onChanged: (v) => context.read<AppState>().applyQualityFilter(v),
           ),
+          if (state.selectedVideoCount > 0 && state.selectedPhotoCount > 0) ...[
+            const SizedBox(height: 8),
+            _VideoPhotoRatioSlider(
+              videoCount: state.selectedVideoCount,
+              photoCount: state.selectedPhotoCount,
+              ratio: state.videoRatio,
+              onChanged: (v) => context.read<AppState>().setVideoRatio(v),
+            ),
+          ],
           const SizedBox(height: 10),
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 430),
@@ -311,6 +320,194 @@ class _RateSelectedButtonState extends State<_RateSelectedButton> {
               : '선택된 ${widget.selectedCount}개 사진에 별점 1개 추가',
           style: const TextStyle(fontSize: 13),
         ),
+      ),
+    );
+  }
+}
+
+class _VideoPhotoRatioSlider extends StatefulWidget {
+  final int videoCount;
+  final int photoCount;
+  final double? ratio; // null = auto
+  final ValueChanged<double?> onChanged;
+
+  const _VideoPhotoRatioSlider({
+    required this.videoCount,
+    required this.photoCount,
+    required this.ratio,
+    required this.onChanged,
+  });
+
+  @override
+  State<_VideoPhotoRatioSlider> createState() => _VideoPhotoRatioSliderState();
+}
+
+class _VideoPhotoRatioSliderState extends State<_VideoPhotoRatioSlider> {
+  late double _sliderValue;
+
+  static const _minVideoRatio = 0.0;
+  static const _maxVideoRatio = 1.0;
+  static const _divisions = 20;
+
+  double get _autoRatio =>
+      widget.videoCount / (widget.videoCount + widget.photoCount);
+
+  @override
+  void initState() {
+    super.initState();
+    _sliderValue = widget.ratio ?? _autoRatio;
+  }
+
+  @override
+  void didUpdateWidget(_VideoPhotoRatioSlider old) {
+    super.didUpdateWidget(old);
+    if (widget.ratio == null && old.ratio != null) {
+      _sliderValue = _autoRatio;
+    } else if (widget.ratio != null) {
+      _sliderValue = widget.ratio!;
+    }
+  }
+
+  /// Estimate output counts given a target duration of 60s,
+  /// avg video clip 6s, avg photo 3s.
+  (int photos, int videos) _estimateCounts(double videoRatio) {
+    const targetMs = 60000;
+    const avgVideoMs = 6000;
+    const avgPhotoMs = 3000;
+    final avgSlotMs =
+        avgVideoMs * videoRatio + avgPhotoMs * (1 - videoRatio);
+    if (avgSlotMs == 0) return (0, 0);
+    final total = (targetMs / avgSlotMs).round();
+    final videos = (total * videoRatio).round().clamp(0, widget.videoCount);
+    final photos = (total * (1 - videoRatio)).round().clamp(0, widget.photoCount);
+    return (photos, videos);
+  }
+
+  bool get _isAuto =>
+      (_sliderValue - _autoRatio).abs() < 0.5 / _divisions;
+
+  @override
+  Widget build(BuildContext context) {
+    final (previewPhotos, previewVideos) = _estimateCounts(_sliderValue);
+    final isAuto = _isAuto;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.photo_library_outlined,
+                size: 13, color: Colors.tealAccent),
+            const SizedBox(width: 6),
+            Text(
+              '영상/사진 비율${isAuto ? ' (자동)' : ''}',
+              style: const TextStyle(
+                color: Colors.tealAccent,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const Spacer(),
+            GestureDetector(
+              onTap: isAuto
+                  ? null
+                  : () {
+                      setState(() => _sliderValue = _autoRatio);
+                      widget.onChanged(null);
+                    },
+              child: Text(
+                '초기화',
+                style: TextStyle(
+                  color: isAuto ? Colors.grey[700] : Colors.tealAccent,
+                  fontSize: 10,
+                  decoration:
+                      isAuto ? null : TextDecoration.underline,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            _CountBadge(
+              icon: Icons.image_outlined,
+              count: previewPhotos,
+              total: widget.photoCount,
+              color: Colors.blueAccent,
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderThemeData(
+                  trackHeight: 3,
+                  thumbShape:
+                      const RoundSliderThumbShape(enabledThumbRadius: 6),
+                  overlayShape:
+                      const RoundSliderOverlayShape(overlayRadius: 12),
+                  activeTrackColor: Colors.tealAccent,
+                  inactiveTrackColor: const Color(0xFF2A2A2A),
+                  thumbColor: Colors.tealAccent,
+                  overlayColor: Colors.teal.withValues(alpha: 0.2),
+                ),
+                child: Slider(
+                  value: _sliderValue,
+                  min: _minVideoRatio,
+                  max: _maxVideoRatio,
+                  divisions: _divisions,
+                  onChanged: (v) {
+                    setState(() => _sliderValue = v);
+                    widget.onChanged(_isAuto ? null : v);
+                  },
+                ),
+              ),
+            ),
+            _CountBadge(
+              icon: Icons.videocam_outlined,
+              count: previewVideos,
+              total: widget.videoCount,
+              color: Colors.orangeAccent,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _CountBadge extends StatelessWidget {
+  final IconData icon;
+  final int count;
+  final int total;
+  final Color color;
+
+  const _CountBadge({
+    required this.icon,
+    required this.count,
+    required this.total,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 52,
+      child: Column(
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(height: 2),
+          Text(
+            '$count',
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          Text(
+            '/ $total',
+            style: TextStyle(color: Colors.grey[600], fontSize: 10),
+          ),
+        ],
       ),
     );
   }

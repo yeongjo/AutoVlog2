@@ -265,6 +265,21 @@ class AppState extends ChangeNotifier {
       scannedItems.where((item) => item.selected).length;
   int get excludedItemCount => scannedItems.length - selectedItemCount;
 
+  int get selectedVideoCount => scannedItems
+      .where((item) => item.selected && item.type == MediaType.video)
+      .length;
+  int get selectedPhotoCount => scannedItems
+      .where((item) => item.selected && item.type == MediaType.photo)
+      .length;
+
+  // null = auto (mirror input ratio), 0.0~1.0 = manual video fraction
+  double? _videoRatio;
+  double? get videoRatio => _videoRatio;
+  void setVideoRatio(double? ratio) {
+    _videoRatio = ratio;
+    notifyListeners();
+  }
+
   Future<void> loadModel() async {
     final modelPath = await modelManager.modelPath();
     final mmprojPath = await modelManager.mmprojPath();
@@ -587,6 +602,7 @@ class AppState extends ChangeNotifier {
         story: story,
         targetDuration: targetDuration,
         beatAnalysis: beatAnalysis,
+        videoRatio: _videoRatio,
       );
       editPlanEditor = EditPlanEditor.from(editPlan!);
 
