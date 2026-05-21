@@ -102,7 +102,11 @@ fn run(
         let mut raw = rgba.into_raw();
         raw.extend_from_slice(&[0u8; 4]);
         let gray = PoseEstimator::rgba_to_gray(width, height, stride as u32, &raw);
-        let gray_arc = Arc::new(gray);
+        let mut gray_raw = gray.into_raw();
+        gray_raw.extend_from_slice(&[0u8; 4]); // gyroflow-core off-by-one: reads 4 bytes past buffer end
+        let gray_padded = image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(width, height, gray_raw)
+            .ok_or("Failed to reconstruct gray buffer")?;
+        let gray_arc = Arc::new(gray_padded);
         let timestamp_us = frame_to_us(i, fps);
 
         mgr.pose_estimator.detect_features(i, timestamp_us, gray_arc, width, height, of_method);
