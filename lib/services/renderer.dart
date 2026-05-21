@@ -55,6 +55,7 @@ class Renderer {
     bool stabilizationEnabled = false,
     double stabilizationSmoothness = 0.5,
     StabilizationMethod stabilizationMethod = StabilizationMethod.vidstab,
+    bool stabilizationCropBorders = true,
     ProgressCallback? onProgress,
   }) async {
     onProgress?.call(0.0, '임시 파일 준비 중...');
@@ -101,6 +102,7 @@ class Renderer {
               clip.item.path,
               smoothing: stabilizationSmoothness,
               method: stabilizationMethod,
+              cropBorders: stabilizationCropBorders,
               onProgress: (p) => onProgress?.call(
                 stabProgress + p * 0.05,
                 '손떨림 보정 중 ${i + 1}/${plan.clips.length}',

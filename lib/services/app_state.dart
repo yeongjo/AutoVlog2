@@ -37,6 +37,7 @@ class AppState extends ChangeNotifier {
   static const _kStabilizationEnabled = 'stabilization_enabled';
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
   static const _kStabilizationMethod = 'stabilization_method';
+  static const _kStabilizationCropBorders = 'stabilization_crop_borders';
   static const _kVideoRatio = 'video_ratio';
 
   final _nima = NimaScorer();
@@ -170,6 +171,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _stabilizationCropBorders = true;
+  bool get stabilizationCropBorders => _stabilizationCropBorders;
+  void setStabilizationCropBorders(bool value) {
+    _stabilizationCropBorders = value;
+    _prefs?.setBool(_kStabilizationCropBorders, value);
+    notifyListeners();
+  }
+
   double _qualityFilterPercent = 1.0;
   double get qualityFilterPercent => _qualityFilterPercent;
 
@@ -290,6 +299,7 @@ class AppState extends ChangeNotifier {
       (m) => m.name == methodName,
       orElse: () => StabilizationMethod.vidstab,
     );
+    _stabilizationCropBorders = _prefs!.getBool(_kStabilizationCropBorders) ?? true;
     _qualityFilterPercent =
         _prefs!.getDouble(_kQualityFilterPercent) ?? 1.0;
     _videoRatio = _prefs!.containsKey(_kVideoRatio)
@@ -738,6 +748,7 @@ class AppState extends ChangeNotifier {
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,
         stabilizationMethod: _stabilizationMethod,
+        stabilizationCropBorders: _stabilizationCropBorders,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;
@@ -795,6 +806,7 @@ class AppState extends ChangeNotifier {
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,
         stabilizationMethod: _stabilizationMethod,
+        stabilizationCropBorders: _stabilizationCropBorders,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;

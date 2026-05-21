@@ -77,10 +77,11 @@ class StabilizerService {
     String inputVideoPath, {
     double smoothing = 0.5,
     StabilizationMethod method = StabilizationMethod.gyroflow,
+    bool cropBorders = true,
     void Function(double)? onProgress,
   }) async {
     if (method == StabilizationMethod.vidstab) {
-      return _stabilizeVidstab(inputVideoPath, smoothing: smoothing, onProgress: onProgress);
+      return _stabilizeVidstab(inputVideoPath, smoothing: smoothing, cropBorders: cropBorders, onProgress: onProgress);
     }
     _ensureLoaded();
 
@@ -188,8 +189,8 @@ class StabilizerService {
     return _VideoInfo(width, height, fps);
   }
 
-  Future<void> _ffmpeg(List<String> args) async {
-    final result = await Process.run('ffmpeg', args);
+  Future<void> _ffmpeg(List<String> args, {String? workingDirectory}) async {
+    final result = await Process.run('ffmpeg', args, workingDirectory: workingDirectory);
     if (result.exitCode != 0) {
       throw Exception('FFmpeg error: ${result.stderr}');
     }
@@ -198,11 +199,13 @@ class StabilizerService {
   Future<String> _stabilizeVidstab(
     String inputVideoPath, {
     double smoothing = 0.5,
+    bool cropBorders = true,
     void Function(double)? onProgress,
   }) async {
     final tmpBase = await getTemporaryDirectory();
     final jobId = DateTime.now().millisecondsSinceEpoch;
-    final trfPath = p.join(tmpBase.path, 'vidstab_$jobId.trf');
+    final trfName = 'vidstab_$jobId.trf';
+    final trfPath = p.join(tmpBase.path, trfName);
     final outputPath = p.join(
       tmpBase.path,
       'stabilized_${p.basenameWithoutExtension(inputVideoPath)}_$jobId.mp4',
@@ -211,31 +214,31 @@ class StabilizerService {
     // smoothing 0.0–1.0 → shakiness 1–10, smoothing 1–100
     final shakiness = (smoothing * 9 + 1).round().clamp(1, 10);
     final smoothFrames = (smoothing * 99 + 1).round().clamp(1, 100);
-    // crop zoom: 1–5% to compensate black borders
-    final zoom = (smoothing * 4 + 1).round().clamp(1, 5);
 
     onProgress?.call(0.05);
 
-    // Pass 1: motion analysis
+    // Pass 1: motion analysis — use filename only to avoid Windows drive-letter colon in filter string
     await _ffmpeg([
       '-i', inputVideoPath,
-      '-vf', 'vidstabdetect=shakiness=$shakiness:accuracy=15:result=$trfPath',
+      '-vf', 'vidstabdetect=shakiness=$shakiness:accuracy=15:result=$trfName',
       '-f', 'null', '-',
-    ]);
+    ], workingDirectory: tmpBase.path);
 
     onProgress?.call(0.6);
 
     // Pass 2: stabilization
     await _ffmpeg([
       '-i', inputVideoPath,
-      '-vf', 'vidstabtransform=input=$trfPath:smoothing=$smoothFrames:zoom=$zoom:optzoom=0,unsharp=5:5:0.8:3:3:0.4',
+      '-vf', cropBorders
+          ? 'vidstabtransform=input=$trfName:smoothing=$smoothFrames:optzoom=2,unsharp=5:5:0.8:3:3:0.4'
+          : 'vidstabtransform=input=$trfName:smoothing=$smoothFrames:zoom=0:optzoom=0,unsharp=5:5:0.8:3:3:0.4',
       '-map', '0:v',
       '-map', '0:a?',
       '-c:v', 'libx264',
       '-c:a', 'aac',
       '-pix_fmt', 'yuv420p',
       '-y', outputPath,
-    ]);
+    ], workingDirectory: tmpBase.path);
 
     onProgress?.call(1.0);
 

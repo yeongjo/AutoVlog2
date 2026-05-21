@@ -2254,17 +2254,17 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
     super.dispose();
   }
 
-  Future<void> _pickAndTest(double smoothness, StabilizationMethod method) async {
+  Future<void> _pickAndTest(double smoothness, StabilizationMethod method, {bool cropBorders = true}) async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.video,
       allowMultiple: false,
     );
     if (result == null || result.files.isEmpty) return;
     final path = result.files.first.path!;
-    await _runTest(path, smoothness, method);
+    await _runTest(path, smoothness, method, cropBorders: cropBorders);
   }
 
-  Future<void> _runTest(String path, double smoothness, StabilizationMethod method) async {
+  Future<void> _runTest(String path, double smoothness, StabilizationMethod method, {bool cropBorders = true}) async {
     setState(() {
       _isTesting = true;
       _testError = null;
@@ -2284,6 +2284,7 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
         path,
         smoothing: smoothness,
         method: method,
+        cropBorders: cropBorders,
         onProgress: (p) => setState(() => _testProgress = p),
       );
 
@@ -2402,6 +2403,32 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                 style: TextStyle(color: Colors.grey, fontSize: 11),
               ),
             ),
+            if (state.stabilizationMethod == StabilizationMethod.vidstab) ...[
+              const Divider(height: 16, color: Color(0xFF2A2A2A)),
+              Row(
+                children: [
+                  const Text(
+                    '테두리 크롭',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  const Spacer(),
+                  Switch(
+                    value: state.stabilizationCropBorders,
+                    onChanged: state.setStabilizationCropBorders,
+                    activeColor: Colors.deepPurple,
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  state.stabilizationCropBorders
+                      ? '켜짐: 검은 테두리 자동 크롭'
+                      : '꺼짐: 검은 테두리 그대로 표시',
+                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+              ),
+            ],
             const SizedBox(height: 4),
             _StabilizationTestSection(
               smoothness: state.stabilizationSmoothness,
@@ -2413,9 +2440,9 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
               origPlayer: _origPlayer,
               stabPlayer: _stabPlayer,
               hasResult: _stabilizedVideoPath != null,
-              onPickVideo: () => _pickAndTest(state.stabilizationSmoothness, state.stabilizationMethod),
+              onPickVideo: () => _pickAndTest(state.stabilizationSmoothness, state.stabilizationMethod, cropBorders: state.stabilizationCropBorders),
               onRetest: _testVideoPath != null
-                  ? () => _runTest(_testVideoPath!, state.stabilizationSmoothness, state.stabilizationMethod)
+                  ? () => _runTest(_testVideoPath!, state.stabilizationSmoothness, state.stabilizationMethod, cropBorders: state.stabilizationCropBorders)
                   : null,
             ),
           ],
