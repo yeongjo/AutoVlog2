@@ -2546,11 +2546,13 @@ class _StabilizationTestSection extends StatelessWidget {
                       style: TextStyle(color: Colors.white54, fontSize: 11),
                     ),
                     const SizedBox(height: 4),
-                    AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Video(controller: origCtrl!),
+                    ClipRect(
+                      child: AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Video(controller: origCtrl!),
+                        ),
                       ),
                     ),
                     _VideoControls(player: origPlayer!),
@@ -2567,11 +2569,13 @@ class _StabilizationTestSection extends StatelessWidget {
                         style: TextStyle(color: Colors.white54, fontSize: 11),
                       ),
                       const SizedBox(height: 4),
-                      AspectRatio(
-                        aspectRatio: 16 / 9,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Video(controller: stabCtrl!),
+                      ClipRect(
+                        child: AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Video(controller: stabCtrl!),
+                          ),
                         ),
                       ),
                       _VideoControls(player: stabPlayer!),
