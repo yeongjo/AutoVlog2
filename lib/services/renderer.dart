@@ -1,3 +1,4 @@
+import 'dart:developer' as dev;
 import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -115,7 +116,16 @@ class Renderer {
                 '손떨림 보정 중 ${i + 1}/${plan.clips.length}',
               ),
             );
-          } catch (e) {
+          } catch (e, st) {
+            dev.log(
+              '[Renderer] stabilization FAILED for clip $i (${clip.item.path}): $e\n$st',
+              name: 'Renderer',
+              level: 900,
+            );
+            onProgress?.call(
+              i / plan.clips.length * 0.7,
+              '⚠️ 안정화 실패 (클립 ${i + 1}): 원본 사용',
+            );
             sourcePath = clip.item.path;
           }
         }
@@ -226,10 +236,10 @@ class Renderer {
     final startSeconds = start.inMilliseconds / 1000.0;
     final seconds = dur.inMilliseconds / 1000.0;
     await _ffmpegWithEncoderFallback([
-      '-i',
-      input,
       '-ss',
       startSeconds.toStringAsFixed(3),
+      '-i',
+      input,
       '-t',
       seconds.toStringAsFixed(3),
       '-vf',
@@ -334,6 +344,8 @@ class Renderer {
       '192k',
       '-pix_fmt',
       'yuv420p',
+      '-r',
+      '30',
       '-movflags',
       '+faststart',
       '-shortest',

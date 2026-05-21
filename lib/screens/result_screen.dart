@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
 import '../services/app_state.dart';
@@ -50,8 +52,10 @@ class _ResultScreenState extends State<ResultScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Output path
+                // Output path + video player
                 if (outputPath != null) ...[
+                  _OutputVideoPlayer(path: outputPath),
+                  const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
@@ -392,5 +396,183 @@ class _Stat extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _OutputVideoPlayer extends StatefulWidget {
+  final String path;
+  const _OutputVideoPlayer({required this.path});
+
+  @override
+  State<_OutputVideoPlayer> createState() => _OutputVideoPlayerState();
+}
+
+class _OutputVideoPlayerState extends State<_OutputVideoPlayer> {
+  late final Player _player;
+  late final VideoController _ctrl;
+  bool _initialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _player = Player();
+    _ctrl = VideoController(_player);
+    _player
+        .open(Media(widget.path), play: false)
+        .then((_) {
+          if (mounted) setState(() => _initialized = true);
+        });
+  }
+
+  @override
+  void dispose() {
+    _player.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.black,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      clipBehavior: Clip.hardEdge,
+      child: AspectRatio(
+        aspectRatio: 16 / 9,
+        child: _initialized
+            ? Stack(
+                alignment: Alignment.bottomCenter,
+                children: [
+                  Video(controller: _ctrl),
+                  _PlayerControls(player: _player),
+                ],
+              )
+            : const Center(
+                child: CircularProgressIndicator(color: Colors.deepPurple),
+              ),
+      ),
+    );
+  }
+}
+
+class _PlayerControls extends StatelessWidget {
+  final Player player;
+  const _PlayerControls({required this.player});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.black54],
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 24, 12, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          StreamBuilder<Duration>(
+            stream: player.stream.position,
+            builder: (_, posSnap) {
+              return StreamBuilder<Duration?>(
+                stream: player.stream.duration,
+                builder: (_, durSnap) {
+                  final pos = posSnap.data ?? Duration.zero;
+                  final dur = durSnap.data ?? Duration.zero;
+                  final progress = dur.inMilliseconds > 0
+                      ? pos.inMilliseconds / dur.inMilliseconds
+                      : 0.0;
+                  return Column(
+                    children: [
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 2,
+                          thumbShape: const RoundSliderThumbShape(
+                            enabledThumbRadius: 6,
+                          ),
+                          overlayShape: SliderComponentShape.noOverlay,
+                        ),
+                        child: Slider(
+                          value: progress.clamp(0.0, 1.0),
+                          activeColor: Colors.deepPurple,
+                          inactiveColor: Colors.white24,
+                          onChanged: (v) {
+                            if (dur.inMilliseconds > 0) {
+                              player.seek(Duration(
+                                milliseconds:
+                                    (v * dur.inMilliseconds).round(),
+                              ));
+                            }
+                          },
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(_fmt(pos),
+                                style: const TextStyle(
+                                    color: Colors.white70, fontSize: 11)),
+                            Text(_fmt(dur),
+                                style: const TextStyle(
+                                    color: Colors.white70, fontSize: 11)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.replay_10, color: Colors.white70),
+                onPressed: () {
+                  final pos = player.state.position;
+                  player.seek(pos - const Duration(seconds: 10));
+                },
+              ),
+              StreamBuilder<bool>(
+                stream: player.stream.playing,
+                builder: (_, snap) {
+                  final playing = snap.data ?? false;
+                  return IconButton(
+                    iconSize: 40,
+                    icon: Icon(
+                      playing
+                          ? Icons.pause_circle_filled
+                          : Icons.play_circle_filled,
+                      color: Colors.deepPurple,
+                    ),
+                    onPressed: () =>
+                        playing ? player.pause() : player.play(),
+                  );
+                },
+              ),
+              IconButton(
+                icon: const Icon(Icons.forward_10, color: Colors.white70),
+                onPressed: () {
+                  final pos = player.state.position;
+                  player.seek(pos + const Duration(seconds: 10));
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _fmt(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 }

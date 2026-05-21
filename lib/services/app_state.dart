@@ -69,7 +69,14 @@ class AppState extends ChangeNotifier {
   List<MediaItem> scannedItems = [];
   List<ClipAnalysis> analyses = [];
   EditPlan? editPlan;
-  EditPlanEditor? editPlanEditor;
+  EditPlanEditor? _editPlanEditor;
+  EditPlanEditor? get editPlanEditor {
+    if (_editPlanEditor == null && editPlan != null) {
+      _editPlanEditor = EditPlanEditor.from(editPlan!);
+    }
+    return _editPlanEditor;
+  }
+  set editPlanEditor(EditPlanEditor? v) => _editPlanEditor = v;
   String? outputPath;
 
   List<String> _lastFolders = [];
