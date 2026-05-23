@@ -842,6 +842,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void updateSubtitle(int clipIndex, int subtitleIndex, SubtitleSegment updated) {
+    editPlanEditor?.updateSubtitle(clipIndex, subtitleIndex, updated);
+    notifyListeners();
+  }
+
   void beginRerender(EditPlan updatedPlan) {
     editPlan = updatedPlan;
     editPlanEditor = EditPlanEditor.from(updatedPlan);

@@ -131,9 +131,10 @@ class WhisperTranscriber {
         '--output_format', 'srt',
         '--output_dir', outDir,
         '--temperature', '0',
-        '--no_speech_threshold', '0.6',
+        '--no_speech_threshold', '0.8',
         '--compression_ratio_threshold', '2.4',
         '--condition_on_previous_text', 'False',
+        '--vad_filter', 'True',
         if (forceCpu) ...['--device', 'cpu'] else ...['--device', 'cuda', '--compute_type', 'int8'],
       ];
     }
@@ -144,7 +145,7 @@ class WhisperTranscriber {
       '--output_format', 'srt',
       '--output_dir', outDir,
       '--temperature', '0',
-      '--no_speech_threshold', '0.6',
+      '--no_speech_threshold', '0.8',
       '--compression_ratio_threshold', '2.4',
       '--condition_on_previous_text', 'False',
       if (!forceCpu) ...['--device', 'cuda'],
@@ -160,10 +161,10 @@ class WhisperTranscriber {
 
   /// Returns list of (startSec, endSec) speech segments, or null on ffmpeg error.
   Future<List<(double, double)>?> _detectSpeechSegments(String wavPath) async {
-    // -30dB threshold, merge gaps < 0.3s, min speech 0.5s
+    // -25dB threshold to suppress wind/ambient noise (louder than true silence)
     final result = await Process.run('ffmpeg', [
       '-i', wavPath,
-      '-af', 'silencedetect=noise=-30dB:duration=0.5',
+      '-af', 'silencedetect=noise=-25dB:duration=0.5',
       '-f', 'null', '-',
     ], stdoutEncoding: const SystemEncoding(), stderrEncoding: const SystemEncoding());
 

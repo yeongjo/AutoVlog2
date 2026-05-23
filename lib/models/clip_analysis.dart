@@ -6,18 +6,30 @@ class SubtitleSegment {
   final Duration start;
   final Duration end;
   final String text;
+  final bool enabled;
 
   const SubtitleSegment({
     required this.start,
     required this.end,
     required this.text,
+    this.enabled = true,
   });
+
+  SubtitleSegment copyWith({Duration? start, Duration? end, String? text, bool? enabled}) {
+    return SubtitleSegment(
+      start: start ?? this.start,
+      end: end ?? this.end,
+      text: text ?? this.text,
+      enabled: enabled ?? this.enabled,
+    );
+  }
 
   factory SubtitleSegment.fromJson(Map<String, dynamic> json) {
     return SubtitleSegment(
       start: Duration(milliseconds: (json['start_ms'] as num?)?.toInt() ?? 0),
       end: Duration(milliseconds: (json['end_ms'] as num?)?.toInt() ?? 0),
       text: json['text'] as String? ?? '',
+      enabled: json['enabled'] as bool? ?? true,
     );
   }
 
@@ -25,6 +37,7 @@ class SubtitleSegment {
     'start_ms': start.inMilliseconds,
     'end_ms': end.inMilliseconds,
     'text': text,
+    'enabled': enabled,
   };
 }
 
@@ -442,6 +455,18 @@ class EditPlanEditor {
 
   void trimClip(int index, Duration start, Duration duration) {
     clips[index] = clips[index].copyWith(start: start, duration: duration);
+  }
+
+  void updateSubtitle(int clipIndex, int subtitleIndex, SubtitleSegment updated) {
+    final clip = clips[clipIndex];
+    final subs = List<SubtitleSegment>.of(clip.analysis.subtitles);
+    subs[subtitleIndex] = updated;
+    clips[clipIndex] = EditClip(
+      analysis: clip.analysis.copyWith(subtitles: subs),
+      start: clip.start,
+      duration: clip.duration,
+      selectionReasons: clip.selectionReasons,
+    );
   }
 
   EditPlan toEditPlan() => EditPlan(

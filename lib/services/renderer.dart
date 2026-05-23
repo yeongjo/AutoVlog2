@@ -241,23 +241,26 @@ class Renderer {
   ) async {
     final startSeconds = start.inMilliseconds / 1000.0;
     final seconds = dur.inMilliseconds / 1000.0;
+    // Accurate seek (-ss after -i) avoids A/V desync from keyframe misalignment.
     await _ffmpegWithEncoderFallback([
-      '-ss',
-      startSeconds.toStringAsFixed(3),
       '-i',
       input,
+      '-ss',
+      startSeconds.toStringAsFixed(3),
       '-t',
       seconds.toStringAsFixed(3),
       '-vf',
       '${_fitFilter(aspectRatio, fitMode)},setpts=PTS-STARTPTS',
       '-af',
-      'aresample=async=1,asetpts=PTS-STARTPTS',
+      'aresample=async=1000,asetpts=PTS-STARTPTS',
       ...encoder.args,
       '-c:a',
       'aac',
       '-pix_fmt',
       'yuv420p',
       '-r',
+      '30',
+      '-g',
       '30',
       '-y',
       output,
@@ -369,19 +372,30 @@ class Renderer {
     var timeOffset = Duration.zero;
 
     for (final editClip in plan.clips) {
+      // Photos have no audio/subtitles.
+      if (editClip.analysis.item.type == MediaType.photo) {
+        timeOffset += editClip.duration;
+        continue;
+      }
+
       final subs = editClip.analysis.subtitles;
       final clipStart = editClip.start;
       final clipEnd = clipStart + editClip.duration;
 
       for (final seg in subs) {
+        if (!seg.enabled) continue;
         // Only include segments within the trimmed range
         if (seg.end <= clipStart || seg.start >= clipEnd) continue;
 
-        final globalStart = timeOffset + (seg.start - clipStart);
+        // Clamp globalStart so subtitles starting before clip trim don't bleed back.
+        final rawGlobalStart = timeOffset + (seg.start - clipStart);
+        final globalStart = rawGlobalStart < timeOffset ? timeOffset : rawGlobalStart;
         final rawEnd = timeOffset + (seg.end - clipStart);
         final globalEnd = rawEnd < timeOffset + editClip.duration
             ? rawEnd
             : timeOffset + editClip.duration;
+
+        if (globalEnd <= globalStart) continue;
 
         buffer.writeln(idx++);
         buffer.writeln(

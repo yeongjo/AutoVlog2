@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
@@ -46,6 +47,7 @@ class ClipEditorPanel extends StatelessWidget {
             return _ClipCard(
               key: ValueKey(editor.clips[i].analysis.item.path),
               clip: editor.clips[i],
+              clipIndex: i,
               chapterLabel: editor.chapterLabel(editor.clips[i]),
               canDelete: editor.clips.length > 1,
               onDelete: () => appState.removeClip(i),
@@ -79,6 +81,7 @@ class ClipEditorPanel extends StatelessWidget {
 
 class _ClipCard extends StatefulWidget {
   final EditClip clip;
+  final int clipIndex;
   final String? chapterLabel;
   final bool canDelete;
   final VoidCallback onDelete;
@@ -87,6 +90,7 @@ class _ClipCard extends StatefulWidget {
   const _ClipCard({
     super.key,
     required this.clip,
+    required this.clipIndex,
     this.chapterLabel,
     required this.canDelete,
     required this.onDelete,
@@ -99,6 +103,7 @@ class _ClipCard extends StatefulWidget {
 
 class _ClipCardState extends State<_ClipCard> {
   bool _expanded = false;
+  bool _subtitlesExpanded = false;
 
   @override
   Widget build(BuildContext context) {
@@ -181,6 +186,16 @@ class _ClipCardState extends State<_ClipCard> {
                     tooltip: '미리보기',
                     onPressed: () => _showPreview(context, clip),
                   ),
+                if (isVideo && clip.analysis.subtitles.isNotEmpty)
+                  IconButton(
+                    icon: Icon(
+                      Icons.subtitles,
+                      color: _subtitlesExpanded ? Colors.deepPurpleAccent : Colors.white38,
+                      size: 20,
+                    ),
+                    tooltip: '자막 편집',
+                    onPressed: () => setState(() => _subtitlesExpanded = !_subtitlesExpanded),
+                  ),
                 if (isVideo && totalDur != null)
                   IconButton(
                     icon: Icon(
@@ -203,6 +218,11 @@ class _ClipCardState extends State<_ClipCard> {
               ],
             ),
           ),
+          if (_subtitlesExpanded && isVideo && clip.analysis.subtitles.isNotEmpty)
+            _SubtitleEditor(
+              clip: clip,
+              clipIndex: widget.clipIndex,
+            ),
           if (_expanded && isVideo && totalDur != null)
             _TrimSlider(
               clip: clip,
@@ -607,6 +627,151 @@ class _Thumbnail extends StatelessWidget {
               color: Colors.white12,
               child: const Icon(Icons.image, color: Colors.white24, size: 20),
             ),
+    );
+  }
+}
+
+class _SubtitleEditor extends StatelessWidget {
+  final EditClip clip;
+  final int clipIndex;
+
+  const _SubtitleEditor({required this.clip, required this.clipIndex});
+
+  @override
+  Widget build(BuildContext context) {
+    final subs = clip.analysis.subtitles;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      decoration: BoxDecoration(
+        color: Colors.black26,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Text(
+              '자막 (${subs.where((s) => s.enabled).length}/${subs.length})',
+              style: TextStyle(color: Colors.grey[400], fontSize: 11, fontWeight: FontWeight.w600),
+            ),
+          ),
+          for (var i = 0; i < subs.length; i++)
+            _SubtitleRow(
+              seg: subs[i],
+              onToggle: () {
+                context.read<AppState>().updateSubtitle(
+                  clipIndex, i, subs[i].copyWith(enabled: !subs[i].enabled),
+                );
+              },
+              onEdit: () => _showEditDialog(context, i, subs[i]),
+            ),
+          const SizedBox(height: 4),
+        ],
+      ),
+    );
+  }
+
+  void _showEditDialog(BuildContext context, int subIndex, SubtitleSegment seg) {
+    final controller = TextEditingController(text: seg.text);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E1E),
+        title: const Text('자막 편집', style: TextStyle(color: Colors.white, fontSize: 15)),
+        content: TextField(
+          controller: controller,
+          style: const TextStyle(color: Colors.white),
+          maxLines: 3,
+          decoration: InputDecoration(
+            filled: true,
+            fillColor: Colors.white10,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+          ),
+          autofocus: true,
+          inputFormatters: [LengthLimitingTextInputFormatter(200)],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('취소', style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () {
+              final newText = controller.text.trim();
+              if (newText.isNotEmpty) {
+                context.read<AppState>().updateSubtitle(
+                  clipIndex, subIndex, seg.copyWith(text: newText),
+                );
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('저장', style: TextStyle(color: Colors.deepPurpleAccent)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SubtitleRow extends StatelessWidget {
+  final SubtitleSegment seg;
+  final VoidCallback onToggle;
+  final VoidCallback onEdit;
+
+  const _SubtitleRow({required this.seg, required this.onToggle, required this.onEdit});
+
+  String _fmtTime(Duration d) {
+    final s = d.inSeconds;
+    final ms = (d.inMilliseconds % 1000) ~/ 100;
+    return '$s.$ms초';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 36,
+            child: Text(
+              _fmtTime(seg.start),
+              style: TextStyle(color: Colors.grey[600], fontSize: 10),
+          ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              seg.text,
+              style: TextStyle(
+                color: seg.enabled ? Colors.white70 : Colors.white24,
+                fontSize: 12,
+                decoration: seg.enabled ? null : TextDecoration.lineThrough,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.edit, size: 16, color: Colors.white38),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: onEdit,
+          ),
+          IconButton(
+            icon: Icon(
+              seg.enabled ? Icons.visibility : Icons.visibility_off,
+              size: 16,
+              color: seg.enabled ? Colors.deepPurpleAccent : Colors.white24,
+            ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: onToggle,
+          ),
+        ],
+      ),
     );
   }
 }
