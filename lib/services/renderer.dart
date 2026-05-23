@@ -144,6 +144,7 @@ class Renderer {
     }
 
     // Step 2: Write concat list
+    debugPrint('[Renderer] plan.clips=${plan.clips.length}, segmentPaths=${segmentPaths.length}');
     if (segmentPaths.isEmpty) {
       throw Exception('렌더링할 클립이 없습니다. 클립이 선택되었는지 확인해 주세요.');
     }

@@ -658,6 +658,13 @@ class AppState extends ChangeNotifier {
         final analysis = cachedAnalyses[item.path] ?? freshAnalyses[item.path];
         if (analysis != null) analyses.add(analysis);
       }
+      debugPrint('[AppState] assembly: selectedItems=${selectedItems.length}, cached=${cachedAnalyses.length}, fresh=${freshAnalyses.length}, needsAnalysis=${needsAnalysis.length}, analyses=${analyses.length}');
+      if (analyses.isEmpty && selectedItems.isNotEmpty) {
+        final firstPath = selectedItems.first.path;
+        debugPrint('[AppState] assembly MISS: firstPath=$firstPath, inCached=${cachedAnalyses.containsKey(firstPath)}, inFresh=${freshAnalyses.containsKey(firstPath)}');
+        debugPrint('[AppState] cachedKeys sample: ${cachedAnalyses.keys.take(2).toList()}');
+        debugPrint('[AppState] freshKeys sample: ${freshAnalyses.keys.take(2).toList()}');
+      }
 
       // AI 분석 완료 → Gemma 해제 후 aesthetic/nima 재초기화
       _analyzer.dispose();
@@ -767,9 +774,11 @@ class AppState extends ChangeNotifier {
         );
       }
 
+      debugPrint('[AppState] planning: analyses.length=${analyses.length}');
       // generateStory parses clip_indices against this stable usable order,
       // then stores clip paths so later edit reordering does not move labels.
       final usable = _decider.sortUsable(analyses);
+      debugPrint('[AppState] planning: usable.length=${usable.length}');
       final story = await _analyzer.generateStory(usable);
       editPlan = _decider.decide(
         analyses: analyses,

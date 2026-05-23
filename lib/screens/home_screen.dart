@@ -2225,6 +2225,7 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
     List<SubtitleSegment> segments = [];
     try {
       final transcriber = WhisperTranscriber();
+      await transcriber.isAvailable();
       segments = await transcriber.transcribe(
         videoPath,
         language: state.subtitleLanguage,

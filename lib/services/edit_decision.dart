@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import '../models/clip_analysis.dart';
 import 'bpm_analyzer.dart';
 
@@ -19,8 +20,13 @@ class EditDecision {
   /// Pass this same list to AI story generation so clip_indices match.
   List<ClipAnalysis> sortUsable(List<ClipAnalysis> analyses) {
     var usable = analyses.where((a) => a.isUsable || a.item.pinned).toList();
+    debugPrint('[EditDecision] sortUsable: input=${analyses.length}, usable=${usable.length}');
+    for (final a in analyses.take(5)) {
+      debugPrint('[EditDecision]   ${a.item.name}: score=${a.score}, blurry=${a.isBlurry}, dark=${a.isDark}, shake=${a.shakeScore?.toStringAsFixed(2)}, isUsable=${a.isUsable}');
+    }
     // Fallback: if strict filter eliminates everything, use all clips sorted by score.
     if (usable.isEmpty && analyses.isNotEmpty) {
+      debugPrint('[EditDecision] sortUsable: ALL filtered out → fallback to full list');
       usable = List.of(analyses);
     }
     usable.sort((a, b) {
@@ -149,6 +155,7 @@ class EditDecision {
       return timeCmp;
     });
 
+    debugPrint('[EditDecision] decide: analyses=${analyses.length}, usable=${usable.length}, candidates=${candidates.length}, clips=${clips.length}, accumulated=${accumulated.inMilliseconds}ms');
     return EditPlan(clips: clips, story: story, targetDuration: accumulated);
   }
 

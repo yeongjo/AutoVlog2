@@ -11,6 +11,8 @@ class WhisperTranscriber {
   ];
 
   List<String>? _availableCmd;
+  bool _hasCuda = false;
+
   bool get _isFasterWhisper =>
       _availableCmd?.first == 'faster-whisper' ||
       (_availableCmd?.length == 3 && _availableCmd![2] == 'faster_whisper');
@@ -23,8 +25,9 @@ class WhisperTranscriber {
           ...candidate.skip(1),
           '--help',
         ]);
-        if (result.exitCode == 0 || result.exitCode == 1) {
+        if (result.exitCode == 0 || result.exitCode == 1 || result.exitCode == 2) {
           _availableCmd = candidate;
+          _hasCuda = await _checkCuda();
           return true;
         }
       } catch (_) {}
@@ -128,8 +131,8 @@ class WhisperTranscriber {
         '--output_format', 'srt',
         '--output_dir', outDir,
         '--temperature', '0',
-        '--no_speech_threshold', '0.8',
-        '--compression_ratio_threshold', '1.8',
+        '--no_speech_threshold', '0.6',
+        '--compression_ratio_threshold', '2.4',
         '--condition_on_previous_text', 'False',
         if (forceCpu) ...['--device', 'cpu'] else ...['--device', 'cuda', '--compute_type', 'int8'],
       ];
@@ -141,12 +144,18 @@ class WhisperTranscriber {
       '--output_format', 'srt',
       '--output_dir', outDir,
       '--temperature', '0',
-      '--no_speech_threshold', '0.8',
-      '--logprob_threshold', '-0.3',
-      '--compression_ratio_threshold', '1.8',
+      '--no_speech_threshold', '0.6',
+      '--compression_ratio_threshold', '2.4',
       '--condition_on_previous_text', 'False',
       if (!forceCpu) ...['--device', 'cuda'],
     ];
+  }
+
+  Future<bool> _checkCuda() async {
+    final result = await Process.run('python', [
+      '-c', 'import torch; print(torch.cuda.is_available())',
+    ]);
+    return result.exitCode == 0 && result.stdout.toString().trim() == 'True';
   }
 
   /// Returns list of (startSec, endSec) speech segments, or null on ffmpeg error.
