@@ -2720,6 +2720,43 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                 style: TextStyle(color: Colors.grey, fontSize: 11),
               ),
             ),
+            if (state.stabilizationMethod == StabilizationMethod.vidstab) ...[
+              const Divider(height: 16, color: Color(0xFF2A2A2A)),
+              Row(
+                children: [
+                  const Text(
+                    '적용 감도',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: state.stabilizationShakeThreshold,
+                      min: 0.0,
+                      max: 1.0,
+                      divisions: 20,
+                      activeColor: Colors.deepPurple,
+                      label: '${(state.stabilizationShakeThreshold * 100).toInt()}%',
+                      onChanged: state.setStabilizationShakeThreshold,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 32,
+                    child: Text(
+                      '${(state.stabilizationShakeThreshold * 100).toInt()}%',
+                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                      textAlign: TextAlign.right,
+                    ),
+                  ),
+                ],
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  '값이 낮을수록 흔들림이 적은 클립도 보정합니다.',
+                  style: TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+              ),
+            ],
             ...[
               const Divider(height: 16, color: Color(0xFF2A2A2A)),
               Row(

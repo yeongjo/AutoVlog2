@@ -57,6 +57,7 @@ class Renderer {
     double stabilizationSmoothness = 0.5,
     StabilizationMethod stabilizationMethod = StabilizationMethod.vidstab,
     bool stabilizationCropBorders = true,
+    double stabilizationShakeThreshold = 0.35,
     double gfMaxZoom = 130.0,
     double gfZoomWindow = 4.0,
     double gfLensCorrection = 1.0,
@@ -99,7 +100,7 @@ class Renderer {
         String sourcePath = clip.item.path;
         final shakeScore = clip.shakeScore ?? 0.0;
         debugPrint('[Renderer] clip $i | shakeScore=$shakeScore | stabilizationEnabled=$stabilizationEnabled | method=$stabilizationMethod');
-        if (stabilizationEnabled && shakeScore >= 0.35) {
+        if (stabilizationEnabled && (stabilizationMethod == StabilizationMethod.gyroflowCli || shakeScore >= stabilizationShakeThreshold)) {
           debugPrint('[Renderer] clip $i → stabilizing: ${clip.item.path}');
           try {
             final stabProgress = i / plan.clips.length * 0.7;

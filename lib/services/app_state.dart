@@ -44,6 +44,7 @@ class AppState extends ChangeNotifier {
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
   static const _kStabilizationMethod = 'stabilization_method';
   static const _kStabilizationCropBorders = 'stabilization_crop_borders';
+  static const _kStabilizationShakeThreshold = 'stabilization_shake_threshold';
   static const _kGfMaxZoom = 'gf_max_zoom';
   static const _kGfZoomWindow = 'gf_zoom_window';
   static const _kGfLensCorrection = 'gf_lens_correction';
@@ -263,6 +264,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  double _stabilizationShakeThreshold = 0.35;
+  double get stabilizationShakeThreshold => _stabilizationShakeThreshold;
+  void setStabilizationShakeThreshold(double value) {
+    _stabilizationShakeThreshold = value;
+    _prefs?.setDouble(_kStabilizationShakeThreshold, value);
+    notifyListeners();
+  }
+
   // Gyroflow CLI 고급 옵션
   double _gfMaxZoom = 130.0;
   double get gfMaxZoom => _gfMaxZoom;
@@ -407,6 +416,7 @@ class AppState extends ChangeNotifier {
       orElse: () => StabilizationMethod.vidstab,
     );
     _stabilizationCropBorders = _prefs!.getBool(_kStabilizationCropBorders) ?? true;
+    _stabilizationShakeThreshold = _prefs!.getDouble(_kStabilizationShakeThreshold) ?? 0.35;
     _gfMaxZoom = _prefs!.getDouble(_kGfMaxZoom) ?? 130.0;
     _gfZoomWindow = _prefs!.getDouble(_kGfZoomWindow) ?? 4.0;
     _gfLensCorrection = _prefs!.getDouble(_kGfLensCorrection) ?? 1.0;
@@ -921,6 +931,7 @@ class AppState extends ChangeNotifier {
         stabilizationSmoothness: _stabilizationSmoothness,
         stabilizationMethod: _stabilizationMethod,
         stabilizationCropBorders: _stabilizationCropBorders,
+        stabilizationShakeThreshold: _stabilizationShakeThreshold,
         gfMaxZoom: _gfMaxZoom,
         gfZoomWindow: _gfZoomWindow,
         gfLensCorrection: _gfLensCorrection,
@@ -988,6 +999,7 @@ class AppState extends ChangeNotifier {
         stabilizationSmoothness: _stabilizationSmoothness,
         stabilizationMethod: _stabilizationMethod,
         stabilizationCropBorders: _stabilizationCropBorders,
+        stabilizationShakeThreshold: _stabilizationShakeThreshold,
         gfMaxZoom: _gfMaxZoom,
         gfZoomWindow: _gfZoomWindow,
         gfLensCorrection: _gfLensCorrection,
