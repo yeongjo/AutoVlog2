@@ -13,7 +13,8 @@ class MediaScanner {
   static const _photoExts = {'.jpg', '.jpeg', '.png', '.heic', '.webp'};
   static const _videoExts = {'.mp4', '.mov', '.avi', '.mkv', '.m4v'};
   static const _blurThreshold = 80.0;
-  static const _burstGap = Duration(seconds: 3);
+  static const _burstGap = Duration(milliseconds: 1500);
+  static const _burstSimilarityThreshold = 15; // 해밍 거리, 중복(6)보다 느슨하게
 
   final NimaScorer? _nima;
   final AestheticScorer? _aesthetic;
@@ -313,7 +314,7 @@ class MediaScanner {
       filtered.add(item.copyWith(qualityScore: qualityScore));
     }
 
-    // Pass 3: burst grouping — 연속 촬영(3초 이내) 중 최고 품질만 선택
+    // Pass 3: burst grouping — 연속 촬영(1.5초 이내 + 시각 유사) 중 최고 품질만 선택
     final eligiblePhotos = filtered
         .where((e) =>
             e.type == MediaType.photo &&
@@ -329,6 +330,13 @@ class MediaScanner {
             .difference(eligiblePhotos[k - 1].takenAt!)
             .abs();
         if (gap > _burstGap) break;
+        // 시간 조건 통과 → 시각 유사도 추가 검증
+        final hashA = qualities[eligiblePhotos[k - 1].path]?.hash;
+        final hashB = qualities[eligiblePhotos[k].path]?.hash;
+        if (hashA != null && hashB != null &&
+            _hammingDistance(hashA, hashB) > _burstSimilarityThreshold) {
+          break;
+        }
         k++;
       }
       if (k - j > 1) {
