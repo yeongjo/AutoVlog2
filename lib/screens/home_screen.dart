@@ -2229,6 +2229,12 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
       segments = await transcriber.transcribe(
         videoPath,
         language: state.subtitleLanguage,
+        model: state.subtitleModel,
+        noSpeechThreshold: state.subtitleNoSpeechThreshold,
+        temperature: state.subtitleTemperature,
+        compressionRatioThreshold: state.subtitleCompressionRatio,
+        vadFilter: state.subtitleVadFilter,
+        silenceDb: state.subtitleSilenceDb,
       );
     } finally {
       setState(() => _testing = false);
@@ -2288,64 +2294,120 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             ),
           if (state.subtitleEnabled) ...[
             const Divider(height: 16, color: Color(0xFF2A2A2A)),
+            // 언어 + 테스트
             Row(
               children: [
-                const Text(
-                  '언어',
-                  style: TextStyle(color: Colors.white70, fontSize: 13),
-                ),
+                const Text('언어', style: TextStyle(color: Colors.white70, fontSize: 13)),
                 const SizedBox(width: 12),
-                _LangChip(
-                  label: '한국어',
-                  value: 'ko',
-                  group: state.subtitleLanguage,
-                  onTap: state.setSubtitleLanguage,
-                ),
+                _LangChip(label: '한국어', value: 'ko', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
                 const SizedBox(width: 6),
-                _LangChip(
-                  label: 'English',
-                  value: 'en',
-                  group: state.subtitleLanguage,
-                  onTap: state.setSubtitleLanguage,
-                ),
+                _LangChip(label: 'English', value: 'en', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
                 const SizedBox(width: 6),
-                _LangChip(
-                  label: '自動',
-                  value: 'auto',
-                  group: state.subtitleLanguage,
-                  onTap: state.setSubtitleLanguage,
-                ),
+                _LangChip(label: '自動', value: 'auto', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
                 const Spacer(),
                 _testing
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.deepPurpleAccent,
-                        ),
-                      )
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.deepPurpleAccent))
                     : GestureDetector(
                         onTap: () => _testSubtitle(state),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
                             color: const Color(0xFF2A2A2A),
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                                color: Colors.deepPurpleAccent, width: 1),
+                            border: Border.all(color: Colors.deepPurpleAccent, width: 1),
                           ),
-                          child: const Text(
-                            '테스트',
-                            style: TextStyle(
-                              color: Colors.deepPurpleAccent,
-                              fontSize: 12,
-                            ),
-                          ),
+                          child: const Text('테스트', style: TextStyle(color: Colors.deepPurpleAccent, fontSize: 12)),
                         ),
                       ),
               ],
+            ),
+            const SizedBox(height: 10),
+            // 모델 크기
+            Row(
+              children: [
+                const Text('모델', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const SizedBox(width: 12),
+                for (final m in ['tiny', 'base', 'small', 'medium', 'large']) ...[
+                  _LangChip(label: m, value: m, group: state.subtitleModel, onTap: state.setSubtitleModel),
+                  const SizedBox(width: 4),
+                ],
+              ],
+            ),
+            const SizedBox(height: 10),
+            // VAD 필터
+            Row(
+              children: [
+                const Expanded(child: Text('VAD 필터', style: TextStyle(color: Colors.white70, fontSize: 13))),
+                Switch(
+                  value: state.subtitleVadFilter,
+                  activeThumbColor: Colors.deepPurple,
+                  onChanged: state.setSubtitleVadFilter,
+                ),
+              ],
+            ),
+            // no_speech_threshold
+            _SubtitleSlider(
+              label: '비음성 임계값',
+              value: state.subtitleNoSpeechThreshold,
+              min: 0.1, max: 0.99, divisions: 18,
+              valueLabel: state.subtitleNoSpeechThreshold.toStringAsFixed(2),
+              onChanged: state.setSubtitleNoSpeechThreshold,
+              tooltip: '높을수록 음성 아닌 구간 필터 강화',
+            ),
+            // temperature
+            _SubtitleSlider(
+              label: 'Temperature',
+              value: state.subtitleTemperature,
+              min: 0.0, max: 1.0, divisions: 10,
+              valueLabel: state.subtitleTemperature.toStringAsFixed(1),
+              onChanged: state.setSubtitleTemperature,
+              tooltip: '0=결정론적, 높을수록 다양하나 오류↑',
+            ),
+            // compression_ratio_threshold
+            _SubtitleSlider(
+              label: '압축비 임계값',
+              value: state.subtitleCompressionRatio,
+              min: 1.0, max: 5.0, divisions: 16,
+              valueLabel: state.subtitleCompressionRatio.toStringAsFixed(1),
+              onChanged: state.setSubtitleCompressionRatio,
+              tooltip: '반복 텍스트 필터 강도 (낮을수록 엄격)',
+            ),
+            // silence dB
+            _SubtitleSlider(
+              label: '침묵 감지 (dB)',
+              value: state.subtitleSilenceDb,
+              min: -45.0, max: -10.0, divisions: 35,
+              valueLabel: '${state.subtitleSilenceDb.toStringAsFixed(0)}dB',
+              onChanged: state.setSubtitleSilenceDb,
+              tooltip: '배경소음 기준선 (높을수록 더 많이 침묵으로 인식)',
+            ),
+            const SizedBox(height: 4),
+            // 캐시 삭제
+            GestureDetector(
+              onTap: () async {
+                await state.clearSubtitleCache();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('자막 캐시가 삭제되었습니다.'), duration: Duration(seconds: 2)),
+                  );
+                }
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2A1A1A),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6), width: 1),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    Icon(Icons.delete_outline, size: 14, color: Colors.redAccent),
+                    SizedBox(width: 6),
+                    Text('자막 캐시 삭제', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                  ],
+                ),
+              ),
             ),
           ],
         ],
@@ -2385,6 +2447,63 @@ class _LangChip extends StatelessWidget {
             fontSize: 12,
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SubtitleSlider extends StatelessWidget {
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String valueLabel;
+  final ValueChanged<double> onChanged;
+  final String tooltip;
+
+  const _SubtitleSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.valueLabel,
+    required this.onChanged,
+    required this.tooltip,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12))),
+              Text(valueLabel, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 2,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+              activeTrackColor: Colors.deepPurpleAccent,
+              inactiveTrackColor: const Color(0xFF3A3A3A),
+              thumbColor: Colors.deepPurpleAccent,
+            ),
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+            ),
+          ),
+        ],
       ),
     );
   }

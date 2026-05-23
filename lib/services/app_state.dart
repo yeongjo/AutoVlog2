@@ -34,6 +34,12 @@ class AppState extends ChangeNotifier {
   static const _kKeepOriginalAudio = 'keep_original_audio';
   static const _kSubtitleEnabled = 'subtitle_enabled';
   static const _kSubtitleLanguage = 'subtitle_language';
+  static const _kSubtitleModel = 'subtitle_model';
+  static const _kSubtitleNoSpeechThreshold = 'subtitle_no_speech_threshold';
+  static const _kSubtitleTemperature = 'subtitle_temperature';
+  static const _kSubtitleCompressionRatio = 'subtitle_compression_ratio';
+  static const _kSubtitleVadFilter = 'subtitle_vad_filter';
+  static const _kSubtitleSilenceDb = 'subtitle_silence_db';
   static const _kStabilizationEnabled = 'stabilization_enabled';
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
   static const _kStabilizationMethod = 'stabilization_method';
@@ -154,6 +160,73 @@ class AppState extends ChangeNotifier {
   void setSubtitleLanguage(String value) {
     _subtitleLanguage = value;
     _prefs?.setString(_kSubtitleLanguage, value);
+    notifyListeners();
+  }
+
+  String _subtitleModel = 'base';
+  String get subtitleModel => _subtitleModel;
+  void setSubtitleModel(String value) {
+    _subtitleModel = value;
+    _prefs?.setString(_kSubtitleModel, value);
+    notifyListeners();
+  }
+
+  double _subtitleNoSpeechThreshold = 0.8;
+  double get subtitleNoSpeechThreshold => _subtitleNoSpeechThreshold;
+  void setSubtitleNoSpeechThreshold(double value) {
+    _subtitleNoSpeechThreshold = value;
+    _prefs?.setDouble(_kSubtitleNoSpeechThreshold, value);
+    notifyListeners();
+  }
+
+  double _subtitleTemperature = 0.0;
+  double get subtitleTemperature => _subtitleTemperature;
+  void setSubtitleTemperature(double value) {
+    _subtitleTemperature = value;
+    _prefs?.setDouble(_kSubtitleTemperature, value);
+    notifyListeners();
+  }
+
+  double _subtitleCompressionRatio = 2.4;
+  double get subtitleCompressionRatio => _subtitleCompressionRatio;
+  void setSubtitleCompressionRatio(double value) {
+    _subtitleCompressionRatio = value;
+    _prefs?.setDouble(_kSubtitleCompressionRatio, value);
+    notifyListeners();
+  }
+
+  bool _subtitleVadFilter = true;
+  bool get subtitleVadFilter => _subtitleVadFilter;
+  void setSubtitleVadFilter(bool value) {
+    _subtitleVadFilter = value;
+    _prefs?.setBool(_kSubtitleVadFilter, value);
+    notifyListeners();
+  }
+
+  double _subtitleSilenceDb = -25.0;
+  double get subtitleSilenceDb => _subtitleSilenceDb;
+  void setSubtitleSilenceDb(double value) {
+    _subtitleSilenceDb = value;
+    _prefs?.setDouble(_kSubtitleSilenceDb, value);
+    notifyListeners();
+  }
+
+  Future<void> clearSubtitleCache() async {
+    for (var i = 0; i < analyses.length; i++) {
+      if (analyses[i].subtitles.isEmpty) continue;
+      final cleared = analyses[i].copyWith(subtitles: []);
+      analyses[i] = cleared;
+    }
+    // Strip subtitles from analysis cache files on disk
+    final items = scannedItems.where((e) => e.type == MediaType.video).toList();
+    for (final item in items) {
+      final cached = await _analysisCache.read(item, sampleOffsets: const []);
+      if (cached == null) continue;
+      await _analysisCache.write(
+        cached.copyWith(subtitles: [], speechHighlight: null),
+        sampleOffsets: const [],
+      );
+    }
     notifyListeners();
   }
 
@@ -319,6 +392,12 @@ class AppState extends ChangeNotifier {
     _keepOriginalAudio = _prefs!.getBool(_kKeepOriginalAudio) ?? true;
     _subtitleEnabled = _prefs!.getBool(_kSubtitleEnabled) ?? false;
     _subtitleLanguage = _prefs!.getString(_kSubtitleLanguage) ?? 'ko';
+    _subtitleModel = _prefs!.getString(_kSubtitleModel) ?? 'base';
+    _subtitleNoSpeechThreshold = _prefs!.getDouble(_kSubtitleNoSpeechThreshold) ?? 0.8;
+    _subtitleTemperature = _prefs!.getDouble(_kSubtitleTemperature) ?? 0.0;
+    _subtitleCompressionRatio = _prefs!.getDouble(_kSubtitleCompressionRatio) ?? 2.4;
+    _subtitleVadFilter = _prefs!.getBool(_kSubtitleVadFilter) ?? true;
+    _subtitleSilenceDb = _prefs!.getDouble(_kSubtitleSilenceDb) ?? -25.0;
     _stabilizationEnabled = _prefs!.getBool(_kStabilizationEnabled) ?? false;
     _stabilizationSmoothness =
         _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
@@ -551,16 +630,36 @@ class AppState extends ChangeNotifier {
         final videoItems = selectedItems
             .where((item) => item.type == MediaType.video)
             .toList();
-        for (var i = 0; i < videoItems.length; i++) {
-          final item = videoItems[i];
-          statusMessage = '자막 생성 중 ${i + 1}/${videoItems.length}: ${item.name}';
-          progress = i / videoItems.length;
+        // Pre-check which clips already have subtitles cached
+        final cachedSubs = <String, List<SubtitleSegment>>{};
+        for (final item in videoItems) {
+          final c = await _analysisCache.read(item, sampleOffsets: const []);
+          if (c != null && c.subtitles.isNotEmpty) {
+            cachedSubs[item.path] = c.subtitles;
+          }
+        }
+        final needsTranscription = videoItems
+            .where((item) => !cachedSubs.containsKey(item.path))
+            .toList();
+        // Use cached subtitles directly
+        subtitlesByPath.addAll(cachedSubs);
+
+        for (var i = 0; i < needsTranscription.length; i++) {
+          final item = needsTranscription[i];
+          statusMessage = '자막 생성 중 ${i + 1}/${needsTranscription.length}: ${item.name}';
+          progress = i / needsTranscription.length;
           notifyListeners();
           final segments = await _transcriber.transcribe(
             item.path,
             language: _subtitleLanguage,
+            model: _subtitleModel,
+            noSpeechThreshold: _subtitleNoSpeechThreshold,
+            temperature: _subtitleTemperature,
+            compressionRatioThreshold: _subtitleCompressionRatio,
+            vadFilter: _subtitleVadFilter,
+            silenceDb: _subtitleSilenceDb,
             onProgress: (sub) {
-              progress = (i + sub) / videoItems.length;
+              progress = (i + sub) / needsTranscription.length;
               notifyListeners();
             },
           );

@@ -35,11 +35,15 @@ class WhisperTranscriber {
     return false;
   }
 
-  /// Transcribes [videoPath] and returns subtitle segments relative to clip start.
-  /// [onProgress] receives 0.0–1.0 as steps complete.
   Future<List<SubtitleSegment>> transcribe(
     String videoPath, {
     String language = 'ko',
+    String model = 'base',
+    double noSpeechThreshold = 0.8,
+    double temperature = 0.0,
+    double compressionRatioThreshold = 2.4,
+    bool vadFilter = true,
+    double silenceDb = -25.0,
     void Function(double)? onProgress,
   }) async {
     final cmd = _availableCmd;
@@ -62,7 +66,7 @@ class WhisperTranscriber {
     onProgress?.call(0.2);
 
     // Detect speech segments and build trimmed audio
-    final speechSegments = await _detectSpeechSegments(wavPath);
+    final speechSegments = await _detectSpeechSegments(wavPath, silenceDb: silenceDb);
     String whisperInput = wavPath;
     String? trimmedWavPath;
     if (speechSegments != null && speechSegments.isNotEmpty) {
@@ -73,7 +77,12 @@ class WhisperTranscriber {
     onProgress?.call(0.4);
 
     final srtBaseName = p.basenameWithoutExtension(whisperInput);
-    final args = _buildArgs(whisperInput, language, outDir);
+    final args = _buildArgs(whisperInput, language, outDir,
+        model: model,
+        noSpeechThreshold: noSpeechThreshold,
+        temperature: temperature,
+        compressionRatioThreshold: compressionRatioThreshold,
+        vadFilter: vadFilter);
     final result = await Process.run(cmd.first, [...cmd.skip(1), ...args]);
 
     List<SubtitleSegment> segments = [];
@@ -93,7 +102,13 @@ class WhisperTranscriber {
     } else if (_isFasterWhisper) {
       // CUDA may have OOM'd — retry on CPU
       onProgress?.call(0.6);
-      final cpuArgs = _buildArgs(whisperInput, language, outDir, forceCpu: true);
+      final cpuArgs = _buildArgs(whisperInput, language, outDir,
+          model: model,
+          noSpeechThreshold: noSpeechThreshold,
+          temperature: temperature,
+          compressionRatioThreshold: compressionRatioThreshold,
+          vadFilter: vadFilter,
+          forceCpu: true);
       final cpuResult = await Process.run(cmd.first, [...cmd.skip(1), ...cpuArgs]);
       if (cpuResult.exitCode == 0) {
         final srtPath = p.join(outDir, '$srtBaseName.srt');
@@ -122,19 +137,28 @@ class WhisperTranscriber {
     String audioPath,
     String language,
     String outDir, {
+    String model = 'base',
+    double noSpeechThreshold = 0.8,
+    double temperature = 0.0,
+    double compressionRatioThreshold = 2.4,
+    bool vadFilter = true,
     bool forceCpu = false,
   }) {
+    final tempStr = temperature.toStringAsFixed(2);
+    final noSpeechStr = noSpeechThreshold.toStringAsFixed(2);
+    final compStr = compressionRatioThreshold.toStringAsFixed(1);
     if (_isFasterWhisper) {
       return [
         audioPath,
         if (language != 'auto') ...['--language', language],
+        '--model', model,
         '--output_format', 'srt',
         '--output_dir', outDir,
-        '--temperature', '0',
-        '--no_speech_threshold', '0.8',
-        '--compression_ratio_threshold', '2.4',
+        '--temperature', tempStr,
+        '--no_speech_threshold', noSpeechStr,
+        '--compression_ratio_threshold', compStr,
         '--condition_on_previous_text', 'False',
-        '--vad_filter', 'True',
+        '--vad_filter', vadFilter ? 'True' : 'False',
         if (forceCpu) ...['--device', 'cpu'] else ...['--device', 'cuda', '--compute_type', 'int8'],
       ];
     }
@@ -142,11 +166,12 @@ class WhisperTranscriber {
     return [
       audioPath,
       if (language != 'auto') ...['--language', language],
+      '--model', model,
       '--output_format', 'srt',
       '--output_dir', outDir,
-      '--temperature', '0',
-      '--no_speech_threshold', '0.8',
-      '--compression_ratio_threshold', '2.4',
+      '--temperature', tempStr,
+      '--no_speech_threshold', noSpeechStr,
+      '--compression_ratio_threshold', compStr,
       '--condition_on_previous_text', 'False',
       if (!forceCpu) ...['--device', 'cuda'],
     ];
@@ -159,12 +184,11 @@ class WhisperTranscriber {
     return result.exitCode == 0 && result.stdout.toString().trim() == 'True';
   }
 
-  /// Returns list of (startSec, endSec) speech segments, or null on ffmpeg error.
-  Future<List<(double, double)>?> _detectSpeechSegments(String wavPath) async {
-    // -25dB threshold to suppress wind/ambient noise (louder than true silence)
+  Future<List<(double, double)>?> _detectSpeechSegments(String wavPath, {double silenceDb = -25.0}) async {
+    final dbStr = silenceDb.toStringAsFixed(0);
     final result = await Process.run('ffmpeg', [
       '-i', wavPath,
-      '-af', 'silencedetect=noise=-25dB:duration=0.5',
+      '-af', 'silencedetect=noise=${dbStr}dB:duration=0.5',
       '-f', 'null', '-',
     ], stdoutEncoding: const SystemEncoding(), stderrEncoding: const SystemEncoding());
 
