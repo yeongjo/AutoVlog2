@@ -400,6 +400,12 @@ class AppState extends ChangeNotifier {
   Future<void> scanFolders(List<String> folderPaths) async {
     _lastFolders = folderPaths;
     _prefs?.setStringList(_kLastFolders, folderPaths);
+    // 파이프라인 실행 중에는 상태 리셋 금지 (race condition 방지)
+    if (status == AppStatus.analyzing ||
+        status == AppStatus.planning ||
+        status == AppStatus.rendering) {
+      return;
+    }
     errorMessage = null;
     analyses = [];
     editPlan = null;
@@ -498,6 +504,7 @@ class AppState extends ChangeNotifier {
   Future<void> runPipeline(List<String> folderPaths) async {
     try {
       errorMessage = null;
+      debugPrint('[AppState] runPipeline START: scannedItems=${scannedItems.length}, selected=$selectedItemCount');
 
       if (scannedItems.isEmpty) {
         status = AppStatus.scanning;
@@ -521,6 +528,7 @@ class AppState extends ChangeNotifier {
       final selectedItems = scannedItems
           .where((item) => item.selected)
           .toList();
+      debugPrint('[AppState] selectedItems=${selectedItems.length}');
       if (selectedItems.isEmpty) {
         throw Exception('선택된 사진/영상이 없습니다.');
       }
@@ -657,13 +665,6 @@ class AppState extends ChangeNotifier {
       for (final item in selectedItems) {
         final analysis = cachedAnalyses[item.path] ?? freshAnalyses[item.path];
         if (analysis != null) analyses.add(analysis);
-      }
-      debugPrint('[AppState] assembly: selectedItems=${selectedItems.length}, cached=${cachedAnalyses.length}, fresh=${freshAnalyses.length}, needsAnalysis=${needsAnalysis.length}, analyses=${analyses.length}');
-      if (analyses.isEmpty && selectedItems.isNotEmpty) {
-        final firstPath = selectedItems.first.path;
-        debugPrint('[AppState] assembly MISS: firstPath=$firstPath, inCached=${cachedAnalyses.containsKey(firstPath)}, inFresh=${freshAnalyses.containsKey(firstPath)}');
-        debugPrint('[AppState] cachedKeys sample: ${cachedAnalyses.keys.take(2).toList()}');
-        debugPrint('[AppState] freshKeys sample: ${freshAnalyses.keys.take(2).toList()}');
       }
 
       // AI 분석 완료 → Gemma 해제 후 aesthetic/nima 재초기화
