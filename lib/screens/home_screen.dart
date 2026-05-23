@@ -787,14 +787,36 @@ class _ScoreHistogram extends StatelessWidget {
 
 class _DateHeader extends StatelessWidget {
   final String label;
-  const _DateHeader({required this.label});
+  final List<MediaItem> items;
+  const _DateHeader({required this.label, required this.items});
 
   @override
   Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final allSelected = items.every((item) => item.selected);
+    final anySelected = items.any((item) => item.selected);
+
     return Padding(
       padding: const EdgeInsets.only(top: 10, bottom: 4),
       child: Row(
         children: [
+          SizedBox(
+            width: 18,
+            height: 18,
+            child: Checkbox(
+              value: allSelected ? true : (anySelected ? null : false),
+              tristate: true,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              activeColor: Colors.deepPurpleAccent,
+              checkColor: Colors.white,
+              side: const BorderSide(color: Colors.deepPurpleAccent, width: 1.5),
+              onChanged: (_) {
+                final paths = items.map((i) => i.path).toList();
+                state.setGroupSelected(paths, !allSelected);
+              },
+            ),
+          ),
+          const SizedBox(width: 6),
           const Icon(
             Icons.calendar_today,
             size: 12,
@@ -834,7 +856,7 @@ class _MediaScrollView extends StatelessWidget {
     for (final entry in groupedItems.entries) {
       slivers.add(
         SliverToBoxAdapter(
-          child: _DateHeader(label: dateLabel(entry.key)),
+          child: _DateHeader(label: dateLabel(entry.key), items: entry.value),
         ),
       );
       slivers.add(

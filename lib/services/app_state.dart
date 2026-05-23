@@ -537,6 +537,22 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void setGroupSelected(List<String> paths, bool selected) {
+    final pathSet = paths.toSet();
+    _baseScannedItems = _baseScannedItems
+        .map((item) => pathSet.contains(item.path)
+            ? item.copyWith(selected: selected, clearFilterReason: selected)
+            : item)
+        .toList();
+    scannedItems = scannedItems
+        .map((item) => pathSet.contains(item.path)
+            ? item.copyWith(selected: selected, clearFilterReason: selected)
+            : item)
+        .toList();
+    _saveDeselectedPaths();
+    notifyListeners();
+  }
+
   void setItemSelected(String path, bool selected) {
     _baseScannedItems = _baseScannedItems
         .map((item) => item.path == path
