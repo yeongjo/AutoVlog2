@@ -58,11 +58,12 @@ class MediaScanner {
 
       if (_photoExts.contains(ext)) {
         final stat = await entity.stat();
+        final exifDate = await _readExifDate(entity.path);
         items.add(
           MediaItem(
             path: entity.path,
             type: MediaType.photo,
-            takenAt: stat.modified,
+            takenAt: exifDate ?? stat.modified,
           ),
         );
       } else if (_videoExts.contains(ext)) {
@@ -444,6 +445,24 @@ class MediaScanner {
 
   double _luma(img.Pixel pixel) {
     return 0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b;
+  }
+
+  Future<DateTime?> _readExifDate(String path) async {
+    try {
+      final bytes = await File(path).readAsBytes();
+      final exif = img.decodeJpgExif(bytes);
+      if (exif == null) return null;
+      final dto = exif.imageIfd['DateTimeOriginal']?.toString() ??
+          exif.imageIfd['DateTime']?.toString();
+      if (dto == null) return null;
+      // EXIF 형식: "2026:05:17 11:11:34"
+      final parts = dto.split(' ');
+      if (parts.length != 2) return null;
+      final datePart = parts[0].replaceAll(':', '-');
+      return DateTime.tryParse('$datePart ${parts[1]}');
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Duration?> _getVideoDuration(String path) async {
