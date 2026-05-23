@@ -5,8 +5,8 @@ import '../models/clip_analysis.dart';
 
 class WhisperTranscriber {
   static const _candidates = <List<String>>[
-    ['whisper'],
     ['faster-whisper'],
+    ['whisper'],
     ['python', '-m', 'whisper'],
   ];
 
@@ -15,10 +15,38 @@ class WhisperTranscriber {
 
   bool get _isFasterWhisper =>
       _availableCmd?.first == 'faster-whisper' ||
-      (_availableCmd?.length == 3 && _availableCmd![2] == 'faster_whisper');
+      (_availableCmd?.length == 2 && _availableCmd![1].endsWith('faster_whisper_cli.py'));
+
+  Future<String?> _findWrapperScript() async {
+    // Look for bundled faster_whisper_cli.py next to the executable
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    final candidates = [
+      p.join(exeDir, 'assets', 'faster_whisper_cli.py'),
+      p.join(exeDir, 'data', 'flutter_assets', 'assets', 'faster_whisper_cli.py'),
+      'assets/faster_whisper_cli.py',
+    ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    return null;
+  }
 
   Future<bool> isAvailable() async {
     if (_availableCmd != null) return true;
+
+    // Prefer faster-whisper via bundled Python wrapper
+    final wrapperPath = await _findWrapperScript();
+    if (wrapperPath != null) {
+      try {
+        final result = await Process.run('python', [wrapperPath, '--help']);
+        if (result.exitCode == 0 || result.exitCode == 1 || result.exitCode == 2) {
+          _availableCmd = ['python', wrapperPath];
+          _hasCuda = await _checkCuda();
+          return true;
+        }
+      } catch (_) {}
+    }
+
     for (final candidate in _candidates) {
       try {
         final result = await Process.run(candidate.first, [
