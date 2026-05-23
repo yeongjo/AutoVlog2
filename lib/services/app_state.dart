@@ -997,8 +997,6 @@ class AppState extends ChangeNotifier {
     progress = 0.0;
     statusMessage = '';
     errorMessage = null;
-    scannedItems = [];
-    _baseScannedItems = [];
     analyses = [];
     editPlan = null;
     editPlanEditor = null;
