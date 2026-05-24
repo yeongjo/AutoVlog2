@@ -936,6 +936,7 @@ class AppState extends ChangeNotifier {
         gfZoomWindow: _gfZoomWindow,
         gfLensCorrection: _gfLensCorrection,
         gfRollingShutter: _gfRollingShutter,
+        subtitleEnabled: _subtitleEnabled,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;
@@ -1004,6 +1005,7 @@ class AppState extends ChangeNotifier {
         gfZoomWindow: _gfZoomWindow,
         gfLensCorrection: _gfLensCorrection,
         gfRollingShutter: _gfRollingShutter,
+        subtitleEnabled: _subtitleEnabled,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;

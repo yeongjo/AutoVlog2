@@ -62,6 +62,7 @@ class Renderer {
     double gfZoomWindow = 4.0,
     double gfLensCorrection = 1.0,
     double gfRollingShutter = 0.0,
+    bool subtitleEnabled = true,
     ProgressCallback? onProgress,
   }) async {
     onProgress?.call(0.0, '임시 파일 준비 중...');
@@ -159,7 +160,7 @@ class Renderer {
 
     // Build global SRT from clip subtitles (Whisper)
     String? srtPath;
-    final globalSrt = _buildGlobalSrt(plan);
+    final globalSrt = subtitleEnabled ? _buildGlobalSrt(plan) : null;
     if (globalSrt != null) {
       srtPath = p.join(tmpDir, 'subtitles.srt');
       await File(srtPath).writeAsString(globalSrt);
