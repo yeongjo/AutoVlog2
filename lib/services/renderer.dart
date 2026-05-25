@@ -7,6 +7,17 @@ import 'stabilizer_service.dart';
 
 typedef ProgressCallback = void Function(double progress, String status);
 
+enum OutputFps {
+  fps24(value: 24, label: '24fps'),
+  fps30(value: 30, label: '30fps'),
+  fps60(value: 60, label: '60fps');
+
+  final int value;
+  final String label;
+
+  const OutputFps({required this.value, required this.label});
+}
+
 enum VideoAspectRatio {
   landscape(width: 1920, height: 1080, label: '16:9'),
   portrait(width: 1080, height: 1920, label: '9:16');
@@ -53,6 +64,7 @@ class Renderer {
     bool keepOriginalAudio = true,
     VideoAspectRatio aspectRatio = VideoAspectRatio.portrait,
     RenderFitMode fitMode = RenderFitMode.crop,
+    OutputFps outputFps = OutputFps.fps30,
     bool stabilizationEnabled = false,
     double stabilizationSmoothness = 0.5,
     StabilizationMethod stabilizationMethod = StabilizationMethod.vidstab,
@@ -93,6 +105,7 @@ class Renderer {
           aspectRatio,
           fitMode,
           encoder,
+          outputFps,
         );
         segmentPaths.add(segPath);
         timeOffset += editClip.duration;
@@ -139,6 +152,7 @@ class Renderer {
           aspectRatio,
           fitMode,
           encoder,
+          outputFps,
         );
         segmentPaths.add(segPath);
         timeOffset += clipDur;
@@ -180,6 +194,7 @@ class Renderer {
       srtPath: srtPath,
       encoder: encoder,
       workingDirectory: tmpDir,
+      outputFps: outputFps,
     );
 
     // Cleanup tmp
@@ -202,13 +217,15 @@ class Renderer {
     VideoAspectRatio aspectRatio,
     RenderFitMode fitMode,
     _VideoEncoder encoder,
+    OutputFps outputFps,
   ) async {
     final seconds = duration.inMilliseconds / 1000.0;
+    final fps = outputFps.value.toString();
     await _ffmpegWithEncoderFallback([
       '-loop',
       '1',
       '-framerate',
-      '30',
+      fps,
       '-i',
       imagePath,
       '-f',
@@ -225,7 +242,7 @@ class Renderer {
       '-pix_fmt',
       'yuv420p',
       '-r',
-      '30',
+      fps,
       '-shortest',
       '-y',
       output,
@@ -240,9 +257,11 @@ class Renderer {
     VideoAspectRatio aspectRatio,
     RenderFitMode fitMode,
     _VideoEncoder encoder,
+    OutputFps outputFps,
   ) async {
     final startSeconds = start.inMilliseconds / 1000.0;
     final seconds = dur.inMilliseconds / 1000.0;
+    final fps = outputFps.value.toString();
     // Accurate seek (-ss after -i) avoids A/V desync from keyframe misalignment.
     await _ffmpegWithEncoderFallback([
       '-i',
@@ -252,7 +271,7 @@ class Renderer {
       '-t',
       seconds.toStringAsFixed(3),
       '-vf',
-      '${_fitFilter(aspectRatio, fitMode)},setpts=PTS-STARTPTS',
+      '${_fitFilter(aspectRatio, fitMode)},fps=$fps,setpts=PTS-STARTPTS',
       '-af',
       'aresample=async=1000,asetpts=PTS-STARTPTS',
       ...encoder.args,
@@ -261,9 +280,9 @@ class Renderer {
       '-pix_fmt',
       'yuv420p',
       '-r',
-      '30',
+      fps,
       '-g',
-      '30',
+      fps,
       '-y',
       output,
     ], encoder);
@@ -281,6 +300,7 @@ class Renderer {
     String? srtPath,
     required _VideoEncoder encoder,
     String? workingDirectory,
+    OutputFps outputFps = OutputFps.fps30,
   }) async {
     final args = <String>['-f', 'concat', '-safe', '0', '-i', p.basename(concatFile)];
 
@@ -357,7 +377,7 @@ class Renderer {
       '-pix_fmt',
       'yuv420p',
       '-r',
-      '30',
+      outputFps.value.toString(),
       '-movflags',
       '+faststart',
       '-shortest',

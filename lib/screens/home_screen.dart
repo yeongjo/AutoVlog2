@@ -118,6 +118,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
                 const SizedBox(height: 24),
+                _FpsSelector(
+                  value: context.watch<AppState>().outputFps,
+                  onChange: (fps) {
+                    context.read<AppState>().outputFps = fps;
+                    setState(() {});
+                  },
+                ),
+                const SizedBox(height: 24),
                 _FitModeSelector(
                   value: context.watch<AppState>().renderFitMode,
                   onChange: (mode) {
@@ -1515,6 +1523,58 @@ class _AspectRatioSelector extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+}
+
+class _FpsSelector extends StatelessWidget {
+  final OutputFps value;
+  final ValueChanged<OutputFps> onChange;
+
+  const _FpsSelector({required this.value, required this.onChange});
+
+  @override
+  Widget build(BuildContext context) {
+    const options = [OutputFps.fps24, OutputFps.fps30, OutputFps.fps60];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('출력 FPS', style: TextStyle(color: Colors.grey[400], fontSize: 13)),
+        const SizedBox(height: 8),
+        Row(
+          children: options.map((opt) {
+            final selected = opt == value;
+            return Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: GestureDetector(
+                  onTap: () => onChange(opt),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? Colors.deepPurple
+                          : const Color(0xFF1E1E1E),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      opt.label,
+                      style: TextStyle(
+                        color: selected ? Colors.white : Colors.grey[500],
+                        fontSize: 13,
+                        fontWeight:
+                            selected ? FontWeight.bold : FontWeight.normal,
+                      ),
                     ),
                   ),
                 ),

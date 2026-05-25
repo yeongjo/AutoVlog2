@@ -31,6 +31,7 @@ class AppState extends ChangeNotifier {
   static const _kTargetDurationS = 'target_duration_s';
   static const _kAspectRatioIdx = 'aspect_ratio_idx';
   static const _kRenderFitModeIdx = 'render_fit_mode_idx';
+  static const _kOutputFpsIdx = 'output_fps_idx';
   static const _kBgmPath = 'bgm_path';
   static const _kBgmStartS = 'bgm_start_s';
   static const _kBgmEndS = 'bgm_end_s';
@@ -111,6 +112,13 @@ class AppState extends ChangeNotifier {
   set renderFitMode(RenderFitMode v) {
     _renderFitMode = v;
     _prefs?.setInt(_kRenderFitModeIdx, v.index);
+  }
+
+  OutputFps _outputFps = OutputFps.fps30;
+  OutputFps get outputFps => _outputFps;
+  set outputFps(OutputFps v) {
+    _outputFps = v;
+    _prefs?.setInt(_kOutputFpsIdx, v.index);
   }
 
   String? _bgmPath;
@@ -407,6 +415,8 @@ class AppState extends ChangeNotifier {
             VideoAspectRatio.portrait.index];
     _renderFitMode = RenderFitMode
         .values[_prefs!.getInt(_kRenderFitModeIdx) ?? RenderFitMode.crop.index];
+    _outputFps = OutputFps
+        .values[_prefs!.getInt(_kOutputFpsIdx) ?? OutputFps.fps30.index];
     _bgmPath = _prefs!.getString(_kBgmPath);
     _bgmStartOffset = Duration(seconds: _prefs!.getInt(_kBgmStartS) ?? 0);
     final bgmEndS = _prefs!.getInt(_kBgmEndS);
@@ -950,6 +960,7 @@ class AppState extends ChangeNotifier {
         gfLensCorrection: _gfLensCorrection,
         gfRollingShutter: _gfRollingShutter,
         subtitleEnabled: _subtitleEnabled,
+        outputFps: _outputFps,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;
@@ -1019,6 +1030,7 @@ class AppState extends ChangeNotifier {
         gfLensCorrection: _gfLensCorrection,
         gfRollingShutter: _gfRollingShutter,
         subtitleEnabled: _subtitleEnabled,
+        outputFps: _outputFps,
         onProgress: (p, msg) {
           progress = p;
           statusMessage = msg;
