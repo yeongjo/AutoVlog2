@@ -341,6 +341,7 @@ class Renderer {
       if (subtitleOutlineEnabled) {
         styleParts.add('OutlineColour=&H00000000');
         styleParts.add('Outline=${subtitleOutlineWidth.toStringAsFixed(1)}');
+        styleParts.add('Blur=2');
       } else {
         styleParts.add('Outline=0');
       }

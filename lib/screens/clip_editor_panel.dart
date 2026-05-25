@@ -726,24 +726,33 @@ class _SubtitleEditor extends StatelessWidget {
                               borderRadius: BorderRadius.circular(3),
                             )
                           : null,
-                      child: Text(
-                        controller.text.isEmpty ? seg.text : controller.text,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontFamily: fontFamily,
-                          shadows: [
-                            for (var i = 1; i <= outlineWidth.ceil(); i++) ...[
-                              Shadow(color: outlineColor, offset: Offset(i.toDouble(), 0)),
-                              Shadow(color: outlineColor, offset: Offset(-i.toDouble(), 0)),
-                              Shadow(color: outlineColor, offset: Offset(0, i.toDouble())),
-                              Shadow(color: outlineColor, offset: Offset(0, -i.toDouble())),
-                              Shadow(color: outlineColor, offset: Offset(i.toDouble(), i.toDouble())),
-                              Shadow(color: outlineColor, offset: Offset(-i.toDouble(), -i.toDouble())),
-                            ],
-                          ],
-                        ),
-                        textAlign: TextAlign.center,
+                      child: Stack(
+                        children: [
+                          if (state.subtitleOutlineEnabled)
+                            Text(
+                              controller.text.isEmpty ? seg.text : controller.text,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontFamily: fontFamily,
+                                foreground: Paint()
+                                  ..style = PaintingStyle.stroke
+                                  ..strokeWidth = outlineWidth * 2
+                                  ..color = outlineColor
+                                  ..strokeJoin = StrokeJoin.round
+                                  ..strokeCap = StrokeCap.round,
+                              ),
+                            ),
+                          Text(
+                            controller.text.isEmpty ? seg.text : controller.text,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                              fontFamily: fontFamily,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
