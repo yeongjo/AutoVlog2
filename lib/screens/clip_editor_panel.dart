@@ -677,40 +677,100 @@ class _SubtitleEditor extends StatelessWidget {
     final controller = TextEditingController(text: seg.text);
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('자막 편집', style: TextStyle(color: Colors.white, fontSize: 15)),
-        content: TextField(
-          controller: controller,
-          style: const TextStyle(color: Colors.white),
-          maxLines: 3,
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: Colors.white10,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+      builder: (ctx) {
+        final state = ctx.read<AppState>();
+        final fontFamily = switch (state.subtitleFontName) {
+          'serif' => 'serif',
+          'monospace' => 'monospace',
+          _ => null,
+        };
+        final outlineColor = state.subtitleOutlineEnabled ? Colors.black : Colors.transparent;
+        final outlineWidth = state.subtitleOutlineEnabled ? state.subtitleOutlineWidth : 0.0;
+
+        return StatefulBuilder(
+          builder: (ctx2, setState2) => AlertDialog(
+            backgroundColor: const Color(0xFF1E1E1E),
+            title: const Text('자막 편집', style: TextStyle(color: Colors.white, fontSize: 15)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: controller,
+                  style: const TextStyle(color: Colors.white),
+                  maxLines: 3,
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: Colors.white10,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                  ),
+                  autofocus: true,
+                  inputFormatters: [LengthLimitingTextInputFormatter(200)],
+                  onChanged: (_) => setState2(() {}),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF444444),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Center(
+                    child: Container(
+                      padding: state.subtitleBackgroundEnabled
+                          ? const EdgeInsets.symmetric(horizontal: 6, vertical: 2)
+                          : EdgeInsets.zero,
+                      decoration: state.subtitleBackgroundEnabled
+                          ? BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(3),
+                            )
+                          : null,
+                      child: Text(
+                        controller.text.isEmpty ? seg.text : controller.text,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontFamily: fontFamily,
+                          shadows: [
+                            for (var i = 1; i <= outlineWidth.ceil(); i++) ...[
+                              Shadow(color: outlineColor, offset: Offset(i.toDouble(), 0)),
+                              Shadow(color: outlineColor, offset: Offset(-i.toDouble(), 0)),
+                              Shadow(color: outlineColor, offset: Offset(0, i.toDouble())),
+                              Shadow(color: outlineColor, offset: Offset(0, -i.toDouble())),
+                              Shadow(color: outlineColor, offset: Offset(i.toDouble(), i.toDouble())),
+                              Shadow(color: outlineColor, offset: Offset(-i.toDouble(), -i.toDouble())),
+                            ],
+                          ],
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('취소', style: TextStyle(color: Colors.white54)),
+              ),
+              TextButton(
+                onPressed: () {
+                  final newText = controller.text.trim();
+                  if (newText.isNotEmpty) {
+                    context.read<AppState>().updateSubtitle(
+                      clipIndex, subIndex, seg.copyWith(text: newText),
+                    );
+                  }
+                  Navigator.pop(ctx);
+                },
+                child: const Text('저장', style: TextStyle(color: Colors.deepPurpleAccent)),
+              ),
+            ],
           ),
-          autofocus: true,
-          inputFormatters: [LengthLimitingTextInputFormatter(200)],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('취소', style: TextStyle(color: Colors.white54)),
-          ),
-          TextButton(
-            onPressed: () {
-              final newText = controller.text.trim();
-              if (newText.isNotEmpty) {
-                context.read<AppState>().updateSubtitle(
-                  clipIndex, subIndex, seg.copyWith(text: newText),
-                );
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('저장', style: TextStyle(color: Colors.deepPurpleAccent)),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

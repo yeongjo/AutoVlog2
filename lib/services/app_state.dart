@@ -44,6 +44,10 @@ class AppState extends ChangeNotifier {
   static const _kSubtitleCompressionRatio = 'subtitle_compression_ratio';
   static const _kSubtitleVadFilter = 'subtitle_vad_filter';
   static const _kSubtitleSilenceDb = 'subtitle_silence_db';
+  static const _kSubtitleFontName = 'subtitle_font_name';
+  static const _kSubtitleOutlineEnabled = 'subtitle_outline_enabled';
+  static const _kSubtitleOutlineWidth = 'subtitle_outline_width';
+  static const _kSubtitleBackgroundEnabled = 'subtitle_background_enabled';
   static const _kStabilizationEnabled = 'stabilization_enabled';
   static const _kStabilizationSmoothness = 'stabilization_smoothness';
   static const _kStabilizationMethod = 'stabilization_method';
@@ -220,6 +224,38 @@ class AppState extends ChangeNotifier {
   void setSubtitleSilenceDb(double value) {
     _subtitleSilenceDb = value;
     _prefs?.setDouble(_kSubtitleSilenceDb, value);
+    notifyListeners();
+  }
+
+  String _subtitleFontName = '';
+  String get subtitleFontName => _subtitleFontName;
+  void setSubtitleFontName(String value) {
+    _subtitleFontName = value;
+    _prefs?.setString(_kSubtitleFontName, value);
+    notifyListeners();
+  }
+
+  bool _subtitleOutlineEnabled = true;
+  bool get subtitleOutlineEnabled => _subtitleOutlineEnabled;
+  void setSubtitleOutlineEnabled(bool value) {
+    _subtitleOutlineEnabled = value;
+    _prefs?.setBool(_kSubtitleOutlineEnabled, value);
+    notifyListeners();
+  }
+
+  double _subtitleOutlineWidth = 2.0;
+  double get subtitleOutlineWidth => _subtitleOutlineWidth;
+  void setSubtitleOutlineWidth(double value) {
+    _subtitleOutlineWidth = value;
+    _prefs?.setDouble(_kSubtitleOutlineWidth, value);
+    notifyListeners();
+  }
+
+  bool _subtitleBackgroundEnabled = false;
+  bool get subtitleBackgroundEnabled => _subtitleBackgroundEnabled;
+  void setSubtitleBackgroundEnabled(bool value) {
+    _subtitleBackgroundEnabled = value;
+    _prefs?.setBool(_kSubtitleBackgroundEnabled, value);
     notifyListeners();
   }
 
@@ -430,6 +466,10 @@ class AppState extends ChangeNotifier {
     _subtitleCompressionRatio = _prefs!.getDouble(_kSubtitleCompressionRatio) ?? 2.4;
     _subtitleVadFilter = _prefs!.getBool(_kSubtitleVadFilter) ?? true;
     _subtitleSilenceDb = _prefs!.getDouble(_kSubtitleSilenceDb) ?? -25.0;
+    _subtitleFontName = _prefs!.getString(_kSubtitleFontName) ?? '';
+    _subtitleOutlineEnabled = _prefs!.getBool(_kSubtitleOutlineEnabled) ?? true;
+    _subtitleOutlineWidth = _prefs!.getDouble(_kSubtitleOutlineWidth) ?? 2.0;
+    _subtitleBackgroundEnabled = _prefs!.getBool(_kSubtitleBackgroundEnabled) ?? false;
     _stabilizationEnabled = _prefs!.getBool(_kStabilizationEnabled) ?? false;
     _stabilizationSmoothness =
         _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
@@ -960,6 +1000,10 @@ class AppState extends ChangeNotifier {
         gfLensCorrection: _gfLensCorrection,
         gfRollingShutter: _gfRollingShutter,
         subtitleEnabled: _subtitleEnabled,
+        subtitleFontName: _subtitleFontName,
+        subtitleOutlineEnabled: _subtitleOutlineEnabled,
+        subtitleOutlineWidth: _subtitleOutlineWidth,
+        subtitleBackgroundEnabled: _subtitleBackgroundEnabled,
         outputFps: _outputFps,
         onProgress: (p, msg) {
           progress = p;
@@ -1030,6 +1074,10 @@ class AppState extends ChangeNotifier {
         gfLensCorrection: _gfLensCorrection,
         gfRollingShutter: _gfRollingShutter,
         subtitleEnabled: _subtitleEnabled,
+        subtitleFontName: _subtitleFontName,
+        subtitleOutlineEnabled: _subtitleOutlineEnabled,
+        subtitleOutlineWidth: _subtitleOutlineWidth,
+        subtitleBackgroundEnabled: _subtitleBackgroundEnabled,
         outputFps: _outputFps,
         onProgress: (p, msg) {
           progress = p;

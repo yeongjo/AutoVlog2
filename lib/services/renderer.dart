@@ -75,6 +75,10 @@ class Renderer {
     double gfLensCorrection = 1.0,
     double gfRollingShutter = 0.0,
     bool subtitleEnabled = true,
+    String subtitleFontName = '',
+    bool subtitleOutlineEnabled = true,
+    double subtitleOutlineWidth = 2.0,
+    bool subtitleBackgroundEnabled = false,
     ProgressCallback? onProgress,
   }) async {
     onProgress?.call(0.0, '임시 파일 준비 중...');
@@ -195,6 +199,10 @@ class Renderer {
       encoder: encoder,
       workingDirectory: tmpDir,
       outputFps: outputFps,
+      subtitleFontName: subtitleFontName,
+      subtitleOutlineEnabled: subtitleOutlineEnabled,
+      subtitleOutlineWidth: subtitleOutlineWidth,
+      subtitleBackgroundEnabled: subtitleBackgroundEnabled,
     );
 
     // Cleanup tmp
@@ -301,6 +309,10 @@ class Renderer {
     required _VideoEncoder encoder,
     String? workingDirectory,
     OutputFps outputFps = OutputFps.fps30,
+    String subtitleFontName = '',
+    bool subtitleOutlineEnabled = true,
+    double subtitleOutlineWidth = 2.0,
+    bool subtitleBackgroundEnabled = false,
   }) async {
     final args = <String>['-f', 'concat', '-safe', '0', '-i', p.basename(concatFile)];
 
@@ -319,8 +331,25 @@ class Renderer {
     String? srtFilter;
     if (srtPath != null) {
       final escaped = _escapeFilterValue(srtPath);
-      srtFilter =
-          "subtitles='$escaped':force_style='FontSize=26,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=60'";
+      final styleParts = <String>[
+        'FontSize=26',
+        'PrimaryColour=&H00FFFFFF',
+        'Alignment=2',
+        'MarginV=60',
+      ];
+      if (subtitleFontName.isNotEmpty) styleParts.add('FontName=$subtitleFontName');
+      if (subtitleOutlineEnabled) {
+        styleParts.add('OutlineColour=&H00000000');
+        styleParts.add('Outline=${subtitleOutlineWidth.toStringAsFixed(1)}');
+      } else {
+        styleParts.add('Outline=0');
+      }
+      if (subtitleBackgroundEnabled) {
+        styleParts.add('BorderStyle=3');
+        styleParts.add('BackColour=&H80000000');
+      }
+      final forceStyle = styleParts.join(',');
+      srtFilter = "subtitles='$escaped':force_style='$forceStyle'";
     }
     final parts = [?srtFilter, ?chapterFilter];
     final vf = parts.isEmpty ? 'null' : parts.join(',');

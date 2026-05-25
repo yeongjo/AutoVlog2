@@ -2463,6 +2463,68 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
               onChanged: state.setSubtitleSilenceDb,
               tooltip: '배경소음 기준선 (높을수록 더 많이 침묵으로 인식)',
             ),
+            const SizedBox(height: 10),
+            const Divider(height: 1, color: Color(0xFF2A2A2A)),
+            const SizedBox(height: 10),
+            // 자막 디자인
+            const Text('자막 디자인', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            // 폰트
+            Row(
+              children: [
+                const Text('폰트', style: TextStyle(color: Colors.white54, fontSize: 12)),
+                const SizedBox(width: 12),
+                for (final entry in const [
+                  ('기본', ''),
+                  ('고딕', 'NotoSansCJK'),
+                  ('명조', 'serif'),
+                  ('모노', 'monospace'),
+                ]) ...[
+                  _LangChip(
+                    label: entry.$1,
+                    value: entry.$2,
+                    group: state.subtitleFontName,
+                    onTap: state.setSubtitleFontName,
+                  ),
+                  const SizedBox(width: 4),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+            // 아웃라인
+            Row(
+              children: [
+                const Expanded(child: Text('아웃라인', style: TextStyle(color: Colors.white54, fontSize: 12))),
+                Switch(
+                  value: state.subtitleOutlineEnabled,
+                  activeThumbColor: Colors.deepPurple,
+                  onChanged: state.setSubtitleOutlineEnabled,
+                ),
+              ],
+            ),
+            if (state.subtitleOutlineEnabled)
+              _SubtitleSlider(
+                label: '아웃라인 두께',
+                value: state.subtitleOutlineWidth,
+                min: 0.5, max: 5.0, divisions: 9,
+                valueLabel: state.subtitleOutlineWidth.toStringAsFixed(1),
+                onChanged: state.setSubtitleOutlineWidth,
+                tooltip: '자막 테두리 두께',
+              ),
+            // 검은 배경
+            Row(
+              children: [
+                const Expanded(child: Text('검은 배경', style: TextStyle(color: Colors.white54, fontSize: 12))),
+                Switch(
+                  value: state.subtitleBackgroundEnabled,
+                  activeThumbColor: Colors.deepPurple,
+                  onChanged: state.setSubtitleBackgroundEnabled,
+                ),
+              ],
+            ),
+            // 미리보기
+            const SizedBox(height: 8),
+            _SubtitleStylePreview(state: state),
             const SizedBox(height: 4),
             // 캐시 삭제
             GestureDetector(
@@ -2527,6 +2589,65 @@ class _LangChip extends StatelessWidget {
           style: TextStyle(
             color: selected ? Colors.white : Colors.grey[400],
             fontSize: 12,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SubtitleStylePreview extends StatelessWidget {
+  final AppState state;
+  const _SubtitleStylePreview({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final fontFamily = switch (state.subtitleFontName) {
+      'serif' => 'serif',
+      'monospace' => 'monospace',
+      _ => null,
+    };
+
+    final outlineColor = state.subtitleOutlineEnabled ? Colors.black : Colors.transparent;
+    final outlineWidth = state.subtitleOutlineEnabled ? state.subtitleOutlineWidth : 0.0;
+    const sampleText = '자막 미리보기 Sample';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF444444),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Center(
+        child: Container(
+          padding: state.subtitleBackgroundEnabled
+              ? const EdgeInsets.symmetric(horizontal: 8, vertical: 2)
+              : EdgeInsets.zero,
+          decoration: state.subtitleBackgroundEnabled
+              ? BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(3),
+                )
+              : null,
+          child: Text(
+            sampleText,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontFamily: fontFamily,
+              shadows: [
+                for (var i = 1; i <= outlineWidth.ceil(); i++) ...[
+                  Shadow(color: outlineColor, offset: Offset(i.toDouble(), 0)),
+                  Shadow(color: outlineColor, offset: Offset(-i.toDouble(), 0)),
+                  Shadow(color: outlineColor, offset: Offset(0, i.toDouble())),
+                  Shadow(color: outlineColor, offset: Offset(0, -i.toDouble())),
+                  Shadow(color: outlineColor, offset: Offset(i.toDouble(), i.toDouble())),
+                  Shadow(color: outlineColor, offset: Offset(-i.toDouble(), -i.toDouble())),
+                ],
+              ],
+            ),
           ),
         ),
       ),
