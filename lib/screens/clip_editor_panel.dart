@@ -679,11 +679,7 @@ class _SubtitleEditor extends StatelessWidget {
       context: context,
       builder: (ctx) {
         final state = ctx.read<AppState>();
-        final fontFamily = switch (state.subtitleFontName) {
-          'serif' => 'serif',
-          'monospace' => 'monospace',
-          _ => null,
-        };
+        final fontFamily = state.subtitleFontName.isEmpty ? null : state.subtitleFontName;
         final outlineColor = state.subtitleOutlineEnabled ? Colors.black : Colors.transparent;
         final outlineWidth = state.subtitleOutlineEnabled ? state.subtitleOutlineWidth : 0.0;
 

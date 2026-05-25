@@ -21,6 +21,7 @@ import '../services/bpm_analyzer.dart';
 import '../services/nima_scorer.dart';
 import '../services/aesthetic_scorer.dart';
 import '../services/media_item_cache.dart';
+import '../services/font_service.dart';
 
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
@@ -224,6 +225,13 @@ class AppState extends ChangeNotifier {
   void setSubtitleSilenceDb(double value) {
     _subtitleSilenceDb = value;
     _prefs?.setDouble(_kSubtitleSilenceDb, value);
+    notifyListeners();
+  }
+
+  List<String> systemFonts = [];
+
+  Future<void> loadSystemFonts() async {
+    systemFonts = await FontService.getSystemFonts();
     notifyListeners();
   }
 
@@ -490,6 +498,7 @@ class AppState extends ChangeNotifier {
         ? _prefs!.getDouble(_kVideoRatio)
         : null;
     notifyListeners();
+    loadSystemFonts();
 
     if (_lastFolders.isNotEmpty) {
       await scanFolders(_lastFolders);

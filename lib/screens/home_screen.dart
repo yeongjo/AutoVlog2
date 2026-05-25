@@ -2474,20 +2474,31 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
               children: [
                 const Text('폰트', style: TextStyle(color: Colors.white54, fontSize: 12)),
                 const SizedBox(width: 12),
-                for (final entry in const [
-                  ('기본', ''),
-                  ('고딕', 'NotoSansCJK'),
-                  ('명조', 'serif'),
-                  ('모노', 'monospace'),
-                ]) ...[
-                  _LangChip(
-                    label: entry.$1,
-                    value: entry.$2,
-                    group: state.subtitleFontName,
-                    onTap: state.setSubtitleFontName,
+                if (state.systemFonts.isEmpty)
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 1.5),
+                  )
+                else
+                  Expanded(
+                    child: DropdownButton<String>(
+                      value: state.systemFonts.contains(state.subtitleFontName)
+                          ? state.subtitleFontName
+                          : '',
+                      dropdownColor: const Color(0xFF1E1E1E),
+                      isDense: true,
+                      isExpanded: true,
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                      underline: const SizedBox(),
+                      items: [
+                        const DropdownMenuItem(value: '', child: Text('기본')),
+                        for (final font in state.systemFonts)
+                          DropdownMenuItem(value: font, child: Text(font)),
+                      ],
+                      onChanged: (v) => state.setSubtitleFontName(v ?? ''),
+                    ),
                   ),
-                  const SizedBox(width: 4),
-                ],
               ],
             ),
             const SizedBox(height: 8),
@@ -2602,11 +2613,7 @@ class _SubtitleStylePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fontFamily = switch (state.subtitleFontName) {
-      'serif' => 'serif',
-      'monospace' => 'monospace',
-      _ => null,
-    };
+    final fontFamily = state.subtitleFontName.isEmpty ? null : state.subtitleFontName;
 
     final outlineColor = state.subtitleOutlineEnabled ? Colors.black : Colors.transparent;
     final outlineWidth = state.subtitleOutlineEnabled ? state.subtitleOutlineWidth : 0.0;
