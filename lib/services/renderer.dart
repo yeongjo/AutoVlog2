@@ -384,10 +384,15 @@ class Renderer {
       final clipStart = editClip.start;
       final clipEnd = clipStart + editClip.duration;
 
+      debugPrint('[SRT] clip=${editClip.analysis.item.name} timeOffset=${timeOffset.inMilliseconds}ms clipStart=${clipStart.inMilliseconds}ms clipEnd=${clipEnd.inMilliseconds}ms subs=${subs.length}');
+
       for (final seg in subs) {
         if (!seg.enabled) continue;
         // Only include segments within the trimmed range
-        if (seg.end <= clipStart || seg.start >= clipEnd) continue;
+        if (seg.end <= clipStart || seg.start >= clipEnd) {
+          debugPrint('[SRT]   SKIP seg=${seg.start.inMilliseconds}~${seg.end.inMilliseconds}ms "${seg.text}"');
+          continue;
+        }
 
         // Clamp globalStart so subtitles starting before clip trim don't bleed back.
         final rawGlobalStart = timeOffset + (seg.start - clipStart);
@@ -398,6 +403,8 @@ class Renderer {
             : timeOffset + editClip.duration;
 
         if (globalEnd <= globalStart) continue;
+
+        debugPrint('[SRT]   INCLUDE seg=${seg.start.inMilliseconds}~${seg.end.inMilliseconds}ms → global=${globalStart.inMilliseconds}~${globalEnd.inMilliseconds}ms "${seg.text}"');
 
         buffer.writeln(idx++);
         buffer.writeln(

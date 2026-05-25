@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/clip_analysis.dart';
 import '../services/ai_analyzer.dart';
@@ -215,18 +218,28 @@ class AppState extends ChangeNotifier {
   Future<void> clearSubtitleCache() async {
     for (var i = 0; i < analyses.length; i++) {
       if (analyses[i].subtitles.isEmpty) continue;
-      final cleared = analyses[i].copyWith(subtitles: []);
+      final cleared = analyses[i].copyWith(subtitles: [], speechHighlight: null);
       analyses[i] = cleared;
     }
-    // Strip subtitles from analysis cache files on disk
-    final items = scannedItems.where((e) => e.type == MediaType.video).toList();
-    for (final item in items) {
-      final cached = await _analysisCache.read(item, sampleOffsets: const []);
-      if (cached == null) continue;
-      await _analysisCache.write(
-        cached.copyWith(subtitles: [], speechHighlight: null),
-        sampleOffsets: const [],
-      );
+    // Scan all cache files on disk and strip subtitles regardless of sampleOffsets key
+    final dir = await getApplicationSupportDirectory();
+    final cacheDir = Directory('${dir.path}/analysis_cache');
+    if (await cacheDir.exists()) {
+      await for (final file in cacheDir.list()) {
+        if (file is! File || !file.path.endsWith('.json')) continue;
+        try {
+          final raw = await file.readAsString();
+          final json = jsonDecode(raw) as Map<String, dynamic>?;
+          if (json == null) continue;
+          final analysis = json['analysis'] as Map<String, dynamic>?;
+          if (analysis == null) continue;
+          final subs = analysis['subtitles'] as List?;
+          if (subs == null || subs.isEmpty) continue;
+          analysis['subtitles'] = <dynamic>[];
+          analysis['speechHighlight'] = null;
+          await file.writeAsString(jsonEncode(json));
+        } catch (_) {}
+      }
     }
     notifyListeners();
   }

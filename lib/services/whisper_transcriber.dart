@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../models/clip_analysis.dart';
@@ -36,15 +37,20 @@ class WhisperTranscriber {
 
     // Prefer faster-whisper via bundled Python wrapper
     final wrapperPath = await _findWrapperScript();
+    debugPrint('[Whisper] wrapperPath=$wrapperPath');
     if (wrapperPath != null) {
       try {
         final result = await Process.run('python', [wrapperPath, '--help']);
+        debugPrint('[Whisper] wrapper exitCode=${result.exitCode} stderr=${result.stderr}');
         if (result.exitCode == 0 || result.exitCode == 1 || result.exitCode == 2) {
           _availableCmd = ['python', wrapperPath];
           _hasCuda = await _checkCuda();
+          debugPrint('[Whisper] using wrapper: $wrapperPath hasCuda=$_hasCuda');
           return true;
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('[Whisper] wrapper error: $e');
+      }
     }
 
     for (final candidate in _candidates) {
@@ -53,13 +59,18 @@ class WhisperTranscriber {
           ...candidate.skip(1),
           '--help',
         ]);
+        debugPrint('[Whisper] candidate=$candidate exitCode=${result.exitCode}');
         if (result.exitCode == 0 || result.exitCode == 1 || result.exitCode == 2) {
           _availableCmd = candidate;
           _hasCuda = await _checkCuda();
+          debugPrint('[Whisper] using candidate=$candidate hasCuda=$_hasCuda');
           return true;
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('[Whisper] candidate=$candidate error: $e');
+      }
     }
+    debugPrint('[Whisper] no whisper found, returning false');
     return false;
   }
 
@@ -357,10 +368,32 @@ class WhisperTranscriber {
 
       final text = lines.sublist(timingIdx + 1).join(' ').trim();
       if (text.isEmpty) continue;
+      if (_isRepetitiveHallucination(text)) continue;
 
       segments.add(SubtitleSegment(start: start, end: end, text: text));
     }
     return segments;
+  }
+
+  /// Returns true if text is a repetition hallucination (e.g. "한 번 한 번 한 번...")
+  bool _isRepetitiveHallucination(String text) {
+    final words = text.split(RegExp(r'\s+'));
+    if (words.length < 6) return false;
+    // Check if any 1-3 word phrase repeats more than 5 times
+    for (var len = 1; len <= 3; len++) {
+      if (words.length < len * 6) continue;
+      final phrase = words.sublist(0, len).join(' ');
+      var count = 0;
+      for (var i = 0; i + len <= words.length; i += len) {
+        if (words.sublist(i, i + len).join(' ') == phrase) {
+          count++;
+        } else {
+          break;
+        }
+      }
+      if (count >= 5) return true;
+    }
+    return false;
   }
 
   Duration? _parseSrtTime(String s) {
