@@ -4,10 +4,12 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
+import '../models/timeline_project.dart';
 import '../services/app_state.dart';
 import '../services/frame_extractor.dart';
 import '../services/youtube_upload_service.dart';
 import 'clip_editor_panel.dart';
+import 'timeline_editor_screen.dart';
 
 class ResultScreen extends StatefulWidget {
   const ResultScreen({super.key});
@@ -91,6 +93,32 @@ class _ResultScreenState extends State<ResultScreen> {
                 ],
 
                 // Clip editor
+                if (plan != null) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.view_timeline, size: 18),
+                      label: const Text('타임라인 편집'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.deepPurple,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => TimelineEditorScreen(
+                              initialProject: TimelineProject.fromEditPlan(
+                                plan,
+                              ),
+                              outputPath: outputPath,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 const ClipEditorPanel(),
                 const SizedBox(height: 32),
 

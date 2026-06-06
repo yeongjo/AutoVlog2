@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/clip_analysis.dart';
+import '../models/timeline_project.dart';
 import '../services/ai_analyzer.dart';
 import '../services/exif_rating.dart';
 import '../services/analysis_cache.dart';
@@ -22,6 +23,7 @@ import '../services/nima_scorer.dart';
 import '../services/aesthetic_scorer.dart';
 import '../services/media_item_cache.dart';
 import '../services/font_service.dart';
+import '../services/timeline_render_adapter.dart';
 
 enum AppStatus { idle, scanning, analyzing, planning, rendering, done, error }
 
@@ -1142,6 +1144,28 @@ class AppState extends ChangeNotifier {
     statusMessage = '렌더링 준비 중...';
     notifyListeners();
     _doRender();
+  }
+
+  void beginTimelineRerender(TimelineProject project) {
+    final currentPlan = editPlan;
+    if (currentPlan == null) {
+      status = AppStatus.error;
+      errorMessage = '기존 편집 계획이 없어 타임라인을 렌더링할 수 없습니다.';
+      notifyListeners();
+      return;
+    }
+
+    try {
+      final updatedPlan = TimelineRenderAdapter.toEditPlan(
+        project,
+        currentPlan,
+      );
+      beginRerender(updatedPlan);
+    } catch (e) {
+      status = AppStatus.error;
+      errorMessage = e.toString();
+      notifyListeners();
+    }
   }
 
   Future<void> _doRender() async {

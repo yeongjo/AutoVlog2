@@ -408,48 +408,49 @@ MVP에서는 기존 렌더러 제약이 있으면 영상 레이어만 먼저 exp
 
 ### 2. 편집 명령
 
-- [ ] `E` 분할
-- [ ] `B` 즉시 분할
-- [ ] `Q` 왼쪽 ripple trim
-- [ ] `W` 오른쪽 ripple trim
-- [ ] `Delete` ripple delete
-- [ ] `Backspace` lift delete
-- [ ] undo/redo command 기록
+- [x] `E` 분할
+- [x] `B` 즉시 분할
+- [x] `Q` 왼쪽 ripple trim
+- [x] `W` 오른쪽 ripple trim
+- [x] `Delete` ripple delete
+- [x] `Backspace` lift delete
+- [x] undo/redo command 기록
 
 ### 3. 선택/이동
 
-- [ ] 단일 선택
-- [ ] 빈 공간 드래그 박스 선택
-- [ ] `Ctrl` 클릭 다중 선택
-- [ ] `Shift` 클릭 범위 선택
-- [ ] `Shift+Home`
-- [ ] `Shift+End`
-- [ ] 선택 클립 드래그 이동
+- [x] 단일 선택
+- [x] 빈 공간 드래그 박스 선택
+- [x] `Ctrl` 클릭 다중 선택
+- [x] `Shift` 클릭 범위 선택
+- [x] `Shift+Home`
+- [x] `Shift+End`
+- [x] 선택 클립 드래그 이동
 
 ### 4. UI
 
-- [ ] 미디어 패널
-- [ ] 미리보기
-- [ ] 인스펙터
-- [ ] 하단 타임라인
-- [ ] 영상/음악/자막 기본 레이어 표시
-- [ ] export 길이 표시
+- [x] 미디어 패널
+- [x] 미리보기
+- [x] 인스펙터
+- [x] 하단 타임라인
+- [x] 영상/음악/자막 기본 레이어 표시
+- [x] export 길이 표시
 
 ### 5. Export
 
-- [ ] `TimelineProject` -> 렌더 입력 변환
-- [ ] 영상 레이어 export
-- [ ] 음악 레이어 export
-- [ ] 자막 레이어 export
-- [ ] 완료 후 결과 화면 복귀
+- [x] `TimelineProject` -> 렌더 입력 변환
+- [x] 영상 레이어를 최종 렌더의 비디오 입력으로 변환
+- [ ] 음악 레이어를 최종 렌더의 오디오 믹스 입력으로 변환
+- [x] 자막 레이어를 최종 렌더의 오버레이 입력으로 변환
+- [x] 변환된 입력을 합성해 최종 영상 파일 1개 렌더
+- [x] 완료 후 결과 화면 복귀
 
 ### 6. 테스트
 
 - [x] export 길이 계산 테스트
-- [ ] split 테스트
-- [ ] ripple trim 테스트
-- [ ] delete/backspace 테스트
-- [ ] undo/redo 테스트
+- [x] split 테스트
+- [x] ripple trim 테스트
+- [x] delete/backspace 테스트
+- [x] undo/redo 테스트
 
 ## 테스트 기준
 
