@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import '../models/clip_analysis.dart';
 import '../services/app_state.dart';
+import '../services/cache_manager.dart';
 import '../services/frame_extractor.dart';
 import '../services/whisper_transcriber.dart';
 import '../services/renderer.dart';
@@ -56,18 +57,42 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('AutoVlog', style: TextStyle(color: Colors.white)),
         actions: [
           PopupMenuButton<_CacheAction>(
-            icon: const Icon(Icons.delete_sweep_outlined, color: Colors.white70),
+            icon: const Icon(
+              Icons.delete_sweep_outlined,
+              color: Colors.white70,
+            ),
             tooltip: '캐시 지우기',
             color: const Color(0xFF1A1A2E),
             onSelected: (action) => _clearCache(context, action),
             itemBuilder: (_) => const [
               PopupMenuItem(
                 value: _CacheAction.stabilizer,
-                child: _CacheMenuItem(Icons.videocam_off_outlined, '손떨방 캐시'),
+                child: _CacheMenuItem(Icons.videocam_off_outlined, '손떨림 보정 영상'),
+              ),
+              PopupMenuItem(
+                value: _CacheAction.analysis,
+                child: _CacheMenuItem(Icons.analytics_outlined, 'AI 분석/자막 캐시'),
+              ),
+              PopupMenuItem(
+                value: _CacheAction.scanAndScores,
+                child: _CacheMenuItem(
+                  Icons.photo_filter_outlined,
+                  '스캔/품질 점수 캐시',
+                ),
+              ),
+              PopupMenuItem(
+                value: _CacheAction.generated,
+                child: _CacheMenuItem(
+                  Icons.video_file_outlined,
+                  '생성물/임시 영상 캐시',
+                ),
               ),
               PopupMenuItem(
                 value: _CacheAction.aiModel,
-                child: _CacheMenuItem(Icons.smart_toy_outlined, 'AI 모델 (Gemma)'),
+                child: _CacheMenuItem(
+                  Icons.smart_toy_outlined,
+                  'AI 모델 (Gemma)',
+                ),
               ),
               PopupMenuItem(
                 value: _CacheAction.clipModel,
@@ -199,19 +224,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _clearCache(BuildContext ctx, _CacheAction action) async {
-    int bytes = 0;
-
-    Future<int> deleteFiles(Directory dir, bool Function(String) filter) async {
-      int total = 0;
-      if (!await dir.exists()) return 0;
-      await for (final f in dir.list()) {
-        if (f is File && filter(p.basename(f.path))) {
-          total += await f.length().catchError((_) => 0);
-          await f.delete().catchError((_) => f);
-        }
-      }
-      return total;
-    }
+    final cache = CacheManager();
+    var bytes = 0;
 
     Future<int> deleteDir(Directory dir) async {
       if (!await dir.exists()) return 0;
@@ -224,32 +238,56 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     if (action == _CacheAction.stabilizer || action == _CacheAction.all) {
-      final tmp = await getTemporaryDirectory();
-      bytes += await deleteFiles(tmp, (n) =>
-        n.startsWith('stabilized_') || n.startsWith('gf_in_') || n.startsWith('vidstab_'));
+      bytes += await cache.clear(stabilized: true);
+    }
+    if (action == _CacheAction.analysis || action == _CacheAction.all) {
+      bytes += await cache.clear(analysis: true, transcripts: true);
+      if (ctx.mounted) {
+        await ctx.read<AppState>().clearSubtitleCache();
+      }
+    }
+    if (action == _CacheAction.scanAndScores || action == _CacheAction.all) {
+      bytes += await cache.clear(mediaItems: true, photoScores: true);
+    }
+    if (action == _CacheAction.generated || action == _CacheAction.all) {
+      bytes += await cache.clear(
+        stabilized: true,
+        transcripts: true,
+        renderSegments: true,
+        tempRender: true,
+      );
     }
     if (action == _CacheAction.aiModel || action == _CacheAction.all) {
       final appSupport = await getApplicationSupportDirectory();
-      bytes += await deleteDir(Directory(p.join(appSupport.path, 'autovlog_models')));
+      bytes += await deleteDir(
+        Directory(p.join(appSupport.path, 'autovlog_models')),
+      );
     }
     if (action == _CacheAction.clipModel || action == _CacheAction.all) {
       final docs = await getApplicationDocumentsDirectory();
       bytes += await deleteDir(Directory(p.join(docs.path, 'models')));
     }
-    if (action == _CacheAction.all) {
-      final appSupport = await getApplicationSupportDirectory();
-      bytes += await deleteDir(Directory(p.join(appSupport.path, 'analysis_cache')));
-    }
 
     if (!ctx.mounted) return;
     final mb = (bytes / 1024 / 1024).toStringAsFixed(1);
     ScaffoldMessenger.of(ctx).showSnackBar(
-      SnackBar(content: Text('${mb}MB 삭제됨'), duration: const Duration(seconds: 2)),
+      SnackBar(
+        content: Text('${mb}MB 삭제됨'),
+        duration: const Duration(seconds: 2),
+      ),
     );
   }
 }
 
-enum _CacheAction { stabilizer, aiModel, clipModel, all }
+enum _CacheAction {
+  stabilizer,
+  analysis,
+  scanAndScores,
+  generated,
+  aiModel,
+  clipModel,
+  all,
+}
 
 class _CacheMenuItem extends StatelessWidget {
   final IconData icon;
@@ -375,7 +413,11 @@ class _AutoSelectionPanel extends StatelessWidget {
             children: [
               const _ResetAllRatingsButton(),
               const SizedBox(width: 8),
-              Expanded(child: _RateSelectedButton(selectedCount: state.selectedItemCount)),
+              Expanded(
+                child: _RateSelectedButton(
+                  selectedCount: state.selectedItemCount,
+                ),
+              ),
             ],
           ),
         ],
@@ -425,13 +467,14 @@ class _RateSelectedButtonState extends State<_RateSelectedButton> {
             ? const SizedBox(
                 width: 14,
                 height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amber),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.amber,
+                ),
               )
             : const Icon(Icons.star, size: 16),
         label: Text(
-          _loading
-              ? '별점 추가 중...'
-              : '선택된 ${widget.selectedCount}개 사진에 별점 1개 추가',
+          _loading ? '별점 추가 중...' : '선택된 ${widget.selectedCount}개 사진에 별점 1개 추가',
           style: const TextStyle(fontSize: 13),
         ),
       ),
@@ -545,17 +588,18 @@ class _VideoPhotoRatioSliderState extends State<_VideoPhotoRatioSlider> {
     const targetMs = 60000;
     const avgVideoMs = 6000;
     const avgPhotoMs = 3000;
-    final avgSlotMs =
-        avgVideoMs * videoRatio + avgPhotoMs * (1 - videoRatio);
+    final avgSlotMs = avgVideoMs * videoRatio + avgPhotoMs * (1 - videoRatio);
     if (avgSlotMs == 0) return (0, 0);
     final total = (targetMs / avgSlotMs).round();
     final videos = (total * videoRatio).round().clamp(0, widget.videoCount);
-    final photos = (total * (1 - videoRatio)).round().clamp(0, widget.photoCount);
+    final photos = (total * (1 - videoRatio)).round().clamp(
+      0,
+      widget.photoCount,
+    );
     return (photos, videos);
   }
 
-  bool get _isAuto =>
-      (_sliderValue - _autoRatio).abs() < 0.5 / _divisions;
+  bool get _isAuto => (_sliderValue - _autoRatio).abs() < 0.5 / _divisions;
 
   @override
   Widget build(BuildContext context) {
@@ -567,8 +611,11 @@ class _VideoPhotoRatioSliderState extends State<_VideoPhotoRatioSlider> {
       children: [
         Row(
           children: [
-            const Icon(Icons.photo_library_outlined,
-                size: 13, color: Colors.tealAccent),
+            const Icon(
+              Icons.photo_library_outlined,
+              size: 13,
+              color: Colors.tealAccent,
+            ),
             const SizedBox(width: 6),
             Text(
               '영상/사진 비율${isAuto ? ' (자동)' : ''}',
@@ -591,8 +638,7 @@ class _VideoPhotoRatioSliderState extends State<_VideoPhotoRatioSlider> {
                 style: TextStyle(
                   color: isAuto ? Colors.grey[700] : Colors.tealAccent,
                   fontSize: 10,
-                  decoration:
-                      isAuto ? null : TextDecoration.underline,
+                  decoration: isAuto ? null : TextDecoration.underline,
                 ),
               ),
             ),
@@ -611,10 +657,12 @@ class _VideoPhotoRatioSliderState extends State<_VideoPhotoRatioSlider> {
               child: SliderTheme(
                 data: SliderThemeData(
                   trackHeight: 3,
-                  thumbShape:
-                      const RoundSliderThumbShape(enabledThumbRadius: 6),
-                  overlayShape:
-                      const RoundSliderOverlayShape(overlayRadius: 12),
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 6,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 12,
+                  ),
                   activeTrackColor: Colors.tealAccent,
                   inactiveTrackColor: const Color(0xFF2A2A2A),
                   thumbColor: Colors.tealAccent,
@@ -700,9 +748,7 @@ class _QualityFilterSlider extends StatelessWidget {
     final hasScores = histogram.any((c) => c > 0);
     if (!hasScores) return const SizedBox.shrink();
 
-    final label = percent >= 1.0
-        ? '전체 사용'
-        : '상위 ${(percent * 100).round()}%';
+    final label = percent >= 1.0 ? '전체 사용' : '상위 ${(percent * 100).round()}%';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -766,7 +812,9 @@ class _ScoreHistogram extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: List.generate(10, (i) {
           final count = histogram[i];
-          final barH = count > 0 ? (count / maxCount * 28).clamp(2.0, 28.0) : 0.0;
+          final barH = count > 0
+              ? (count / maxCount * 28).clamp(2.0, 28.0)
+              : 0.0;
           final active = i >= cutoffBucket;
           return Expanded(
             child: Padding(
@@ -817,7 +865,10 @@ class _DateHeader extends StatelessWidget {
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               activeColor: Colors.deepPurpleAccent,
               checkColor: Colors.white,
-              side: const BorderSide(color: Colors.deepPurpleAccent, width: 1.5),
+              side: const BorderSide(
+                color: Colors.deepPurpleAccent,
+                width: 1.5,
+              ),
               onChanged: (_) {
                 final paths = items.map((i) => i.path).toList();
                 state.setGroupSelected(paths, !allSelected);
@@ -852,10 +903,7 @@ class _MediaScrollView extends StatelessWidget {
   final Map<String, List<MediaItem>> groupedItems;
   final String Function(String) dateLabel;
 
-  const _MediaScrollView({
-    required this.groupedItems,
-    required this.dateLabel,
-  });
+  const _MediaScrollView({required this.groupedItems, required this.dateLabel});
 
   @override
   Widget build(BuildContext context) {
@@ -888,7 +936,6 @@ class _MediaScrollView extends StatelessWidget {
     return CustomScrollView(slivers: slivers);
   }
 }
-
 
 class _MediaThumbnailTile extends StatefulWidget {
   final MediaItem item;
@@ -1572,8 +1619,9 @@ class _FpsSelector extends StatelessWidget {
                       style: TextStyle(
                         color: selected ? Colors.white : Colors.grey[500],
                         fontSize: 13,
-                        fontWeight:
-                            selected ? FontWeight.bold : FontWeight.normal,
+                        fontWeight: selected
+                            ? FontWeight.bold
+                            : FontWeight.normal,
                       ),
                     ),
                   ),
@@ -1820,7 +1868,8 @@ class _AudioPanelState extends State<_AudioPanel> {
           _bgmDuration = dur;
           final existStart = state.bgmStartOffset.inSeconds.toDouble();
           _startFrac = (existStart / durSec).clamp(0.0, 1.0);
-          final existEnd = state.bgmEndOffset?.inSeconds.toDouble() ??
+          final existEnd =
+              state.bgmEndOffset?.inSeconds.toDouble() ??
               math.min(existStart + targetSec, durSec);
           _endFrac = (existEnd / durSec).clamp(_startFrac, 1.0);
         });
@@ -2032,8 +2081,8 @@ class _AudioPanelState extends State<_AudioPanel> {
                 Text(
                   _fmtDur(
                     Duration(
-                      milliseconds:
-                          (_endFrac * _bgmDuration.inMilliseconds).round(),
+                      milliseconds: (_endFrac * _bgmDuration.inMilliseconds)
+                          .round(),
                     ),
                   ),
                   style: const TextStyle(color: Colors.white54, fontSize: 11),
@@ -2122,7 +2171,7 @@ class _BgmRangeBarState extends State<_BgmRangeBar> {
               // play cursor position within selected range
               final posFrac = widget.bgmDuration.inMilliseconds > 0
                   ? widget.playPosition.inMilliseconds /
-                      widget.bgmDuration.inMilliseconds
+                        widget.bgmDuration.inMilliseconds
                   : 0.0;
               // target window size as fraction
               final targetFrac = math.min(
@@ -2330,10 +2379,8 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (_) => _SubtitlePreviewSheet(
-        videoPath: videoPath,
-        subtitles: segments,
-      ),
+      builder: (_) =>
+          _SubtitlePreviewSheet(videoPath: videoPath, subtitles: segments),
     );
   }
 
@@ -2379,26 +2426,63 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             // 언어 + 테스트
             Row(
               children: [
-                const Text('언어', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const Text(
+                  '언어',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
                 const SizedBox(width: 12),
-                _LangChip(label: '한국어', value: 'ko', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                _LangChip(
+                  label: '한국어',
+                  value: 'ko',
+                  group: state.subtitleLanguage,
+                  onTap: state.setSubtitleLanguage,
+                ),
                 const SizedBox(width: 6),
-                _LangChip(label: 'English', value: 'en', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                _LangChip(
+                  label: 'English',
+                  value: 'en',
+                  group: state.subtitleLanguage,
+                  onTap: state.setSubtitleLanguage,
+                ),
                 const SizedBox(width: 6),
-                _LangChip(label: '自動', value: 'auto', group: state.subtitleLanguage, onTap: state.setSubtitleLanguage),
+                _LangChip(
+                  label: '自動',
+                  value: 'auto',
+                  group: state.subtitleLanguage,
+                  onTap: state.setSubtitleLanguage,
+                ),
                 const Spacer(),
                 _testing
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.deepPurpleAccent))
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.deepPurpleAccent,
+                        ),
+                      )
                     : GestureDetector(
                         onTap: () => _testSubtitle(state),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
                           decoration: BoxDecoration(
                             color: const Color(0xFF2A2A2A),
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Colors.deepPurpleAccent, width: 1),
+                            border: Border.all(
+                              color: Colors.deepPurpleAccent,
+                              width: 1,
+                            ),
                           ),
-                          child: const Text('테스트', style: TextStyle(color: Colors.deepPurpleAccent, fontSize: 12)),
+                          child: const Text(
+                            '테스트',
+                            style: TextStyle(
+                              color: Colors.deepPurpleAccent,
+                              fontSize: 12,
+                            ),
+                          ),
                         ),
                       ),
               ],
@@ -2407,10 +2491,24 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             // 모델 크기
             Row(
               children: [
-                const Text('모델', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const Text(
+                  '모델',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
                 const SizedBox(width: 12),
-                for (final m in ['tiny', 'base', 'small', 'medium', 'large']) ...[
-                  _LangChip(label: m, value: m, group: state.subtitleModel, onTap: state.setSubtitleModel),
+                for (final m in [
+                  'tiny',
+                  'base',
+                  'small',
+                  'medium',
+                  'large',
+                ]) ...[
+                  _LangChip(
+                    label: m,
+                    value: m,
+                    group: state.subtitleModel,
+                    onTap: state.setSubtitleModel,
+                  ),
                   const SizedBox(width: 4),
                 ],
               ],
@@ -2419,7 +2517,12 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             // VAD 필터
             Row(
               children: [
-                const Expanded(child: Text('VAD 필터', style: TextStyle(color: Colors.white70, fontSize: 13))),
+                const Expanded(
+                  child: Text(
+                    'VAD 필터',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                ),
                 Switch(
                   value: state.subtitleVadFilter,
                   activeThumbColor: Colors.deepPurple,
@@ -2431,7 +2534,9 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             _SubtitleSlider(
               label: '비음성 임계값',
               value: state.subtitleNoSpeechThreshold,
-              min: 0.1, max: 0.99, divisions: 18,
+              min: 0.1,
+              max: 0.99,
+              divisions: 18,
               valueLabel: state.subtitleNoSpeechThreshold.toStringAsFixed(2),
               onChanged: state.setSubtitleNoSpeechThreshold,
               tooltip: '높을수록 음성 아닌 구간 필터 강화',
@@ -2440,7 +2545,9 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             _SubtitleSlider(
               label: 'Temperature',
               value: state.subtitleTemperature,
-              min: 0.0, max: 1.0, divisions: 10,
+              min: 0.0,
+              max: 1.0,
+              divisions: 10,
               valueLabel: state.subtitleTemperature.toStringAsFixed(1),
               onChanged: state.setSubtitleTemperature,
               tooltip: '0=결정론적, 높을수록 다양하나 오류↑',
@@ -2449,7 +2556,9 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             _SubtitleSlider(
               label: '압축비 임계값',
               value: state.subtitleCompressionRatio,
-              min: 1.0, max: 5.0, divisions: 16,
+              min: 1.0,
+              max: 5.0,
+              divisions: 16,
               valueLabel: state.subtitleCompressionRatio.toStringAsFixed(1),
               onChanged: state.setSubtitleCompressionRatio,
               tooltip: '반복 텍스트 필터 강도 (낮을수록 엄격)',
@@ -2458,7 +2567,9 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             _SubtitleSlider(
               label: '침묵 감지 (dB)',
               value: state.subtitleSilenceDb,
-              min: -45.0, max: -10.0, divisions: 35,
+              min: -45.0,
+              max: -10.0,
+              divisions: 35,
               valueLabel: '${state.subtitleSilenceDb.toStringAsFixed(0)}dB',
               onChanged: state.setSubtitleSilenceDb,
               tooltip: '배경소음 기준선 (높을수록 더 많이 침묵으로 인식)',
@@ -2467,12 +2578,22 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             const Divider(height: 1, color: Color(0xFF2A2A2A)),
             const SizedBox(height: 10),
             // 자막 디자인
-            const Text('자막 디자인', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+            const Text(
+              '자막 디자인',
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             const SizedBox(height: 8),
             // 폰트
             Row(
               children: [
-                const Text('폰트', style: TextStyle(color: Colors.white54, fontSize: 12)),
+                const Text(
+                  '폰트',
+                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                ),
                 const SizedBox(width: 12),
                 if (state.systemFonts.isEmpty)
                   const SizedBox(
@@ -2505,7 +2626,12 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             // 아웃라인
             Row(
               children: [
-                const Expanded(child: Text('아웃라인', style: TextStyle(color: Colors.white54, fontSize: 12))),
+                const Expanded(
+                  child: Text(
+                    '아웃라인',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ),
                 Switch(
                   value: state.subtitleOutlineEnabled,
                   activeThumbColor: Colors.deepPurple,
@@ -2517,7 +2643,9 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
               _SubtitleSlider(
                 label: '아웃라인 두께',
                 value: state.subtitleOutlineWidth,
-                min: 0.5, max: 5.0, divisions: 9,
+                min: 0.5,
+                max: 5.0,
+                divisions: 9,
                 valueLabel: state.subtitleOutlineWidth.toStringAsFixed(1),
                 onChanged: state.setSubtitleOutlineWidth,
                 tooltip: '자막 테두리 두께',
@@ -2525,7 +2653,12 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
             // 검은 배경
             Row(
               children: [
-                const Expanded(child: Text('검은 배경', style: TextStyle(color: Colors.white54, fontSize: 12))),
+                const Expanded(
+                  child: Text(
+                    '검은 배경',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ),
                 Switch(
                   value: state.subtitleBackgroundEnabled,
                   activeThumbColor: Colors.deepPurple,
@@ -2543,23 +2676,39 @@ class _SubtitlePanelState extends State<_SubtitlePanel> {
                 await state.clearSubtitleCache();
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('자막 캐시가 삭제되었습니다.'), duration: Duration(seconds: 2)),
+                    const SnackBar(
+                      content: Text('자막 캐시가 삭제되었습니다.'),
+                      duration: Duration(seconds: 2),
+                    ),
                   );
                 }
               },
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
                   color: const Color(0xFF2A1A1A),
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6), width: 1),
+                  border: Border.all(
+                    color: Colors.redAccent.withValues(alpha: 0.6),
+                    width: 1,
+                  ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: const [
-                    Icon(Icons.delete_outline, size: 14, color: Colors.redAccent),
+                    Icon(
+                      Icons.delete_outline,
+                      size: 14,
+                      color: Colors.redAccent,
+                    ),
                     SizedBox(width: 6),
-                    Text('자막 캐시 삭제', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                    Text(
+                      '자막 캐시 삭제',
+                      style: TextStyle(color: Colors.redAccent, fontSize: 12),
+                    ),
                   ],
                 ),
               ),
@@ -2613,10 +2762,16 @@ class _SubtitleStylePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fontFamily = state.subtitleFontName.isEmpty ? null : state.subtitleFontName;
+    final fontFamily = state.subtitleFontName.isEmpty
+        ? null
+        : state.subtitleFontName;
 
-    final outlineColor = state.subtitleOutlineEnabled ? Colors.black : Colors.transparent;
-    final outlineWidth = state.subtitleOutlineEnabled ? state.subtitleOutlineWidth : 0.0;
+    final outlineColor = state.subtitleOutlineEnabled
+        ? Colors.black
+        : Colors.transparent;
+    final outlineWidth = state.subtitleOutlineEnabled
+        ? state.subtitleOutlineWidth
+        : 0.0;
     const sampleText = '자막 미리보기 Sample';
 
     return Container(
@@ -2700,8 +2855,16 @@ class _SubtitleSlider extends StatelessWidget {
         children: [
           Row(
             children: [
-              Expanded(child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12))),
-              Text(valueLabel, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+              ),
+              Text(
+                valueLabel,
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
+              ),
             ],
           ),
           SliderTheme(
@@ -2755,7 +2918,11 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
     super.dispose();
   }
 
-  Future<void> _pickAndTest(double smoothness, StabilizationMethod method, {bool cropBorders = true}) async {
+  Future<void> _pickAndTest(
+    double smoothness,
+    StabilizationMethod method, {
+    bool cropBorders = true,
+  }) async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.video,
       allowMultiple: false,
@@ -2771,7 +2938,12 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
     await _runTest(path, smoothness, method, cropBorders: cropBorders);
   }
 
-  Future<void> _runTest(String path, double smoothness, StabilizationMethod method, {bool cropBorders = true}) async {
+  Future<void> _runTest(
+    String path,
+    double smoothness,
+    StabilizationMethod method, {
+    bool cropBorders = true,
+  }) async {
     final appState = context.read<AppState>();
     setState(() {
       _isTesting = true;
@@ -2891,17 +3063,22 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                 ToggleButtons(
                   isSelected: [
                     state.stabilizationMethod == StabilizationMethod.vidstab,
-                    state.stabilizationMethod == StabilizationMethod.gyroflowCli,
+                    state.stabilizationMethod ==
+                        StabilizationMethod.gyroflowCli,
                   ],
                   onPressed: (i) => state.setStabilizationMethod(
-                    i == 0 ? StabilizationMethod.vidstab
-                    : StabilizationMethod.gyroflowCli,
+                    i == 0
+                        ? StabilizationMethod.vidstab
+                        : StabilizationMethod.gyroflowCli,
                   ),
                   borderRadius: BorderRadius.circular(8),
                   selectedColor: Colors.white,
                   fillColor: Colors.deepPurple,
                   color: Colors.white54,
-                  constraints: const BoxConstraints(minHeight: 30, minWidth: 80),
+                  constraints: const BoxConstraints(
+                    minHeight: 30,
+                    minWidth: 80,
+                  ),
                   children: const [
                     Text('vidstab', style: TextStyle(fontSize: 12)),
                     Text('gyroflow', style: TextStyle(fontSize: 12)),
@@ -2931,7 +3108,8 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                       max: 1.0,
                       divisions: 20,
                       activeColor: Colors.deepPurple,
-                      label: '${(state.stabilizationShakeThreshold * 100).toInt()}%',
+                      label:
+                          '${(state.stabilizationShakeThreshold * 100).toInt()}%',
                       onChanged: state.setStabilizationShakeThreshold,
                     ),
                   ),
@@ -2939,7 +3117,10 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                     width: 32,
                     child: Text(
                       '${(state.stabilizationShakeThreshold * 100).toInt()}%',
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
                       textAlign: TextAlign.right,
                     ),
                   ),
@@ -2979,33 +3160,38 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                 ),
               ),
             ],
-            if (state.stabilizationMethod == StabilizationMethod.gyroflowCli) ...[
+            if (state.stabilizationMethod ==
+                StabilizationMethod.gyroflowCli) ...[
               const Divider(height: 16, color: Color(0xFF2A2A2A)),
               _GfSlider(
                 label: '줌 한계',
                 value: state.gfMaxZoom,
-                min: 100, max: 200,
+                min: 100,
+                max: 200,
                 format: (v) => '${v.round()}%',
                 onChanged: state.setGfMaxZoom,
               ),
               _GfSlider(
                 label: '줌 속도',
                 value: state.gfZoomWindow,
-                min: 1, max: 30,
+                min: 1,
+                max: 30,
                 format: (v) => '${v.round()}s',
                 onChanged: state.setGfZoomWindow,
               ),
               _GfSlider(
                 label: '렌즈 보정',
                 value: state.gfLensCorrection,
-                min: 0, max: 1,
+                min: 0,
+                max: 1,
                 format: (v) => '${(v * 100).round()}%',
                 onChanged: state.setGfLensCorrection,
               ),
               _GfSlider(
                 label: '롤링셔터',
                 value: state.gfRollingShutter,
-                min: 0, max: 50,
+                min: 0,
+                max: 50,
                 format: (v) => v == 0 ? '꺼짐' : '${v.round()}ms',
                 onChanged: state.setGfRollingShutter,
               ),
@@ -3021,9 +3207,18 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
               origPlayer: _origPlayer,
               stabPlayer: _stabPlayer,
               hasResult: _stabilizedVideoPath != null,
-              onPickVideo: () => _pickAndTest(state.stabilizationSmoothness, state.stabilizationMethod, cropBorders: state.stabilizationCropBorders),
+              onPickVideo: () => _pickAndTest(
+                state.stabilizationSmoothness,
+                state.stabilizationMethod,
+                cropBorders: state.stabilizationCropBorders,
+              ),
               onRetest: _testVideoPath != null
-                  ? () => _runTest(_testVideoPath!, state.stabilizationSmoothness, state.stabilizationMethod, cropBorders: state.stabilizationCropBorders)
+                  ? () => _runTest(
+                      _testVideoPath!,
+                      state.stabilizationSmoothness,
+                      state.stabilizationMethod,
+                      cropBorders: state.stabilizationCropBorders,
+                    )
                   : null,
             ),
           ],
@@ -3264,7 +3459,6 @@ class _DurationSelector extends StatelessWidget {
   }
 }
 
-
 class _GfSlider extends StatelessWidget {
   final String label;
   final double value;
@@ -3289,12 +3483,16 @@ class _GfSlider extends StatelessWidget {
       children: [
         SizedBox(
           width: 72,
-          child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          child: Text(
+            label,
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
         ),
         Expanded(
           child: Slider(
             value: value.clamp(min, max),
-            min: min, max: max,
+            min: min,
+            max: max,
             activeColor: Colors.deepPurple,
             inactiveColor: Colors.white12,
             onChanged: onChanged,
@@ -3408,20 +3606,25 @@ class _SubtitlePreviewSheetState extends State<_SubtitlePreviewSheet> {
                           color: Colors.black,
                           child: Center(
                             child: CircularProgressIndicator(
-                                color: Colors.deepPurple),
+                              color: Colors.deepPurple,
+                            ),
                           ),
                         ),
                   if (_initialized)
                     StreamBuilder<Duration>(
                       stream: _player.stream.position,
                       builder: (_, snap) {
-                        final text = _currentSubtitle(snap.data ?? Duration.zero);
+                        final text = _currentSubtitle(
+                          snap.data ?? Duration.zero,
+                        );
                         if (text == null) return const SizedBox.shrink();
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
                             decoration: BoxDecoration(
                               color: Colors.black54,
                               borderRadius: BorderRadius.circular(4),
@@ -3482,9 +3685,10 @@ class _SubtitlePreviewSheetState extends State<_SubtitlePreviewSheet> {
               child: Text(
                 '인식된 자막',
                 style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold),
+                  color: Colors.white70,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
             const SizedBox(height: 6),
@@ -3505,14 +3709,18 @@ class _SubtitlePreviewSheetState extends State<_SubtitlePreviewSheet> {
                         Text(
                           start,
                           style: const TextStyle(
-                              color: Colors.deepPurpleAccent, fontSize: 11),
+                            color: Colors.deepPurpleAccent,
+                            fontSize: 11,
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             s.text,
                             style: const TextStyle(
-                                color: Colors.white70, fontSize: 12),
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
                           ),
                         ),
                       ],

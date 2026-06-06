@@ -117,8 +117,12 @@ class Renderer {
         final clipDur = editClip.duration;
         String sourcePath = clip.item.path;
         final shakeScore = clip.shakeScore ?? 0.0;
-        debugPrint('[Renderer] clip $i | shakeScore=$shakeScore | stabilizationEnabled=$stabilizationEnabled | method=$stabilizationMethod');
-        if (stabilizationEnabled && (stabilizationMethod == StabilizationMethod.gyroflowCli || shakeScore >= stabilizationShakeThreshold)) {
+        debugPrint(
+          '[Renderer] clip $i | shakeScore=$shakeScore | stabilizationEnabled=$stabilizationEnabled | method=$stabilizationMethod',
+        );
+        if (stabilizationEnabled &&
+            (stabilizationMethod == StabilizationMethod.gyroflowCli ||
+                shakeScore >= stabilizationShakeThreshold)) {
           debugPrint('[Renderer] clip $i → stabilizing: ${clip.item.path}');
           try {
             final stabProgress = i / plan.clips.length * 0.7;
@@ -146,7 +150,9 @@ class Renderer {
             sourcePath = clip.item.path;
           }
         } else {
-          debugPrint('[Renderer] clip $i → skipped stabilization (enabled=$stabilizationEnabled, score=$shakeScore)');
+          debugPrint(
+            '[Renderer] clip $i → skipped stabilization (enabled=$stabilizationEnabled, score=$shakeScore)',
+          );
         }
         await _trimVideo(
           sourcePath,
@@ -164,7 +170,9 @@ class Renderer {
     }
 
     // Step 2: Write concat list
-    debugPrint('[Renderer] plan.clips=${plan.clips.length}, segmentPaths=${segmentPaths.length}');
+    debugPrint(
+      '[Renderer] plan.clips=${plan.clips.length}, segmentPaths=${segmentPaths.length}',
+    );
     if (segmentPaths.isEmpty) {
       throw Exception('렌더링할 클립이 없습니다. 클립이 선택되었는지 확인해 주세요.');
     }
@@ -229,6 +237,7 @@ class Renderer {
   ) async {
     final seconds = duration.inMilliseconds / 1000.0;
     final fps = outputFps.value.toString();
+    final timeScale = (outputFps.value * 1000).toString();
     await _ffmpegWithEncoderFallback([
       '-loop',
       '1',
@@ -241,7 +250,7 @@ class Renderer {
       '-i',
       'anullsrc=r=44100:cl=stereo',
       '-vf',
-      _fitFilter(aspectRatio, fitMode),
+      '${_fitFilter(aspectRatio, fitMode)},fps=$fps,settb=AVTB,setpts=N/($fps*TB)',
       '-t',
       seconds.toStringAsFixed(3),
       ...encoder.args,
@@ -249,6 +258,10 @@ class Renderer {
       'aac',
       '-pix_fmt',
       'yuv420p',
+      '-fps_mode',
+      'cfr',
+      '-video_track_timescale',
+      timeScale,
       '-r',
       fps,
       '-shortest',
@@ -270,6 +283,7 @@ class Renderer {
     final startSeconds = start.inMilliseconds / 1000.0;
     final seconds = dur.inMilliseconds / 1000.0;
     final fps = outputFps.value.toString();
+    final timeScale = (outputFps.value * 1000).toString();
     // Accurate seek (-ss after -i) avoids A/V desync from keyframe misalignment.
     await _ffmpegWithEncoderFallback([
       '-i',
@@ -279,14 +293,18 @@ class Renderer {
       '-t',
       seconds.toStringAsFixed(3),
       '-vf',
-      '${_fitFilter(aspectRatio, fitMode)},fps=$fps,setpts=PTS-STARTPTS',
+      '${_fitFilter(aspectRatio, fitMode)},fps=$fps,settb=AVTB,setpts=N/($fps*TB)',
       '-af',
-      'aresample=async=1000,asetpts=PTS-STARTPTS',
+      'aresample=async=1:first_pts=0,atrim=duration=${seconds.toStringAsFixed(3)},asetpts=PTS-STARTPTS',
       ...encoder.args,
       '-c:a',
       'aac',
       '-pix_fmt',
       'yuv420p',
+      '-fps_mode',
+      'cfr',
+      '-video_track_timescale',
+      timeScale,
       '-r',
       fps,
       '-g',
@@ -314,7 +332,14 @@ class Renderer {
     double subtitleOutlineWidth = 2.0,
     bool subtitleBackgroundEnabled = false,
   }) async {
-    final args = <String>['-f', 'concat', '-safe', '0', '-i', p.basename(concatFile)];
+    final args = <String>[
+      '-f',
+      'concat',
+      '-safe',
+      '0',
+      '-i',
+      p.basename(concatFile),
+    ];
 
     if (bgmPath != null) {
       args.addAll([
@@ -337,7 +362,8 @@ class Renderer {
         'Alignment=2',
         'MarginV=60',
       ];
-      if (subtitleFontName.isNotEmpty) styleParts.add('FontName=$subtitleFontName');
+      if (subtitleFontName.isNotEmpty)
+        styleParts.add('FontName=$subtitleFontName');
       if (subtitleOutlineEnabled) {
         styleParts.add('OutlineColour=&H00000000');
         styleParts.add('Outline=${subtitleOutlineWidth.toStringAsFixed(1)}');
@@ -406,16 +432,25 @@ class Renderer {
       '192k',
       '-pix_fmt',
       'yuv420p',
+      '-fps_mode',
+      'cfr',
+      '-video_track_timescale',
+      (outputFps.value * 1000).toString(),
       '-r',
       outputFps.value.toString(),
       '-movflags',
       '+faststart',
-      '-shortest',
+      '-t',
+      durSec,
       '-y',
       output,
     ]);
 
-    await _ffmpegWithEncoderFallback(args, encoder, workingDirectory: workingDirectory);
+    await _ffmpegWithEncoderFallback(
+      args,
+      encoder,
+      workingDirectory: workingDirectory,
+    );
   }
 
   String? _buildGlobalSrt(EditPlan plan) {
@@ -434,19 +469,25 @@ class Renderer {
       final clipStart = editClip.start;
       final clipEnd = clipStart + editClip.duration;
 
-      debugPrint('[SRT] clip=${editClip.analysis.item.name} timeOffset=${timeOffset.inMilliseconds}ms clipStart=${clipStart.inMilliseconds}ms clipEnd=${clipEnd.inMilliseconds}ms subs=${subs.length}');
+      debugPrint(
+        '[SRT] clip=${editClip.analysis.item.name} timeOffset=${timeOffset.inMilliseconds}ms clipStart=${clipStart.inMilliseconds}ms clipEnd=${clipEnd.inMilliseconds}ms subs=${subs.length}',
+      );
 
       for (final seg in subs) {
         if (!seg.enabled) continue;
         // Only include segments within the trimmed range
         if (seg.end <= clipStart || seg.start >= clipEnd) {
-          debugPrint('[SRT]   SKIP seg=${seg.start.inMilliseconds}~${seg.end.inMilliseconds}ms "${seg.text}"');
+          debugPrint(
+            '[SRT]   SKIP seg=${seg.start.inMilliseconds}~${seg.end.inMilliseconds}ms "${seg.text}"',
+          );
           continue;
         }
 
         // Clamp globalStart so subtitles starting before clip trim don't bleed back.
         final rawGlobalStart = timeOffset + (seg.start - clipStart);
-        final globalStart = rawGlobalStart < timeOffset ? timeOffset : rawGlobalStart;
+        final globalStart = rawGlobalStart < timeOffset
+            ? timeOffset
+            : rawGlobalStart;
         final rawEnd = timeOffset + (seg.end - clipStart);
         final globalEnd = rawEnd < timeOffset + editClip.duration
             ? rawEnd
@@ -454,7 +495,9 @@ class Renderer {
 
         if (globalEnd <= globalStart) continue;
 
-        debugPrint('[SRT]   INCLUDE seg=${seg.start.inMilliseconds}~${seg.end.inMilliseconds}ms → global=${globalStart.inMilliseconds}~${globalEnd.inMilliseconds}ms "${seg.text}"');
+        debugPrint(
+          '[SRT]   INCLUDE seg=${seg.start.inMilliseconds}~${seg.end.inMilliseconds}ms → global=${globalStart.inMilliseconds}~${globalEnd.inMilliseconds}ms "${seg.text}"',
+        );
 
         buffer.writeln(idx++);
         buffer.writeln(
@@ -618,7 +661,10 @@ class Renderer {
       await _ffmpeg(args, workingDirectory: workingDirectory);
     } catch (_) {
       if (encoder.name == 'libx264') rethrow;
-      await _ffmpeg(_replaceEncoder(args, _libx264Encoder), workingDirectory: workingDirectory);
+      await _ffmpeg(
+        _replaceEncoder(args, _libx264Encoder),
+        workingDirectory: workingDirectory,
+      );
     }
   }
 

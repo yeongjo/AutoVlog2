@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../services/app_state.dart';
 import 'result_screen.dart';
@@ -9,6 +10,7 @@ class ProgressScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final errorMessage = state.errorMessage ?? '알 수 없는 오류';
 
     if (state.status == AppStatus.done) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -35,20 +37,64 @@ class ProgressScreen extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   if (state.status == AppStatus.error) ...[
-                    const Icon(Icons.error_outline, color: Colors.red, size: 64),
+                    const Icon(
+                      Icons.error_outline,
+                      color: Colors.red,
+                      size: 64,
+                    ),
                     const SizedBox(height: 16),
-                    Text(
-                      state.errorMessage ?? '알 수 없는 오류',
-                      style: const TextStyle(color: Colors.red),
-                      textAlign: TextAlign.center,
+                    Container(
+                      constraints: const BoxConstraints(maxHeight: 260),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E1E1E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: Colors.red.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          errorMessage,
+                          style: const TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 13,
+                          ),
+                          textAlign: TextAlign.left,
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 24),
-                    ElevatedButton(
-                      onPressed: () {
-                        state.reset();
-                        Navigator.of(context).pop();
-                      },
-                      child: const Text('돌아가기'),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: () {
+                          state.reset();
+                          Navigator.of(context).pop();
+                        },
+                        child: const Text('돌아가기'),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: errorMessage),
+                          );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('오류 내용을 복사했습니다.'),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.copy),
+                        label: const Text('오류 복사'),
+                      ),
                     ),
                   ] else ...[
                     _StatusIcon(status: state.status),
@@ -59,21 +105,31 @@ class ProgressScreen extends StatelessWidget {
                         value: state.progress,
                         minHeight: 8,
                         backgroundColor: const Color(0xFF2A2A2A),
-                        valueColor: const AlwaysStoppedAnimation(Colors.deepPurple),
+                        valueColor: const AlwaysStoppedAnimation(
+                          Colors.deepPurple,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 16),
                     Text(
                       state.statusMessage,
-                      style: const TextStyle(color: Colors.white70, fontSize: 14),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 14,
+                      ),
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 8),
                     Text(
                       '${(state.progress * 100).toInt()}%',
-                      style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                    if (state.status == AppStatus.analyzing && state.analyses.isNotEmpty) ...[
+                    if (state.status == AppStatus.analyzing &&
+                        state.analyses.isNotEmpty) ...[
                       const SizedBox(height: 32),
                       _AnalyzedClipsList(analyses: state.analyses),
                     ],
@@ -118,28 +174,41 @@ class _AnalyzedClipsList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final recent = analyses.length > 5 ? analyses.sublist(analyses.length - 5) : analyses;
+    final recent = analyses.length > 5
+        ? analyses.sublist(analyses.length - 5)
+        : analyses;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('분석 완료 ${analyses.length}개', style: TextStyle(color: Colors.grey[500], fontSize: 12)),
+        Text(
+          '분석 완료 ${analyses.length}개',
+          style: TextStyle(color: Colors.grey[500], fontSize: 12),
+        ),
         const SizedBox(height: 8),
-        ...recent.map((a) => Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Row(
-                children: [
-                  Text('${a.score}/10', style: const TextStyle(color: Colors.deepPurple, fontSize: 12)),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      a.scene,
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
-                    ),
+        ...recent.map(
+          (a) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              children: [
+                Text(
+                  '${a.score}/10',
+                  style: const TextStyle(
+                    color: Colors.deepPurple,
+                    fontSize: 12,
                   ),
-                ],
-              ),
-            )),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    a.scene,
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }

@@ -20,13 +20,19 @@ class EditDecision {
   /// Pass this same list to AI story generation so clip_indices match.
   List<ClipAnalysis> sortUsable(List<ClipAnalysis> analyses) {
     var usable = analyses.where((a) => a.isUsable || a.item.pinned).toList();
-    debugPrint('[EditDecision] sortUsable: input=${analyses.length}, usable=${usable.length}');
+    debugPrint(
+      '[EditDecision] sortUsable: input=${analyses.length}, usable=${usable.length}',
+    );
     for (final a in analyses.take(5)) {
-      debugPrint('[EditDecision]   ${a.item.name}: score=${a.score}, blurry=${a.isBlurry}, dark=${a.isDark}, shake=${a.shakeScore?.toStringAsFixed(2)}, isUsable=${a.isUsable}');
+      debugPrint(
+        '[EditDecision]   ${a.item.name}: score=${a.score}, blurry=${a.isBlurry}, dark=${a.isDark}, shake=${a.shakeScore?.toStringAsFixed(2)}, isUsable=${a.isUsable}',
+      );
     }
     // Fallback: if strict filter eliminates everything, use all clips sorted by score.
     if (usable.isEmpty && analyses.isNotEmpty) {
-      debugPrint('[EditDecision] sortUsable: ALL filtered out → fallback to full list');
+      debugPrint(
+        '[EditDecision] sortUsable: ALL filtered out → fallback to full list',
+      );
       usable = List.of(analyses);
     }
     usable.sort((a, b) {
@@ -67,20 +73,29 @@ class EditDecision {
         .toList();
     // Use manual ratio if set, otherwise mirror the user's input ratio.
     final totalUsable = usable.length;
-    final inputVideoRatio = totalUsable > 0 ? videoPool.length / totalUsable : 0.0;
+    final inputVideoRatio = totalUsable > 0
+        ? videoPool.length / totalUsable
+        : 0.0;
     final effectiveVideoRatio = videoRatio ?? inputVideoRatio;
 
     final avgSlotMs =
-        (videoPool.isNotEmpty ? maxClipDuration.inMilliseconds : 0) * effectiveVideoRatio
-        + photoDuration.inMilliseconds * (1 - effectiveVideoRatio);
+        (videoPool.isNotEmpty ? maxClipDuration.inMilliseconds : 0) *
+            effectiveVideoRatio +
+        photoDuration.inMilliseconds * (1 - effectiveVideoRatio);
     final estimatedTotalClips = avgSlotMs > 0
         ? (targetDuration.inMilliseconds / avgSlotMs).ceil()
         : candidates.length;
     final minVideoSlots = videoPool.isNotEmpty
-        ? (estimatedTotalClips * effectiveVideoRatio).round().clamp(0, videoPool.length)
+        ? (estimatedTotalClips * effectiveVideoRatio).round().clamp(
+            0,
+            videoPool.length,
+          )
         : 0;
 
-    final reservedVideoPaths = videoPool.take(minVideoSlots).map((c) => c.item.path).toSet();
+    final reservedVideoPaths = videoPool
+        .take(minVideoSlots)
+        .map((c) => c.item.path)
+        .toSet();
 
     EditClip makeClip(ClipAnalysis clip, Duration remaining) {
       var desiredDuration = clip.item.type == MediaType.photo
@@ -147,16 +162,28 @@ class EditDecision {
       pickedPaths.add(clip.item.path);
     }
 
-    // Re-sort clips into chronological (time-of-day) order.
-    clips.sort((a, b) {
-      final timeCmp = _timeOrder
-          .indexOf(a.analysis.timeOfDay)
-          .compareTo(_timeOrder.indexOf(b.analysis.timeOfDay));
-      return timeCmp;
-    });
+    // Keep AI scoring for selection, then present the final timeline in the
+    // actual capture order. Missing timestamps stay after timestamped media.
+    clips.sort(_compareByTakenAt);
 
-    debugPrint('[EditDecision] decide: analyses=${analyses.length}, usable=${usable.length}, candidates=${candidates.length}, clips=${clips.length}, accumulated=${accumulated.inMilliseconds}ms');
+    debugPrint(
+      '[EditDecision] decide: analyses=${analyses.length}, usable=${usable.length}, candidates=${candidates.length}, clips=${clips.length}, accumulated=${accumulated.inMilliseconds}ms',
+    );
     return EditPlan(clips: clips, story: story, targetDuration: accumulated);
+  }
+
+  int _compareByTakenAt(EditClip a, EditClip b) {
+    final at = a.analysis.item.takenAt;
+    final bt = b.analysis.item.takenAt;
+    if (at != null && bt != null) {
+      final cmp = at.compareTo(bt);
+      if (cmp != 0) return cmp;
+    } else if (at != null) {
+      return -1;
+    } else if (bt != null) {
+      return 1;
+    }
+    return a.analysis.item.path.compareTo(b.analysis.item.path);
   }
 
   List<ClipAnalysis> _sequenceForStory(
@@ -247,7 +274,12 @@ class EditDecision {
         ? (clip.item.qualityScore ?? 0.5) * 0.5 + aiQuality * 0.5
         : (clip.item.qualityScore ?? 0.5);
     final qualityBonus = qualityBase * 1.5;
-    return clip.score + peopleBonus + storyBonus + speechBonus + qualityBonus - shakePenalty;
+    return clip.score +
+        peopleBonus +
+        storyBonus +
+        speechBonus +
+        qualityBonus -
+        shakePenalty;
   }
 
   List<String> _selectionReasons(ClipAnalysis clip, bool storyNeeded) {

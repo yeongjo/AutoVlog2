@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
@@ -21,8 +22,8 @@ class MediaScanner {
   final _scoreCache = PhotoScoreCache();
 
   MediaScanner({NimaScorer? nima, AestheticScorer? aesthetic})
-      : _nima = nima,
-        _aesthetic = aesthetic;
+    : _nima = nima,
+      _aesthetic = aesthetic;
 
   Future<void> init() => _scoreCache.load();
 
@@ -69,11 +70,12 @@ class MediaScanner {
       } else if (_videoExts.contains(ext)) {
         final stat = await entity.stat();
         final duration = await _getVideoDuration(entity.path);
+        final creationTime = await _readVideoCreationTime(entity.path);
         items.add(
           MediaItem(
             path: entity.path,
             type: MediaType.video,
-            takenAt: stat.modified,
+            takenAt: creationTime ?? stat.modified,
             duration: duration,
           ),
         );
@@ -146,6 +148,7 @@ class MediaScanner {
       await c.future;
       semCount++;
     }
+
     void releaseSem() {
       semCount--;
       if (semQueue.isNotEmpty) {
@@ -157,17 +160,21 @@ class MediaScanner {
     final pendingBatch = <({MediaItem item, _CpuMetrics2 cpu})>[];
     var gpuQueue = Future<void>.value();
 
-    Future<void> flushBatch(List<({MediaItem item, _CpuMetrics2 cpu})> batch) async {
+    Future<void> flushBatch(
+      List<({MediaItem item, _CpuMetrics2 cpu})> batch,
+    ) async {
       if (batch.isEmpty) return;
 
       List<double?> aestheticScores;
       if (hasClip) {
         // 이미 isolate에서 전처리된 Float32List 사용 → 메인스레드 디코딩 없음
         final preprocessed = batch.map((e) => e.cpu.clipInput).toList();
-        final rawScores = await _aesthetic!.scoreBatchPreprocessed(preprocessed);
-        aestheticScores = rawScores.map((s) =>
-          s != null ? ((s - 1.0) / 9.0).clamp(0.0, 1.0) : null
-        ).toList();
+        final rawScores = await _aesthetic!.scoreBatchPreprocessed(
+          preprocessed,
+        );
+        aestheticScores = rawScores
+            .map((s) => s != null ? ((s - 1.0) / 9.0).clamp(0.0, 1.0) : null)
+            .toList();
       } else {
         aestheticScores = List.filled(batch.length, null);
       }
@@ -177,7 +184,8 @@ class MediaScanner {
         final cpu = batch[i].cpu;
         double? aestheticScore = aestheticScores[i];
 
-        final nimaScore = aestheticScore ??
+        final nimaScore =
+            aestheticScore ??
             ((_nima?.isAvailable == true && cpu.nimaInput != null)
                 ? _nima!.scorePreprocessed(cpu.nimaInput!)
                 : null);
@@ -192,13 +200,17 @@ class MediaScanner {
 
         // 캐시에 저장
         if (item.takenAt != null) {
-          _scoreCache.put(item.path, item.takenAt!, CachedScore(
-            blurScore: cpu.blurScore,
-            hash: cpu.hash,
-            avgLuma: cpu.avgLuma,
-            compositionScore: cpu.compositionScore,
-            nimaScore: nimaScore,
-          ));
+          _scoreCache.put(
+            item.path,
+            item.takenAt!,
+            CachedScore(
+              blurScore: cpu.blurScore,
+              hash: cpu.hash,
+              avgLuma: cpu.avgLuma,
+              compositionScore: cpu.compositionScore,
+              nimaScore: nimaScore,
+            ),
+          );
         }
 
         done++;
@@ -272,16 +284,20 @@ class MediaScanner {
       }
 
       final normalizedQuality = quality.nimaScore != null
-          ? quality.withNimaScore((quality.nimaScore! - aestheticMin) / aestheticRange)
+          ? quality.withNimaScore(
+              (quality.nimaScore! - aestheticMin) / aestheticRange,
+            )
           : quality;
       final qualityScore = _computeQualityScore(normalizedQuality);
 
       if (quality.blurScore < _blurThreshold) {
-        filtered.add(item.copyWith(
-          selected: false,
-          filterReason: '흔들림 감지',
-          qualityScore: qualityScore,
-        ));
+        filtered.add(
+          item.copyWith(
+            selected: false,
+            filterReason: '흔들림 감지',
+            qualityScore: qualityScore,
+          ),
+        );
         continue;
       }
 
@@ -290,14 +306,18 @@ class MediaScanner {
         final existingItem = duplicateEntry.value;
         final existingScore = existingItem.qualityScore ?? 0.0;
         if (qualityScore > existingScore) {
-          final existingIdx = filtered.indexWhere((e) => e.path == existingItem.path);
+          final existingIdx = filtered.indexWhere(
+            (e) => e.path == existingItem.path,
+          );
           if (existingIdx >= 0) {
             filtered[existingIdx] = existingItem.copyWith(
               selected: false,
               filterReason: '중복: ${item.name}',
             );
           }
-          signatures[duplicateEntry.key] = item.copyWith(qualityScore: qualityScore);
+          signatures[duplicateEntry.key] = item.copyWith(
+            qualityScore: qualityScore,
+          );
           filtered.add(item.copyWith(qualityScore: qualityScore));
         } else {
           filtered.add(
@@ -317,10 +337,12 @@ class MediaScanner {
 
     // Pass 3: burst grouping — 연속 촬영(1.5초 이내 + 시각 유사) 중 최고 품질만 선택
     final eligiblePhotos = filtered
-        .where((e) =>
-            e.type == MediaType.photo &&
-            e.filterReason == null &&
-            e.takenAt != null)
+        .where(
+          (e) =>
+              e.type == MediaType.photo &&
+              e.filterReason == null &&
+              e.takenAt != null,
+        )
         .toList();
 
     int j = 0;
@@ -334,7 +356,8 @@ class MediaScanner {
         // 시간 조건 통과 → 시각 유사도 추가 검증
         final hashA = qualities[eligiblePhotos[k - 1].path]?.hash;
         final hashB = qualities[eligiblePhotos[k].path]?.hash;
-        if (hashA != null && hashB != null &&
+        if (hashA != null &&
+            hashB != null &&
             _hammingDistance(hashA, hashB) > _burstSimilarityThreshold) {
           break;
         }
@@ -401,12 +424,14 @@ class MediaScanner {
 
         for (var y = math.max(y0, 1); y < math.min(y1, h - 1); y++) {
           for (var x = math.max(x0, 1); x < math.min(x1, w - 1); x++) {
-            final gx = (_luma(image.getPixel(x + 1, y)) -
-                    _luma(image.getPixel(x - 1, y)))
-                .abs();
-            final gy = (_luma(image.getPixel(x, y + 1)) -
-                    _luma(image.getPixel(x, y - 1)))
-                .abs();
+            final gx =
+                (_luma(image.getPixel(x + 1, y)) -
+                        _luma(image.getPixel(x - 1, y)))
+                    .abs();
+            final gy =
+                (_luma(image.getPixel(x, y + 1)) -
+                        _luma(image.getPixel(x, y - 1)))
+                    .abs();
             edgeSum += math.sqrt(gx * gx + gy * gy);
             count++;
           }
@@ -418,7 +443,8 @@ class MediaScanner {
     final total = edgeDensity.reduce((a, b) => a + b);
     if (total == 0) return 0.5;
 
-    final cornerEdge = edgeDensity[0] + edgeDensity[2] + edgeDensity[6] + edgeDensity[8];
+    final cornerEdge =
+        edgeDensity[0] + edgeDensity[2] + edgeDensity[6] + edgeDensity[8];
     final score = cornerEdge / total;
 
     if (score < 0.3) return score / 0.3 * 0.5;
@@ -426,7 +452,10 @@ class MediaScanner {
     return 0.5 + (score - 0.3) / 0.55 * 0.5;
   }
 
-  MapEntry<int, MediaItem>? _findDuplicateEntry(Map<int, MediaItem> signatures, int hash) {
+  MapEntry<int, MediaItem>? _findDuplicateEntry(
+    Map<int, MediaItem> signatures,
+    int hash,
+  ) {
     for (final entry in signatures.entries) {
       if (_hammingDistance(entry.key, hash) <= 6) return entry;
     }
@@ -452,7 +481,8 @@ class MediaScanner {
       final bytes = await File(path).readAsBytes();
       final exif = img.decodeJpgExif(bytes);
       if (exif == null) return null;
-      final dto = exif.imageIfd['DateTimeOriginal']?.toString() ??
+      final dto =
+          exif.imageIfd['DateTimeOriginal']?.toString() ??
           exif.imageIfd['DateTime']?.toString();
       if (dto == null) return null;
       // EXIF 형식: "2026:05:17 11:11:34"
@@ -468,8 +498,10 @@ class MediaScanner {
   Future<Duration?> _getVideoDuration(String path) async {
     try {
       final result = await Process.run('ffprobe', [
-        '-v', 'quiet',
-        '-print_format', 'json',
+        '-v',
+        'quiet',
+        '-print_format',
+        'json',
         '-show_format',
         path,
       ]);
@@ -484,6 +516,40 @@ class MediaScanner {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<DateTime?> _readVideoCreationTime(String path) async {
+    try {
+      final result = await Process.run('ffprobe', [
+        '-v',
+        'quiet',
+        '-print_format',
+        'json',
+        '-show_entries',
+        'format_tags=creation_time:stream_tags=creation_time',
+        path,
+      ]);
+      if (result.exitCode != 0) return null;
+
+      final json = jsonDecode(result.stdout as String) as Map<String, dynamic>;
+      final candidates = <String>[
+        if ((json['format'] as Map<String, dynamic>?)?['tags']
+            case final Map<String, dynamic> tags)
+          if (tags['creation_time'] case final String value) value,
+        for (final stream in (json['streams'] as List<dynamic>? ?? const []))
+          if (stream case final Map<String, dynamic> streamMap)
+            if (streamMap['tags'] case final Map<String, dynamic> tags)
+              if (tags['creation_time'] case final String value) value,
+      ];
+
+      for (final value in candidates) {
+        final parsed = DateTime.tryParse(value);
+        if (parsed != null) return parsed.toLocal();
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
   }
 }
 
@@ -522,7 +588,8 @@ _CpuMetrics2? _cpuPreprocess2(String path) {
         for (var x = 1; x < small.width - 1; x++) {
           double luma(img.Pixel p) => 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
           final center = luma(small.getPixel(x, y)) * 4;
-          final edges = luma(small.getPixel(x - 1, y)) +
+          final edges =
+              luma(small.getPixel(x - 1, y)) +
               luma(small.getPixel(x + 1, y)) +
               luma(small.getPixel(x, y - 1)) +
               luma(small.getPixel(x, y + 1));
@@ -530,13 +597,20 @@ _CpuMetrics2? _cpuPreprocess2(String path) {
         }
       }
       final mean = values.reduce((a, b) => a + b) / values.length;
-      blurScore = values.map((v) => math.pow(v - mean, 2).toDouble()).reduce((a, b) => a + b) / values.length;
+      blurScore =
+          values
+              .map((v) => math.pow(v - mean, 2).toDouble())
+              .reduce((a, b) => a + b) /
+          values.length;
     }
 
     // average hash (8x8)
     final thumb = img.copyResize(small, width: 8, height: 8);
     double luma(img.Pixel p) => 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
-    final vals = [for (var y = 0; y < 8; y++) for (var x = 0; x < 8; x++) luma(thumb.getPixel(x, y)).round()];
+    final vals = [
+      for (var y = 0; y < 8; y++)
+        for (var x = 0; x < 8; x++) luma(thumb.getPixel(x, y)).round(),
+    ];
     final avg = vals.reduce((a, b) => a + b) / vals.length;
     var hash = 0;
     for (var i = 0; i < vals.length; i++) {
@@ -569,8 +643,14 @@ _CpuMetrics2? _cpuPreprocess2(String path) {
         final y1 = (cy == 2 ? h : y0 + cellH) - 1;
         for (var y = math.max(y0, 1); y < math.min(y1, h - 1); y++) {
           for (var x = math.max(x0, 1); x < math.min(x1, w - 1); x++) {
-            final gx = (luma(small.getPixel(x + 1, y)) - luma(small.getPixel(x - 1, y))).abs();
-            final gy = (luma(small.getPixel(x, y + 1)) - luma(small.getPixel(x, y - 1))).abs();
+            final gx =
+                (luma(small.getPixel(x + 1, y)) -
+                        luma(small.getPixel(x - 1, y)))
+                    .abs();
+            final gy =
+                (luma(small.getPixel(x, y + 1)) -
+                        luma(small.getPixel(x, y - 1)))
+                    .abs();
             edgeSum += math.sqrt(gx * gx + gy * gy);
             count++;
           }
@@ -581,20 +661,26 @@ _CpuMetrics2? _cpuPreprocess2(String path) {
     final edgeTotal = edgeDensity.reduce((a, b) => a + b);
     double compositionScore = 0.5;
     if (edgeTotal > 0) {
-      final cornerEdge = edgeDensity[0] + edgeDensity[2] + edgeDensity[6] + edgeDensity[8];
+      final cornerEdge =
+          edgeDensity[0] + edgeDensity[2] + edgeDensity[6] + edgeDensity[8];
       final score = cornerEdge / edgeTotal;
       compositionScore = score < 0.3
           ? score / 0.3 * 0.5
           : score > 0.85
-              ? 0.7
-              : 0.5 + (score - 0.3) / 0.55 * 0.5;
+          ? 0.7
+          : 0.5 + (score - 0.3) / 0.55 * 0.5;
     }
 
     // CLIP 224x224 전처리 (NCHW, CLIP normalization) — isolate 내부에서 완료
     const clipSize = 224;
     const clipMean = [0.48145466, 0.4578275, 0.40821073];
     const clipStd = [0.26862954, 0.26130258, 0.27577711];
-    final clip224 = img.copyResize(decoded, width: clipSize, height: clipSize, interpolation: img.Interpolation.linear);
+    final clip224 = img.copyResize(
+      decoded,
+      width: clipSize,
+      height: clipSize,
+      interpolation: img.Interpolation.linear,
+    );
     final clipInput = Float32List(3 * clipSize * clipSize);
     final chSize = clipSize * clipSize;
     for (var y = 0; y < clipSize; y++) {

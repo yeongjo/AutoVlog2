@@ -1,4 +1,5 @@
 import 'package:autovlog/models/clip_analysis.dart';
+import 'package:autovlog/services/edit_decision.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -55,15 +56,54 @@ void main() {
     expect(editor.chapterLabel(b), '중심');
     expect(editor.chapterLabel(c), isNull);
   });
+
+  test('edit plan final timeline follows captured time', () {
+    final analyses = [
+      _analysis(
+        'late.mp4',
+        takenAt: DateTime(2026, 5, 1, 18),
+        timeOfDay: TimeOfDay.morning,
+      ),
+      _analysis(
+        'early.jpg',
+        type: MediaType.photo,
+        takenAt: DateTime(2026, 5, 1, 9),
+        timeOfDay: TimeOfDay.night,
+      ),
+      _analysis(
+        'mid.mp4',
+        takenAt: DateTime(2026, 5, 1, 12),
+        timeOfDay: TimeOfDay.afternoon,
+      ),
+    ];
+
+    final plan = EditDecision().decide(
+      analyses: analyses,
+      story: const StoryPlan(title: '오늘', chapters: [], mood: 'calm'),
+      targetDuration: const Duration(seconds: 20),
+      videoRatio: 1,
+    );
+
+    expect(plan.clips.map((clip) => clip.analysis.item.path), [
+      'early.jpg',
+      'mid.mp4',
+      'late.mp4',
+    ]);
+  });
 }
 
-ClipAnalysis _analysis(String path) {
+ClipAnalysis _analysis(
+  String path, {
+  MediaType type = MediaType.video,
+  DateTime? takenAt,
+  TimeOfDay timeOfDay = TimeOfDay.unknown,
+}) {
   return ClipAnalysis(
-    item: MediaItem(path: path, type: MediaType.video),
+    item: MediaItem(path: path, type: type, takenAt: takenAt),
     score: 8,
     keywords: const [],
     scene: path,
-    timeOfDay: TimeOfDay.unknown,
+    timeOfDay: timeOfDay,
     hasPeople: false,
     isBlurry: false,
     isDark: false,
