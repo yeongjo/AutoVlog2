@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
 
 import '../models/timeline_project.dart';
@@ -77,6 +80,13 @@ class _TimelineEditorScreenState extends State<TimelineEditorScreen> {
               ),
             ),
           ),
+          TextButton.icon(
+            icon: const Icon(Icons.save_outlined, size: 18),
+            label: const Text('저장'),
+            onPressed: _saveTimeline,
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+          ),
+          const SizedBox(width: 8),
         ],
       ),
       body: Column(
@@ -91,6 +101,7 @@ class _TimelineEditorScreenState extends State<TimelineEditorScreen> {
                   child: _PreviewPanel(
                     project: _project,
                     outputPath: widget.outputPath,
+                    onPlayheadChanged: _setPlayhead,
                   ),
                 ),
                 const VerticalDivider(width: 1, color: Colors.white12),
@@ -117,6 +128,7 @@ class _TimelineEditorScreenState extends State<TimelineEditorScreen> {
                   _rangeAnchorClipId = null;
                 });
               },
+              onPlayheadChanged: _setPlayhead,
             ),
           ),
         ],
@@ -131,6 +143,25 @@ class _TimelineEditorScreenState extends State<TimelineEditorScreen> {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => const ProgressScreen()),
     );
+  }
+
+  void _saveTimeline() {
+    context.read<AppState>().saveTimelineProject(_project);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('타임라인 편집 내용을 저장했습니다.')));
+  }
+
+  void _setPlayhead(Duration playhead) {
+    final max = _project.exportDuration;
+    final clamped = playhead < Duration.zero
+        ? Duration.zero
+        : playhead > max
+        ? max
+        : playhead;
+    setState(() {
+      _project = _project.copyWith(playhead: clamped);
+    });
   }
 
   void _selectClip(String clipId, {required bool toggle, required bool range}) {
@@ -202,19 +233,103 @@ class _MediaPanel extends StatelessWidget {
   }
 }
 
-class _PreviewPanel extends StatelessWidget {
+class _PreviewPanel extends StatefulWidget {
   final TimelineProject project;
   final String? outputPath;
+  final ValueChanged<Duration> onPlayheadChanged;
 
-  const _PreviewPanel({required this.project, required this.outputPath});
+  const _PreviewPanel({
+    required this.project,
+    required this.outputPath,
+    required this.onPlayheadChanged,
+  });
+
+  @override
+  State<_PreviewPanel> createState() => _PreviewPanelState();
+}
+
+class _PreviewPanelState extends State<_PreviewPanel> {
+  late final Player _player;
+  late final VideoController _controller;
+  late final StreamSubscription<Duration> _positionSubscription;
+  String? _loadedSourceId;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _player = Player();
+    _controller = VideoController(_player);
+    _positionSubscription = _player.stream.position.listen(
+      _syncProjectToPlayerPosition,
+    );
+    _syncPlayerToProject();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PreviewPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.project.playhead != widget.project.playhead ||
+        oldWidget.project.layers != widget.project.layers) {
+      _syncPlayerToProject();
+    }
+  }
+
+  @override
+  void dispose() {
+    _positionSubscription.cancel();
+    _player.dispose();
+    super.dispose();
+  }
+
+  void _syncProjectToPlayerPosition(Duration sourcePosition) {
+    if (!_player.state.playing) return;
+    final activeClip = _topVideoClipAtPlayhead(widget.project);
+    if (activeClip == null || activeClip.sourceId != _loadedSourceId) return;
+    if (sourcePosition < activeClip.sourceStart) return;
+
+    final timelinePosition =
+        activeClip.timelineStart + (sourcePosition - activeClip.sourceStart);
+    if (timelinePosition > activeClip.timelineEnd) {
+      _player.pause();
+      widget.onPlayheadChanged(activeClip.timelineEnd);
+      return;
+    }
+    widget.onPlayheadChanged(timelinePosition);
+  }
+
+  Future<void> _syncPlayerToProject() async {
+    final activeClip = _topVideoClipAtPlayhead(widget.project);
+    if (activeClip == null || activeClip.kind == TimelineClipKind.photo) {
+      _loadedSourceId = null;
+      await _player.stop();
+      return;
+    }
+
+    final sourcePosition =
+        activeClip.sourceStart +
+        (widget.project.playhead - activeClip.timelineStart);
+    if (_loadedSourceId != activeClip.sourceId) {
+      setState(() => _loading = true);
+      _loadedSourceId = activeClip.sourceId;
+      await _player.open(Media(activeClip.sourceId), play: false);
+      if (!mounted) return;
+      setState(() => _loading = false);
+    }
+    final driftMs = (_player.state.position - sourcePosition).inMilliseconds
+        .abs();
+    if (driftMs > 200) {
+      await _player.seek(sourcePosition);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final activeClip = _topVideoClipAtPlayhead(project);
+    final activeClip = _topVideoClipAtPlayhead(widget.project);
     return _Panel(
       title: '미리보기',
       trailing: Text(
-        _formatDuration(project.playhead),
+        _formatDuration(widget.project.playhead),
         style: const TextStyle(color: Colors.white54, fontSize: 12),
       ),
       child: Padding(
@@ -232,6 +347,15 @@ class _PreviewPanel extends StatelessWidget {
                 child: Center(
                   child: activeClip == null
                       ? const _EmptyText('현재 재생 헤드 위치에 영상 클립이 없습니다.')
+                      : activeClip.kind == TimelineClipKind.video
+                      ? _loading
+                            ? const CircularProgressIndicator(
+                                color: Colors.deepPurple,
+                              )
+                            : ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Video(controller: _controller),
+                              )
                       : Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -262,21 +386,30 @@ class _PreviewPanel extends StatelessWidget {
             const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
-              children: const [
-                IconButton(
-                  tooltip: '재생',
-                  onPressed: null,
-                  icon: Icon(Icons.play_arrow),
+              children: [
+                StreamBuilder<bool>(
+                  stream: _player.stream.playing,
+                  builder: (context, snapshot) {
+                    final playing = snapshot.data ?? false;
+                    return IconButton(
+                      tooltip: playing ? '일시정지' : '재생',
+                      onPressed: activeClip?.kind == TimelineClipKind.video
+                          ? () => playing ? _player.pause() : _player.play()
+                          : null,
+                      icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                    );
+                  },
                 ),
                 IconButton(
-                  tooltip: '볼륨',
-                  onPressed: null,
-                  icon: Icon(Icons.volume_up),
+                  tooltip: '처음으로',
+                  onPressed: () => widget.onPlayheadChanged(Duration.zero),
+                  icon: const Icon(Icons.skip_previous),
                 ),
                 IconButton(
-                  tooltip: '전체화면',
-                  onPressed: null,
-                  icon: Icon(Icons.fullscreen),
+                  tooltip: '끝으로',
+                  onPressed: () =>
+                      widget.onPlayheadChanged(widget.project.exportDuration),
+                  icon: const Icon(Icons.skip_next),
                 ),
               ],
             ),
@@ -342,11 +475,13 @@ class _TimelinePanel extends StatelessWidget {
   })
   onClipTap;
   final VoidCallback onClearSelection;
+  final ValueChanged<Duration> onPlayheadChanged;
 
   const _TimelinePanel({
     required this.project,
     required this.onClipTap,
     required this.onClearSelection,
+    required this.onPlayheadChanged,
   });
 
   @override
@@ -365,14 +500,26 @@ class _TimelinePanel extends StatelessWidget {
       ),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: onClearSelection,
+        onTapUp: (details) {
+          final x = details.localPosition.dx - _layerHeaderWidth;
+          if (x >= 0) {
+            onPlayheadChanged(
+              Duration(milliseconds: (x / _pixelsPerSecond * 1000).round()),
+            );
+          }
+          onClearSelection();
+        },
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: SizedBox(
             width: _layerHeaderWidth + totalWidth,
             child: Column(
               children: [
-                _Ruler(width: totalWidth, project: project),
+                _Ruler(
+                  width: totalWidth,
+                  project: project,
+                  pixelsPerSecond: _pixelsPerSecond,
+                ),
                 Expanded(
                   child: ListView.builder(
                     itemCount: project.layers.length,
@@ -385,6 +532,7 @@ class _TimelinePanel extends StatelessWidget {
                         pixelsPerSecond: _pixelsPerSecond,
                         layerHeaderWidth: _layerHeaderWidth,
                         onClipTap: onClipTap,
+                        playhead: project.playhead,
                       );
                     },
                   ),
@@ -401,8 +549,13 @@ class _TimelinePanel extends StatelessWidget {
 class _Ruler extends StatelessWidget {
   final double width;
   final TimelineProject project;
+  final double pixelsPerSecond;
 
-  const _Ruler({required this.width, required this.project});
+  const _Ruler({
+    required this.width,
+    required this.project,
+    required this.pixelsPerSecond,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -413,7 +566,13 @@ class _Ruler extends StatelessWidget {
           const SizedBox(width: _TimelinePanel._layerHeaderWidth),
           SizedBox(
             width: width,
-            child: CustomPaint(painter: _RulerPainter(project.exportDuration)),
+            child: CustomPaint(
+              painter: _RulerPainter(
+                project.exportDuration,
+                playhead: project.playhead,
+                pixelsPerSecond: pixelsPerSecond,
+              ),
+            ),
           ),
         ],
       ),
@@ -427,6 +586,7 @@ class _LayerRow extends StatelessWidget {
   final double totalWidth;
   final double pixelsPerSecond;
   final double layerHeaderWidth;
+  final Duration playhead;
   final void Function(
     String clipId, {
     required bool toggle,
@@ -440,6 +600,7 @@ class _LayerRow extends StatelessWidget {
     required this.totalWidth,
     required this.pixelsPerSecond,
     required this.layerHeaderWidth,
+    required this.playhead,
     required this.onClipTap,
   });
 
@@ -483,6 +644,12 @@ class _LayerRow extends StatelessWidget {
             ),
             child: Stack(
               children: [
+                Positioned(
+                  left: playhead.inMilliseconds / 1000 * pixelsPerSecond,
+                  top: 0,
+                  bottom: 0,
+                  child: Container(width: 2, color: Colors.redAccent),
+                ),
                 for (final clip in layer.clips)
                   _ClipBlock(
                     clip: clip,
@@ -534,13 +701,13 @@ class _ClipBlock extends StatelessWidget {
 
     return Positioned(
       left: left,
-      top: 10,
+      top: 8,
       width: width,
-      height: 44,
+      height: 50,
       child: GestureDetector(
         onTapDown: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(
             color: _clipColor(clip.kind),
             borderRadius: BorderRadius.circular(6),
@@ -552,20 +719,31 @@ class _ClipBlock extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
+              Flexible(
+                child: Text(
+                  clip.text ?? clip.name ?? _fileName(clip.sourceId),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    height: 1.0,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 3),
               Text(
-                clip.text ?? clip.name ?? _fileName(clip.sourceId),
+                _formatDuration(clip.timelineDuration),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  color: Colors.white70,
+                  fontSize: 10,
+                  height: 1.0,
                 ),
-              ),
-              Text(
-                _formatDuration(clip.timelineDuration),
-                style: const TextStyle(color: Colors.white70, fontSize: 10),
               ),
             ],
           ),
@@ -658,21 +836,38 @@ class _EmptyText extends StatelessWidget {
 
 class _RulerPainter extends CustomPainter {
   final Duration duration;
+  final Duration playhead;
+  final double pixelsPerSecond;
 
-  const _RulerPainter(this.duration);
+  const _RulerPainter(
+    this.duration, {
+    required this.playhead,
+    required this.pixelsPerSecond,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
       ..color = Colors.white24
       ..strokeWidth = 1;
+    final majorPaint = Paint()
+      ..color = Colors.white38
+      ..strokeWidth = 1;
+    final playheadPaint = Paint()
+      ..color = Colors.redAccent
+      ..strokeWidth = 2;
     final textPainter = TextPainter(textDirection: TextDirection.ltr);
     final seconds = duration.inSeconds.clamp(1, 36000);
-    final pixelsPerSecond = size.width / seconds;
+    final tickStep = seconds <= 60
+        ? 5
+        : seconds <= 180
+        ? 10
+        : 30;
 
-    for (var second = 0; second <= seconds; second += 5) {
+    for (var second = 0; second <= seconds; second += tickStep) {
       final x = second * pixelsPerSecond;
-      canvas.drawLine(Offset(x, 16), Offset(x, 28), paint);
+      if (x > size.width) break;
+      canvas.drawLine(Offset(x, 14), Offset(x, 30), majorPaint);
       textPainter.text = TextSpan(
         text: _formatDuration(Duration(seconds: second)),
         style: const TextStyle(color: Colors.white54, fontSize: 10),
@@ -680,11 +875,27 @@ class _RulerPainter extends CustomPainter {
       textPainter.layout();
       textPainter.paint(canvas, Offset(x + 4, 2));
     }
+    for (var second = 0; second <= seconds; second++) {
+      final x = second * pixelsPerSecond;
+      if (x > size.width) break;
+      canvas.drawLine(Offset(x, 24), Offset(x, 30), paint);
+    }
+
+    final playheadX = playhead.inMilliseconds / 1000 * pixelsPerSecond;
+    if (playheadX >= 0 && playheadX <= size.width) {
+      canvas.drawLine(
+        Offset(playheadX, 0),
+        Offset(playheadX, size.height),
+        playheadPaint,
+      );
+    }
   }
 
   @override
   bool shouldRepaint(covariant _RulerPainter oldDelegate) {
-    return duration != oldDelegate.duration;
+    return duration != oldDelegate.duration ||
+        playhead != oldDelegate.playhead ||
+        pixelsPerSecond != oldDelegate.pixelsPerSecond;
   }
 }
 

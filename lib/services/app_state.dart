@@ -98,6 +98,7 @@ class AppState extends ChangeNotifier {
 
   set editPlanEditor(EditPlanEditor? v) => _editPlanEditor = v;
   String? outputPath;
+  TimelineProject? timelineProject;
 
   List<String> _lastFolders = [];
   List<String> get lastFolders => _lastFolders;
@@ -1156,6 +1157,7 @@ class AppState extends ChangeNotifier {
     }
 
     try {
+      timelineProject = project;
       final renderInput = TimelineRenderAdapter.toRenderInput(
         project,
         currentPlan,
@@ -1174,6 +1176,11 @@ class AppState extends ChangeNotifier {
       errorMessage = e.toString();
       notifyListeners();
     }
+  }
+
+  void saveTimelineProject(TimelineProject project) {
+    timelineProject = project;
+    notifyListeners();
   }
 
   void _beginRerender(
@@ -1260,6 +1267,7 @@ class AppState extends ChangeNotifier {
     analyses = [];
     editPlan = null;
     editPlanEditor = null;
+    timelineProject = null;
     outputPath = null;
     notifyListeners();
   }

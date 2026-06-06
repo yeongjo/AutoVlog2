@@ -104,15 +104,18 @@ class _ResultScreenState extends State<ResultScreen> {
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
                       onPressed: () {
+                        final initialProject =
+                            state.timelineProject ??
+                            TimelineProject.fromEditPlan(
+                              plan,
+                              bgmPath: state.bgmPath,
+                              bgmStartOffset: state.bgmStartOffset,
+                              bgmEndOffset: state.bgmEndOffset,
+                            );
                         Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) => TimelineEditorScreen(
-                              initialProject: TimelineProject.fromEditPlan(
-                                plan,
-                                bgmPath: state.bgmPath,
-                                bgmStartOffset: state.bgmStartOffset,
-                                bgmEndOffset: state.bgmEndOffset,
-                              ),
+                              initialProject: initialProject,
                               outputPath: outputPath,
                             ),
                           ),
