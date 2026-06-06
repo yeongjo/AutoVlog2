@@ -143,6 +143,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
                 const SizedBox(height: 24),
+                _ResolutionSelector(
+                  value: context.watch<AppState>().renderResolution,
+                  onChange: (resolution) {
+                    context.read<AppState>().renderResolution = resolution;
+                    setState(() {});
+                  },
+                ),
+                const SizedBox(height: 24),
                 _FpsSelector(
                   value: context.watch<AppState>().outputFps,
                   onChange: (fps) {
@@ -1623,6 +1631,76 @@ class _FpsSelector extends StatelessWidget {
                             ? FontWeight.bold
                             : FontWeight.normal,
                       ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+}
+
+class _ResolutionSelector extends StatelessWidget {
+  final RenderResolution value;
+  final ValueChanged<RenderResolution> onChange;
+
+  const _ResolutionSelector({required this.value, required this.onChange});
+
+  @override
+  Widget build(BuildContext context) {
+    const options = [
+      RenderResolution.fhd,
+      RenderResolution.qhd,
+      RenderResolution.uhd4k,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('출력 해상도', style: TextStyle(color: Colors.grey[400], fontSize: 13)),
+        const SizedBox(height: 8),
+        Row(
+          children: options.map((opt) {
+            final selected = opt == value;
+            return Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: GestureDetector(
+                  onTap: () => onChange(opt),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? Colors.deepPurple
+                          : const Color(0xFF1E1E1E),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          opt.shortLabel,
+                          style: TextStyle(
+                            color: selected ? Colors.white : Colors.grey[500],
+                            fontSize: 13,
+                            fontWeight: selected
+                                ? FontWeight.bold
+                                : FontWeight.normal,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          opt.label,
+                          style: TextStyle(
+                            color: selected ? Colors.white70 : Colors.grey[600],
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),

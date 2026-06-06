@@ -247,9 +247,7 @@ class _ResultScreenState extends State<ResultScreen> {
     if (!YouTubeUploadService.isConfigured) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text(
-            'YouTube client_id 미설정. docs/youtube_upload_setup.md 참고',
-          ),
+          content: Text('YouTube OAuth 설정 누락. docs/youtube_upload_setup.md 참고'),
           backgroundColor: Colors.orange,
         ),
       );
@@ -417,11 +415,9 @@ class _OutputVideoPlayerState extends State<_OutputVideoPlayer> {
     super.initState();
     _player = Player();
     _ctrl = VideoController(_player);
-    _player
-        .open(Media(widget.path), play: false)
-        .then((_) {
-          if (mounted) setState(() => _initialized = true);
-        });
+    _player.open(Media(widget.path), play: false).then((_) {
+      if (mounted) setState(() => _initialized = true);
+    });
   }
 
   @override
@@ -501,10 +497,12 @@ class _PlayerControls extends StatelessWidget {
                           inactiveColor: Colors.white24,
                           onChanged: (v) {
                             if (dur.inMilliseconds > 0) {
-                              player.seek(Duration(
-                                milliseconds:
-                                    (v * dur.inMilliseconds).round(),
-                              ));
+                              player.seek(
+                                Duration(
+                                  milliseconds: (v * dur.inMilliseconds)
+                                      .round(),
+                                ),
+                              );
                             }
                           },
                         ),
@@ -514,12 +512,20 @@ class _PlayerControls extends StatelessWidget {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(_fmt(pos),
-                                style: const TextStyle(
-                                    color: Colors.white70, fontSize: 11)),
-                            Text(_fmt(dur),
-                                style: const TextStyle(
-                                    color: Colors.white70, fontSize: 11)),
+                            Text(
+                              _fmt(pos),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11,
+                              ),
+                            ),
+                            Text(
+                              _fmt(dur),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -551,8 +557,7 @@ class _PlayerControls extends StatelessWidget {
                           : Icons.play_circle_filled,
                       color: Colors.deepPurple,
                     ),
-                    onPressed: () =>
-                        playing ? player.pause() : player.play(),
+                    onPressed: () => playing ? player.pause() : player.play(),
                   );
                 },
               ),

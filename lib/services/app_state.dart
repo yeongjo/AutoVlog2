@@ -31,6 +31,7 @@ class AppState extends ChangeNotifier {
   static const _kQualityFilterPercent = 'quality_filter_percent';
   static const _kTargetDurationS = 'target_duration_s';
   static const _kAspectRatioIdx = 'aspect_ratio_idx';
+  static const _kRenderResolutionIdx = 'render_resolution_idx';
   static const _kRenderFitModeIdx = 'render_fit_mode_idx';
   static const _kOutputFpsIdx = 'output_fps_idx';
   static const _kBgmPath = 'bgm_path';
@@ -92,6 +93,7 @@ class AppState extends ChangeNotifier {
     }
     return _editPlanEditor;
   }
+
   set editPlanEditor(EditPlanEditor? v) => _editPlanEditor = v;
   String? outputPath;
 
@@ -110,6 +112,13 @@ class AppState extends ChangeNotifier {
   set aspectRatio(VideoAspectRatio v) {
     _aspectRatio = v;
     _prefs?.setInt(_kAspectRatioIdx, v.index);
+  }
+
+  RenderResolution _renderResolution = RenderResolution.fhd;
+  RenderResolution get renderResolution => _renderResolution;
+  set renderResolution(RenderResolution v) {
+    _renderResolution = v;
+    _prefs?.setInt(_kRenderResolutionIdx, v.index);
   }
 
   RenderFitMode _renderFitMode = RenderFitMode.crop;
@@ -270,7 +279,10 @@ class AppState extends ChangeNotifier {
   Future<void> clearSubtitleCache() async {
     for (var i = 0; i < analyses.length; i++) {
       if (analyses[i].subtitles.isEmpty) continue;
-      final cleared = analyses[i].copyWith(subtitles: [], speechHighlight: null);
+      final cleared = analyses[i].copyWith(
+        subtitles: [],
+        speechHighlight: null,
+      );
       analyses[i] = cleared;
     }
     // Scan all cache files on disk and strip subtitles regardless of sampleOffsets key
@@ -340,19 +352,35 @@ class AppState extends ChangeNotifier {
   // Gyroflow CLI 고급 옵션
   double _gfMaxZoom = 130.0;
   double get gfMaxZoom => _gfMaxZoom;
-  void setGfMaxZoom(double v) { _gfMaxZoom = v; _prefs?.setDouble(_kGfMaxZoom, v); notifyListeners(); }
+  void setGfMaxZoom(double v) {
+    _gfMaxZoom = v;
+    _prefs?.setDouble(_kGfMaxZoom, v);
+    notifyListeners();
+  }
 
   double _gfZoomWindow = 4.0;
   double get gfZoomWindow => _gfZoomWindow;
-  void setGfZoomWindow(double v) { _gfZoomWindow = v; _prefs?.setDouble(_kGfZoomWindow, v); notifyListeners(); }
+  void setGfZoomWindow(double v) {
+    _gfZoomWindow = v;
+    _prefs?.setDouble(_kGfZoomWindow, v);
+    notifyListeners();
+  }
 
   double _gfLensCorrection = 1.0;
   double get gfLensCorrection => _gfLensCorrection;
-  void setGfLensCorrection(double v) { _gfLensCorrection = v; _prefs?.setDouble(_kGfLensCorrection, v); notifyListeners(); }
+  void setGfLensCorrection(double v) {
+    _gfLensCorrection = v;
+    _prefs?.setDouble(_kGfLensCorrection, v);
+    notifyListeners();
+  }
 
   double _gfRollingShutter = 0.0;
   double get gfRollingShutter => _gfRollingShutter;
-  void setGfRollingShutter(double v) { _gfRollingShutter = v; _prefs?.setDouble(_kGfRollingShutter, v); notifyListeners(); }
+  void setGfRollingShutter(double v) {
+    _gfRollingShutter = v;
+    _prefs?.setDouble(_kGfRollingShutter, v);
+    notifyListeners();
+  }
 
   double _qualityFilterPercent = 1.0;
   double get qualityFilterPercent => _qualityFilterPercent;
@@ -372,16 +400,22 @@ class AppState extends ChangeNotifier {
       return;
     }
 
-    final eligible = _baseScannedItems
-        .where((e) =>
-            e.type == MediaType.photo &&
-            e.filterReason == null &&
-            !e.pinned &&
-            e.qualityScore != null)
-        .toList()
-      ..sort((a, b) => b.qualityScore!.compareTo(a.qualityScore!));
+    final eligible =
+        _baseScannedItems
+            .where(
+              (e) =>
+                  e.type == MediaType.photo &&
+                  e.filterReason == null &&
+                  !e.pinned &&
+                  e.qualityScore != null,
+            )
+            .toList()
+          ..sort((a, b) => b.qualityScore!.compareTo(a.qualityScore!));
 
-    final keepCount = math.max(1, (eligible.length * _qualityFilterPercent).ceil());
+    final keepCount = math.max(
+      1,
+      (eligible.length * _qualityFilterPercent).ceil(),
+    );
     final keepPaths = eligible.take(keepCount).map((e) => e.path).toSet();
 
     scannedItems = _baseScannedItems.map((item) {
@@ -397,7 +431,9 @@ class AppState extends ChangeNotifier {
 
   /// Resets XMP rating to 0 for all scanned photos.
   Future<Map<String, String>> resetAllPhotoRatings() async {
-    final photos = scannedItems.where((e) => e.type == MediaType.photo).toList();
+    final photos = scannedItems
+        .where((e) => e.type == MediaType.photo)
+        .toList();
     final errors = <String, String>{};
     for (final item in photos) {
       try {
@@ -431,8 +467,12 @@ class AppState extends ChangeNotifier {
     for (final item in _baseScannedItems) {
       if (item.type != MediaType.photo ||
           item.qualityScore == null ||
-          item.filterReason != null) continue;
-      final bucket = (item.qualityScore! * buckets).floor().clamp(0, buckets - 1);
+          item.filterReason != null)
+        continue;
+      final bucket = (item.qualityScore! * buckets).floor().clamp(
+        0,
+        buckets - 1,
+      );
       counts[bucket]++;
     }
     return counts;
@@ -457,6 +497,9 @@ class AppState extends ChangeNotifier {
     _aspectRatio =
         VideoAspectRatio.values[_prefs!.getInt(_kAspectRatioIdx) ??
             VideoAspectRatio.portrait.index];
+    _renderResolution =
+        RenderResolution.values[_prefs!.getInt(_kRenderResolutionIdx) ??
+            RenderResolution.fhd.index];
     _renderFitMode = RenderFitMode
         .values[_prefs!.getInt(_kRenderFitModeIdx) ?? RenderFitMode.crop.index];
     _outputFps = OutputFps
@@ -469,15 +512,18 @@ class AppState extends ChangeNotifier {
     _subtitleEnabled = _prefs!.getBool(_kSubtitleEnabled) ?? false;
     _subtitleLanguage = _prefs!.getString(_kSubtitleLanguage) ?? 'ko';
     _subtitleModel = _prefs!.getString(_kSubtitleModel) ?? 'base';
-    _subtitleNoSpeechThreshold = _prefs!.getDouble(_kSubtitleNoSpeechThreshold) ?? 0.8;
+    _subtitleNoSpeechThreshold =
+        _prefs!.getDouble(_kSubtitleNoSpeechThreshold) ?? 0.8;
     _subtitleTemperature = _prefs!.getDouble(_kSubtitleTemperature) ?? 0.0;
-    _subtitleCompressionRatio = _prefs!.getDouble(_kSubtitleCompressionRatio) ?? 2.4;
+    _subtitleCompressionRatio =
+        _prefs!.getDouble(_kSubtitleCompressionRatio) ?? 2.4;
     _subtitleVadFilter = _prefs!.getBool(_kSubtitleVadFilter) ?? true;
     _subtitleSilenceDb = _prefs!.getDouble(_kSubtitleSilenceDb) ?? -25.0;
     _subtitleFontName = _prefs!.getString(_kSubtitleFontName) ?? '';
     _subtitleOutlineEnabled = _prefs!.getBool(_kSubtitleOutlineEnabled) ?? true;
     _subtitleOutlineWidth = _prefs!.getDouble(_kSubtitleOutlineWidth) ?? 2.0;
-    _subtitleBackgroundEnabled = _prefs!.getBool(_kSubtitleBackgroundEnabled) ?? false;
+    _subtitleBackgroundEnabled =
+        _prefs!.getBool(_kSubtitleBackgroundEnabled) ?? false;
     _stabilizationEnabled = _prefs!.getBool(_kStabilizationEnabled) ?? false;
     _stabilizationSmoothness =
         _prefs!.getDouble(_kStabilizationSmoothness) ?? 0.5;
@@ -486,14 +532,15 @@ class AppState extends ChangeNotifier {
       (m) => m.name == methodName,
       orElse: () => StabilizationMethod.vidstab,
     );
-    _stabilizationCropBorders = _prefs!.getBool(_kStabilizationCropBorders) ?? true;
-    _stabilizationShakeThreshold = _prefs!.getDouble(_kStabilizationShakeThreshold) ?? 0.35;
+    _stabilizationCropBorders =
+        _prefs!.getBool(_kStabilizationCropBorders) ?? true;
+    _stabilizationShakeThreshold =
+        _prefs!.getDouble(_kStabilizationShakeThreshold) ?? 0.35;
     _gfMaxZoom = _prefs!.getDouble(_kGfMaxZoom) ?? 130.0;
     _gfZoomWindow = _prefs!.getDouble(_kGfZoomWindow) ?? 4.0;
     _gfLensCorrection = _prefs!.getDouble(_kGfLensCorrection) ?? 1.0;
     _gfRollingShutter = _prefs!.getDouble(_kGfRollingShutter) ?? 0.0;
-    _qualityFilterPercent =
-        _prefs!.getDouble(_kQualityFilterPercent) ?? 1.0;
+    _qualityFilterPercent = _prefs!.getDouble(_kQualityFilterPercent) ?? 1.0;
     _videoRatio = _prefs!.containsKey(_kVideoRatio)
         ? _prefs!.getDouble(_kVideoRatio)
         : null;
@@ -622,14 +669,18 @@ class AppState extends ChangeNotifier {
   void setGroupSelected(List<String> paths, bool selected) {
     final pathSet = paths.toSet();
     _baseScannedItems = _baseScannedItems
-        .map((item) => pathSet.contains(item.path)
-            ? item.copyWith(selected: selected, clearFilterReason: selected)
-            : item)
+        .map(
+          (item) => pathSet.contains(item.path)
+              ? item.copyWith(selected: selected, clearFilterReason: selected)
+              : item,
+        )
         .toList();
     scannedItems = scannedItems
-        .map((item) => pathSet.contains(item.path)
-            ? item.copyWith(selected: selected, clearFilterReason: selected)
-            : item)
+        .map(
+          (item) => pathSet.contains(item.path)
+              ? item.copyWith(selected: selected, clearFilterReason: selected)
+              : item,
+        )
         .toList();
     _saveDeselectedPaths();
     notifyListeners();
@@ -637,14 +688,18 @@ class AppState extends ChangeNotifier {
 
   void setItemSelected(String path, bool selected) {
     _baseScannedItems = _baseScannedItems
-        .map((item) => item.path == path
-            ? item.copyWith(selected: selected, clearFilterReason: selected)
-            : item)
+        .map(
+          (item) => item.path == path
+              ? item.copyWith(selected: selected, clearFilterReason: selected)
+              : item,
+        )
         .toList();
     scannedItems = scannedItems
-        .map((item) => item.path == path
-            ? item.copyWith(selected: selected, clearFilterReason: selected)
-            : item)
+        .map(
+          (item) => item.path == path
+              ? item.copyWith(selected: selected, clearFilterReason: selected)
+              : item,
+        )
         .toList();
     _saveDeselectedPaths();
     notifyListeners();
@@ -654,9 +709,11 @@ class AppState extends ChangeNotifier {
     final deselected = (_prefs?.getStringList(_kDeselectedPaths) ?? []).toSet();
     if (deselected.isEmpty) return;
     _baseScannedItems = _baseScannedItems
-        .map((item) => deselected.contains(item.path)
-            ? item.copyWith(selected: false)
-            : item)
+        .map(
+          (item) => deselected.contains(item.path)
+              ? item.copyWith(selected: false)
+              : item,
+        )
         .toList();
   }
 
@@ -670,9 +727,15 @@ class AppState extends ChangeNotifier {
 
   void setItemPinned(String path, bool pinned) {
     _baseScannedItems = _baseScannedItems
-        .map((item) => item.path == path
-            ? item.copyWith(pinned: pinned, selected: true, clearFilterReason: pinned)
-            : item)
+        .map(
+          (item) => item.path == path
+              ? item.copyWith(
+                  pinned: pinned,
+                  selected: true,
+                  clearFilterReason: pinned,
+                )
+              : item,
+        )
         .toList();
     _reapplyQualityFilter();
     notifyListeners();
@@ -681,7 +744,9 @@ class AppState extends ChangeNotifier {
   Future<void> runPipeline(List<String> folderPaths) async {
     try {
       errorMessage = null;
-      debugPrint('[AppState] runPipeline START: scannedItems=${scannedItems.length}, selected=$selectedItemCount');
+      debugPrint(
+        '[AppState] runPipeline START: scannedItems=${scannedItems.length}, selected=$selectedItemCount',
+      );
 
       if (scannedItems.isEmpty) {
         status = AppStatus.scanning;
@@ -744,7 +809,8 @@ class AppState extends ChangeNotifier {
 
         for (var i = 0; i < needsTranscription.length; i++) {
           final item = needsTranscription[i];
-          statusMessage = '자막 생성 중 ${i + 1}/${needsTranscription.length}: ${item.name}';
+          statusMessage =
+              '자막 생성 중 ${i + 1}/${needsTranscription.length}: ${item.name}';
           progress = i / needsTranscription.length;
           notifyListeners();
           final segments = await _transcriber.transcribe(
@@ -786,7 +852,10 @@ class AppState extends ChangeNotifier {
           // Re-apply qualityScore blending for photos (cache stores raw AI score).
           if (item.type == MediaType.photo && item.qualityScore != null) {
             final qs = (item.qualityScore! * 10).round();
-            final blended = ((cached.score * 0.4) + (qs * 0.6)).round().clamp(0, 10);
+            final blended = ((cached.score * 0.4) + (qs * 0.6)).round().clamp(
+              0,
+              10,
+            );
             cachedAnalyses[item.path] = cached.copyWith(score: blended);
           } else {
             cachedAnalyses[item.path] = cached;
@@ -850,7 +919,10 @@ class AppState extends ChangeNotifier {
           // qualityScore (0.0–1.0) is reliable for photos; AI alone can be too strict.
           if (item.qualityScore != null) {
             final qs = (item.qualityScore! * 10).round();
-            final blended = ((analysis.score * 0.4) + (qs * 0.6)).round().clamp(0, 10);
+            final blended = ((analysis.score * 0.4) + (qs * 0.6)).round().clamp(
+              0,
+              10,
+            );
             analysis = analysis.copyWith(score: blended);
           }
           freshAnalyses[item.path] = analysis;
@@ -884,7 +956,8 @@ class AppState extends ChangeNotifier {
         videoAnalyses.map((a) async {
           final needsAudio = a.audioHighlightStart == null;
           final needsMotion =
-              a.motionScore == null || a.shakeScore == null ||
+              a.motionScore == null ||
+              a.shakeScore == null ||
               (a.shakeScore == 0.0 && a.motionScore == 0.0);
 
           final results = await Future.wait([
@@ -893,14 +966,15 @@ class AppState extends ChangeNotifier {
                 : Future.value(null),
             needsMotion
                 ? _motionAnalyzer
-                    .analyze(a.item.path)
-                    .then<MotionAnalysis?>((r) => r)
-                    .catchError((_) => null)
+                      .analyze(a.item.path)
+                      .then<MotionAnalysis?>((r) => r)
+                      .catchError((_) => null)
                 : Future.value(null),
           ]);
 
           if (needsAudio) audioResults[a.item.path] = results[0] as Duration?;
-          if (needsMotion) motionResults[a.item.path] = results[1] as MotionAnalysis?;
+          if (needsMotion)
+            motionResults[a.item.path] = results[1] as MotionAnalysis?;
         }),
       );
 
@@ -917,10 +991,11 @@ class AppState extends ChangeNotifier {
         }
         if (motion != null) {
           final aiScore = updated.score;
-          final videoQuality = ((aiScore / 10.0) * 0.6 +
-                  motion.motionScore * 0.2 -
-                  motion.shakeScore * 0.2)
-              .clamp(0.0, 1.0);
+          final videoQuality =
+              ((aiScore / 10.0) * 0.6 +
+                      motion.motionScore * 0.2 -
+                      motion.shakeScore * 0.2)
+                  .clamp(0.0, 1.0);
           updated = updated.copyWith(
             item: updated.item.copyWith(qualityScore: videoQuality),
             motionScore: motion.motionScore,
@@ -943,7 +1018,8 @@ class AppState extends ChangeNotifier {
         if (idx == -1) continue;
         final existing = analyses[idx];
         // Gemma가 speech_highlight를 반환했으면 유지, 없으면 휴리스틱으로 계산
-        final highlight = existing.speechHighlight ??
+        final highlight =
+            existing.speechHighlight ??
             _speechHighlightFromSubtitles(entry.value);
         analyses[idx] = existing.copyWith(
           subtitles: entry.value,
@@ -998,6 +1074,7 @@ class AppState extends ChangeNotifier {
         bgmEndOffset: bgmEndOffset,
         keepOriginalAudio: _keepOriginalAudio,
         aspectRatio: aspectRatio,
+        resolution: renderResolution,
         fitMode: renderFitMode,
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,
@@ -1046,7 +1123,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateSubtitle(int clipIndex, int subtitleIndex, SubtitleSegment updated) {
+  void updateSubtitle(
+    int clipIndex,
+    int subtitleIndex,
+    SubtitleSegment updated,
+  ) {
     editPlanEditor?.updateSubtitle(clipIndex, subtitleIndex, updated);
     notifyListeners();
   }
@@ -1072,6 +1153,7 @@ class AppState extends ChangeNotifier {
         bgmEndOffset: bgmEndOffset,
         keepOriginalAudio: _keepOriginalAudio,
         aspectRatio: aspectRatio,
+        resolution: renderResolution,
         fitMode: renderFitMode,
         stabilizationEnabled: _stabilizationEnabled,
         stabilizationSmoothness: _stabilizationSmoothness,

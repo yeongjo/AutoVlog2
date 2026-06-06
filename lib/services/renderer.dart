@@ -33,6 +33,49 @@ enum VideoAspectRatio {
   });
 }
 
+enum RenderResolution {
+  fhd(
+    shortLabel: 'FHD',
+    label: '1080p',
+    landscapeWidth: 1920,
+    landscapeHeight: 1080,
+  ),
+  qhd(
+    shortLabel: 'QHD',
+    label: '1440p',
+    landscapeWidth: 2560,
+    landscapeHeight: 1440,
+  ),
+  uhd4k(
+    shortLabel: '4K',
+    label: '2160p',
+    landscapeWidth: 3840,
+    landscapeHeight: 2160,
+  );
+
+  final String shortLabel;
+  final String label;
+  final int landscapeWidth;
+  final int landscapeHeight;
+
+  const RenderResolution({
+    required this.shortLabel,
+    required this.label,
+    required this.landscapeWidth,
+    required this.landscapeHeight,
+  });
+
+  int widthFor(VideoAspectRatio aspectRatio) =>
+      aspectRatio == VideoAspectRatio.landscape
+      ? landscapeWidth
+      : landscapeHeight;
+
+  int heightFor(VideoAspectRatio aspectRatio) =>
+      aspectRatio == VideoAspectRatio.landscape
+      ? landscapeHeight
+      : landscapeWidth;
+}
+
 enum RenderFitMode {
   crop(label: 'Crop'),
   pad(label: 'Pad'),
@@ -63,6 +106,7 @@ class Renderer {
     Duration? bgmEndOffset,
     bool keepOriginalAudio = true,
     VideoAspectRatio aspectRatio = VideoAspectRatio.portrait,
+    RenderResolution resolution = RenderResolution.fhd,
     RenderFitMode fitMode = RenderFitMode.crop,
     OutputFps outputFps = OutputFps.fps30,
     bool stabilizationEnabled = false,
@@ -90,6 +134,7 @@ class Renderer {
     // Step 1: Prepare individual clip segments
     final segmentPaths = <String>[];
     var timeOffset = Duration.zero;
+    var plannedOffset = Duration.zero;
 
     for (var i = 0; i < plan.clips.length; i++) {
       onProgress?.call(
@@ -100,6 +145,13 @@ class Renderer {
       final editClip = plan.clips[i];
       final clip = editClip.analysis;
       final segPath = p.join(tmpDir, 'seg_$i.mp4');
+      debugPrint(
+        '[Renderer][sync] plan clip=$i type=${clip.item.type.name} '
+        'start=${editClip.start.inMilliseconds}ms '
+        'dur=${editClip.duration.inMilliseconds}ms '
+        'plannedOffset=${plannedOffset.inMilliseconds}ms '
+        'path=${clip.item.path}',
+      );
 
       if (clip.item.type == MediaType.photo) {
         await _photoToClip(
@@ -107,12 +159,15 @@ class Renderer {
           segPath,
           editClip.duration,
           aspectRatio,
+          resolution,
           fitMode,
           encoder,
           outputFps,
         );
         segmentPaths.add(segPath);
-        timeOffset += await _probeMediaDuration(segPath) ?? editClip.duration;
+        final segmentDuration = await _probeMediaDuration(segPath);
+        await _logSyncProbe('segment $i photo', segPath, editClip.duration);
+        timeOffset += segmentDuration ?? editClip.duration;
       } else {
         final clipDur = editClip.duration;
         String sourcePath = clip.item.path;
@@ -171,13 +226,17 @@ class Renderer {
           editClip.start,
           clipDur,
           aspectRatio,
+          resolution,
           fitMode,
           encoder,
           outputFps,
         );
         segmentPaths.add(segPath);
-        timeOffset += await _probeMediaDuration(segPath) ?? clipDur;
+        final segmentDuration = await _probeMediaDuration(segPath);
+        await _logSyncProbe('segment $i video', segPath, clipDur);
+        timeOffset += segmentDuration ?? clipDur;
       }
+      plannedOffset += editClip.duration;
     }
 
     // Step 2: Build global subtitles
@@ -216,6 +275,7 @@ class Renderer {
       subtitleOutlineWidth: subtitleOutlineWidth,
       subtitleBackgroundEnabled: subtitleBackgroundEnabled,
     );
+    await _logSyncProbe('final output', outputPath, timeOffset);
 
     // Cleanup tmp
     for (final s in segmentPaths) {
@@ -234,6 +294,7 @@ class Renderer {
     String output,
     Duration duration,
     VideoAspectRatio aspectRatio,
+    RenderResolution resolution,
     RenderFitMode fitMode,
     _VideoEncoder encoder,
     OutputFps outputFps,
@@ -253,7 +314,7 @@ class Renderer {
       '-i',
       'anullsrc=r=44100:cl=stereo',
       '-vf',
-      '${_fitFilter(aspectRatio, fitMode)},setsar=1,format=yuv420p,${_videoTimingFilter(fps)}',
+      '${_fitFilter(aspectRatio, resolution, fitMode)},setsar=1,format=yuv420p,${_videoTimingFilter(fps)}',
       '-t',
       seconds.toStringAsFixed(3),
       ...encoder.args,
@@ -281,6 +342,7 @@ class Renderer {
     Duration start,
     Duration dur,
     VideoAspectRatio aspectRatio,
+    RenderResolution resolution,
     RenderFitMode fitMode,
     _VideoEncoder encoder,
     OutputFps outputFps,
@@ -297,6 +359,7 @@ class Renderer {
     final audioTrim = hasAudio
         ? 'atrim=start=${startSeconds.toStringAsFixed(3)}:duration=${seconds.toStringAsFixed(3)}'
         : 'atrim=duration=${seconds.toStringAsFixed(3)}';
+    final audioDuration = _frameAlignedSeconds(dur, outputFps);
     await _ffmpegWithEncoderFallback([
       '-fflags',
       '+genpts',
@@ -304,8 +367,8 @@ class Renderer {
       input,
       ...audioInputArgs,
       '-filter_complex',
-      '[0:v:0]trim=start=${startSeconds.toStringAsFixed(3)}:duration=${seconds.toStringAsFixed(3)},setpts=PTS-STARTPTS,${_fitFilter(aspectRatio, fitMode)},setsar=1,format=yuv420p,${_videoTimingFilter(fps)}[v];'
-          '$audioSource$audioTrim,aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a]',
+      '[0:v:0]trim=start=${startSeconds.toStringAsFixed(3)}:duration=${seconds.toStringAsFixed(3)},setpts=PTS-STARTPTS,${_fitFilter(aspectRatio, resolution, fitMode)},setsar=1,format=yuv420p,${_videoTimingFilter(fps)}[v];'
+          '$audioSource$audioTrim,aresample=async=1:first_pts=0,apad=whole_dur=$audioDuration,atrim=duration=$audioDuration,asetpts=PTS-STARTPTS[a]',
       '-map',
       '[v]',
       '-map',
@@ -326,7 +389,6 @@ class Renderer {
       fps,
       '-g',
       fps,
-      '-shortest',
       '-y',
       output,
     ], encoder);
@@ -376,8 +438,9 @@ class Renderer {
         'Alignment=2',
         'MarginV=60',
       ];
-      if (subtitleFontName.isNotEmpty)
+      if (subtitleFontName.isNotEmpty) {
         styleParts.add('FontName=$subtitleFontName');
+      }
       if (subtitleOutlineEnabled) {
         styleParts.add('OutlineColour=&H00000000');
         styleParts.add('Outline=${subtitleOutlineWidth.toStringAsFixed(1)}');
@@ -424,7 +487,7 @@ class Renderer {
       final bgmAtrim = bgmAtrimMix;
       args.addAll([
         '-filter_complex',
-        '$concatFilter;[cv]$vf[v];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim,volume=0.4[bgm];[ca]volume=1.0[orig];[orig][bgm]amix=inputs=2:duration=first[a]',
+        '$concatFilter;[cv]$vf[v];[ca]aresample=async=1:first_pts=0,apad=whole_dur=$durSec,atrim=duration=$durSec,asetpts=PTS-STARTPTS,volume=1.0[orig];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim,volume=0.4[bgm];[orig][bgm]amix=inputs=2:duration=first[a]',
         '-map',
         '[v]',
         '-map',
@@ -445,7 +508,7 @@ class Renderer {
       // original audio only
       args.addAll([
         '-filter_complex',
-        '$concatFilter;[cv]$vf[v];[ca]volume=1.0[a]',
+        '$concatFilter;[cv]$vf[v];[ca]aresample=async=1:first_pts=0,apad=whole_dur=$durSec,atrim=duration=$durSec,asetpts=PTS-STARTPTS,volume=1.0[a]',
         '-map',
         '[v]',
         '-map',
@@ -536,6 +599,58 @@ class Renderer {
     }
   }
 
+  Future<void> _logSyncProbe(
+    String label,
+    String input,
+    Duration expected,
+  ) async {
+    try {
+      final formatDur = await _probeMediaDuration(input);
+      final videoDur = await _probeStreamDuration(input, 'v:0');
+      final audioDur = await _probeStreamDuration(input, 'a:0');
+      String fmt(Duration? d) => d == null ? 'n/a' : '${d.inMilliseconds}ms';
+      final formatDelta = formatDur == null
+          ? 'n/a'
+          : '${formatDur.inMilliseconds - expected.inMilliseconds}ms';
+      final avDelta = videoDur == null || audioDur == null
+          ? 'n/a'
+          : '${audioDur.inMilliseconds - videoDur.inMilliseconds}ms';
+      debugPrint(
+        '[Renderer][sync] $label expected=${expected.inMilliseconds}ms '
+        'format=${fmt(formatDur)} video=${fmt(videoDur)} audio=${fmt(audioDur)} '
+        'formatDelta=$formatDelta audioMinusVideo=$avDelta file=$input',
+      );
+    } catch (e) {
+      debugPrint('[Renderer][sync] probe failed for $label: $e');
+    }
+  }
+
+  Future<Duration?> _probeStreamDuration(String input, String stream) async {
+    try {
+      final result = await Process.run('ffprobe', [
+        '-v',
+        'error',
+        '-select_streams',
+        stream,
+        '-show_entries',
+        'stream=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        input,
+      ]);
+      if (result.exitCode != 0) return null;
+      final lines = (result.stdout as String)
+          .split(RegExp(r'\r?\n'))
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty && line != 'N/A');
+      final seconds = lines.map(double.tryParse).whereType<double>().firstOrNull;
+      if (seconds == null || seconds <= 0) return null;
+      return Duration(milliseconds: (seconds * 1000).round());
+    } catch (_) {
+      return null;
+    }
+  }
+
   String? _buildGlobalSrt(EditPlan plan) {
     final buffer = StringBuffer();
     var idx = 1;
@@ -612,9 +727,13 @@ class Renderer {
         .replaceAll("'", r"\'");
   }
 
-  String _fitFilter(VideoAspectRatio aspectRatio, RenderFitMode fitMode) {
-    final width = aspectRatio.width;
-    final height = aspectRatio.height;
+  String _fitFilter(
+    VideoAspectRatio aspectRatio,
+    RenderResolution resolution,
+    RenderFitMode fitMode,
+  ) {
+    final width = resolution.widthFor(aspectRatio);
+    final height = resolution.heightFor(aspectRatio);
     return switch (fitMode) {
       RenderFitMode.crop =>
         'scale=$width:$height:force_original_aspect_ratio=increase,crop=$width:$height',
@@ -629,6 +748,13 @@ class Renderer {
 
   String _videoTimingFilter(String fps) {
     return 'fps=$fps,settb=AVTB,setpts=N/($fps*TB)';
+  }
+
+  String _frameAlignedSeconds(Duration duration, OutputFps outputFps) {
+    final frames =
+        (duration.inMicroseconds * outputFps.value / Duration.microsecondsPerSecond)
+            .ceil();
+    return (frames / outputFps.value).toStringAsFixed(3);
   }
 
   static const _libx264Encoder = _VideoEncoder('libx264', [

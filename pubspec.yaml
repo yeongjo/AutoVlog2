@@ -32,9 +32,8 @@ dependencies:
   http: ^1.2.2
 
   # YouTube upload
-  google_sign_in: ^6.2.1
-  extension_google_sign_in_as_googleapis_auth: ^2.0.12
   googleapis: ^13.2.0
+  googleapis_auth: ^2.3.1
 
   # Video playback preview (cross-platform: Android + Windows)
   media_kit: ^1.1.11
