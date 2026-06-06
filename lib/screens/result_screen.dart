@@ -109,6 +109,9 @@ class _ResultScreenState extends State<ResultScreen> {
                             builder: (_) => TimelineEditorScreen(
                               initialProject: TimelineProject.fromEditPlan(
                                 plan,
+                                bgmPath: state.bgmPath,
+                                bgmStartOffset: state.bgmStartOffset,
+                                bgmEndOffset: state.bgmEndOffset,
                               ),
                               outputPath: outputPath,
                             ),

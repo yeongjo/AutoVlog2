@@ -104,6 +104,7 @@ class Renderer {
     String? bgmPath,
     Duration bgmStartOffset = Duration.zero,
     Duration? bgmEndOffset,
+    Duration bgmTimelineStart = Duration.zero,
     bool keepOriginalAudio = true,
     VideoAspectRatio aspectRatio = VideoAspectRatio.portrait,
     RenderResolution resolution = RenderResolution.fhd,
@@ -263,6 +264,7 @@ class Renderer {
       bgmPath,
       bgmStartOffset,
       bgmEndOffset,
+      bgmTimelineStart,
       keepOriginalAudio,
       null,
       timeOffset,
@@ -400,6 +402,7 @@ class Renderer {
     String? bgmPath,
     Duration bgmStartOffset,
     Duration? bgmEndOffset,
+    Duration bgmTimelineStart,
     bool keepOriginalAudio,
     String? chapterFilter,
     Duration totalDur, {
@@ -481,13 +484,17 @@ class Renderer {
     final bgmAtrimMix = bgmEndOffset != null
         ? 'atrim=end=${(bgmEndOffset.inMilliseconds / 1000.0).toStringAsFixed(3)},asetpts=PTS-STARTPTS'
         : 'atrim=duration=$durSec';
+    final bgmDelay = bgmTimelineStart > Duration.zero
+        ? ',adelay=${bgmTimelineStart.inMilliseconds}:all=1'
+        : '';
+    final bgmTail = '$bgmDelay,apad=whole_dur=$durSec,atrim=duration=$durSec';
 
     if (bgmPath != null && hasOriginalAudio) {
       // mix original audio + bgm
       final bgmAtrim = bgmAtrimMix;
       args.addAll([
         '-filter_complex',
-        '$concatFilter;[cv]$vf[v];[ca]aresample=async=1:first_pts=0,apad=whole_dur=$durSec,atrim=duration=$durSec,asetpts=PTS-STARTPTS,volume=1.0[orig];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim,volume=0.4[bgm];[orig][bgm]amix=inputs=2:duration=first[a]',
+        '$concatFilter;[cv]$vf[v];[ca]aresample=async=1:first_pts=0,apad=whole_dur=$durSec,atrim=duration=$durSec,asetpts=PTS-STARTPTS,volume=1.0[orig];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim$bgmTail,volume=0.4[bgm];[orig][bgm]amix=inputs=2:duration=first[a]',
         '-map',
         '[v]',
         '-map',
@@ -498,7 +505,7 @@ class Renderer {
       final bgmAtrim = bgmAtrimMix;
       args.addAll([
         '-filter_complex',
-        '$concatFilter;[cv]$vf[v];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim[a]',
+        '$concatFilter;[cv]$vf[v];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim$bgmTail[a]',
         '-map',
         '[v]',
         '-map',
@@ -643,7 +650,10 @@ class Renderer {
           .split(RegExp(r'\r?\n'))
           .map((line) => line.trim())
           .where((line) => line.isNotEmpty && line != 'N/A');
-      final seconds = lines.map(double.tryParse).whereType<double>().firstOrNull;
+      final seconds = lines
+          .map(double.tryParse)
+          .whereType<double>()
+          .firstOrNull;
       if (seconds == null || seconds <= 0) return null;
       return Duration(milliseconds: (seconds * 1000).round());
     } catch (_) {
@@ -752,7 +762,9 @@ class Renderer {
 
   String _frameAlignedSeconds(Duration duration, OutputFps outputFps) {
     final frames =
-        (duration.inMicroseconds * outputFps.value / Duration.microsecondsPerSecond)
+        (duration.inMicroseconds *
+                outputFps.value /
+                Duration.microsecondsPerSecond)
             .ceil();
     return (frames / outputFps.value).toStringAsFixed(3);
   }

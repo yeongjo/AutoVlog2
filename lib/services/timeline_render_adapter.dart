@@ -5,6 +5,13 @@ class TimelineRenderAdapter {
   const TimelineRenderAdapter._();
 
   static EditPlan toEditPlan(TimelineProject project, EditPlan basePlan) {
+    return toRenderInput(project, basePlan).editPlan;
+  }
+
+  static TimelineRenderInput toRenderInput(
+    TimelineProject project,
+    EditPlan basePlan,
+  ) {
     final analysesByPath = <String, ClipAnalysis>{};
     for (final clip in basePlan.clips) {
       analysesByPath.putIfAbsent(clip.analysis.item.path, () => clip.analysis);
@@ -115,12 +122,36 @@ class TimelineRenderAdapter {
       );
     }
 
-    return EditPlan(
-      clips: List.unmodifiable(editClips),
-      story: basePlan.story,
-      targetDuration: outputCursor,
+    return TimelineRenderInput(
+      editPlan: EditPlan(
+        clips: List.unmodifiable(editClips),
+        story: basePlan.story,
+        targetDuration: outputCursor,
+      ),
+      music: _musicInput(project),
     );
   }
+}
+
+class TimelineRenderInput {
+  final EditPlan editPlan;
+  final TimelineMusicInput? music;
+
+  const TimelineRenderInput({required this.editPlan, this.music});
+}
+
+class TimelineMusicInput {
+  final String path;
+  final Duration timelineStart;
+  final Duration sourceStart;
+  final Duration sourceDuration;
+
+  const TimelineMusicInput({
+    required this.path,
+    required this.timelineStart,
+    required this.sourceStart,
+    required this.sourceDuration,
+  });
 }
 
 class _VideoEntry {
@@ -133,3 +164,31 @@ class _VideoEntry {
 Duration _maxDuration(Duration a, Duration b) => a > b ? a : b;
 
 Duration _minDuration(Duration a, Duration b) => a < b ? a : b;
+
+TimelineMusicInput? _musicInput(TimelineProject project) {
+  final musicLayer = project.layers
+      .where((layer) => layer.type == TimelineLayerType.music)
+      .where((layer) => !layer.muted)
+      .firstOrNull;
+  if (musicLayer == null) return null;
+
+  final musicClips =
+      musicLayer.clips
+          .where((clip) => clip.enabled)
+          .where((clip) => clip.kind == TimelineClipKind.audio)
+          .toList()
+        ..sort((a, b) {
+          final byStart = a.timelineStart.compareTo(b.timelineStart);
+          if (byStart != 0) return byStart;
+          return a.id.compareTo(b.id);
+        });
+  if (musicClips.isEmpty) return null;
+
+  final clip = musicClips.first;
+  return TimelineMusicInput(
+    path: clip.sourceId,
+    timelineStart: clip.timelineStart,
+    sourceStart: clip.sourceStart,
+    sourceDuration: clip.sourceDuration,
+  );
+}

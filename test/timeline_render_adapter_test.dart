@@ -135,6 +135,45 @@ void main() {
 
     expect(result.clips.single.analysis.subtitles, isEmpty);
   });
+
+  test('converts the first active music clip to render music input', () {
+    final basePlan = _basePlan();
+    final project = TimelineProject(
+      id: 'draft',
+      name: 'Draft',
+      layers: [
+        TimelineLayer(
+          id: 'music',
+          type: TimelineLayerType.music,
+          name: '음악',
+          clips: [
+            _clip(
+              id: 'm',
+              sourceId: 'music.mp3',
+              layerId: 'music',
+              kind: TimelineClipKind.audio,
+              timelineStart: const Duration(seconds: 2),
+              timelineDuration: const Duration(seconds: 7),
+              sourceStart: const Duration(seconds: 10),
+            ),
+          ],
+        ),
+        TimelineLayer(
+          id: 'video',
+          type: TimelineLayerType.video,
+          name: '영상',
+          clips: [_clip(id: 'v', sourceId: 'a.mp4')],
+        ),
+      ],
+    );
+
+    final result = TimelineRenderAdapter.toRenderInput(project, basePlan);
+
+    expect(result.music?.path, 'music.mp3');
+    expect(result.music?.timelineStart, const Duration(seconds: 2));
+    expect(result.music?.sourceStart, const Duration(seconds: 10));
+    expect(result.music?.sourceDuration, const Duration(seconds: 7));
+  });
 }
 
 EditPlan _basePlan() {

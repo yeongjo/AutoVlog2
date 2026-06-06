@@ -60,6 +60,9 @@ class TimelineProject {
     EditPlan plan, {
     String id = 'draft',
     String name = 'Final edit',
+    String? bgmPath,
+    Duration bgmStartOffset = Duration.zero,
+    Duration? bgmEndOffset,
   }) {
     var cursor = Duration.zero;
     final videoClips = <TimelineClip>[];
@@ -115,6 +118,25 @@ class TimelineProject {
       cursor += editClip.duration;
     }
 
+    final musicDuration = bgmEndOffset != null && bgmEndOffset > bgmStartOffset
+        ? bgmEndOffset - bgmStartOffset
+        : cursor;
+    final musicClips = bgmPath == null
+        ? const <TimelineClip>[]
+        : [
+            TimelineClip(
+              id: 'music_0',
+              sourceId: bgmPath,
+              layerId: 'music',
+              kind: TimelineClipKind.audio,
+              timelineStart: Duration.zero,
+              timelineDuration: musicDuration,
+              sourceStart: bgmStartOffset,
+              sourceDuration: musicDuration,
+              name: bgmPath.split(RegExp(r'[\\/]')).last,
+            ),
+          ];
+
     return TimelineProject(
       id: id,
       name: name,
@@ -125,10 +147,11 @@ class TimelineProject {
           name: '자막',
           clips: subtitleClips,
         ),
-        const TimelineLayer(
+        TimelineLayer(
           id: 'music',
           type: TimelineLayerType.music,
           name: '음악',
+          clips: musicClips,
         ),
         TimelineLayer(
           id: 'video',

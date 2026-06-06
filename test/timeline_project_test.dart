@@ -154,6 +154,39 @@ void main() {
     );
     expect(subtitleLayer.clips.single.text, 'hello');
   });
+
+  test('fromEditPlan creates a music clip from bgm settings', () {
+    final plan = EditPlan(
+      clips: [
+        EditClip(
+          analysis: _analysis('a.mp4'),
+          start: Duration.zero,
+          duration: const Duration(seconds: 5),
+        ),
+      ],
+      story: const StoryPlan(title: '오늘', chapters: [], mood: 'calm'),
+      targetDuration: const Duration(seconds: 5),
+    );
+
+    final project = TimelineProject.fromEditPlan(
+      plan,
+      bgmPath: 'music.mp3',
+      bgmStartOffset: const Duration(seconds: 10),
+      bgmEndOffset: const Duration(seconds: 20),
+    );
+    final musicLayer = project.layers.singleWhere(
+      (layer) => layer.type == TimelineLayerType.music,
+    );
+
+    expect(musicLayer.clips, hasLength(1));
+    expect(musicLayer.clips.single.sourceId, 'music.mp3');
+    expect(musicLayer.clips.single.kind, TimelineClipKind.audio);
+    expect(musicLayer.clips.single.sourceStart, const Duration(seconds: 10));
+    expect(
+      musicLayer.clips.single.timelineDuration,
+      const Duration(seconds: 10),
+    );
+  });
 }
 
 TimelineClip _clip({

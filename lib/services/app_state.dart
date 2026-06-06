@@ -1156,11 +1156,19 @@ class AppState extends ChangeNotifier {
     }
 
     try {
-      final updatedPlan = TimelineRenderAdapter.toEditPlan(
+      final renderInput = TimelineRenderAdapter.toRenderInput(
         project,
         currentPlan,
       );
-      beginRerender(updatedPlan);
+      _beginRerender(
+        renderInput.editPlan,
+        useBgmOverrides: true,
+        bgmPathOverride: renderInput.music?.path,
+        bgmStartOffsetOverride: renderInput.music?.sourceStart,
+        bgmEndOffsetOverride: renderInput.music?.sourceDuration,
+        bgmTimelineStartOverride:
+            renderInput.music?.timelineStart ?? Duration.zero,
+      );
     } catch (e) {
       status = AppStatus.error;
       errorMessage = e.toString();
@@ -1168,13 +1176,47 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _doRender() async {
+  void _beginRerender(
+    EditPlan updatedPlan, {
+    bool useBgmOverrides = false,
+    String? bgmPathOverride,
+    Duration? bgmStartOffsetOverride,
+    Duration? bgmEndOffsetOverride,
+    Duration bgmTimelineStartOverride = Duration.zero,
+  }) {
+    editPlan = updatedPlan;
+    editPlanEditor = EditPlanEditor.from(updatedPlan);
+    status = AppStatus.rendering;
+    outputPath = null;
+    errorMessage = null;
+    progress = 0.0;
+    statusMessage = '렌더링 준비 중...';
+    notifyListeners();
+    _doRender(
+      useBgmOverrides: useBgmOverrides,
+      bgmPathOverride: bgmPathOverride,
+      bgmStartOffsetOverride: bgmStartOffsetOverride,
+      bgmEndOffsetOverride: bgmEndOffsetOverride,
+      bgmTimelineStartOverride: bgmTimelineStartOverride,
+    );
+  }
+
+  Future<void> _doRender({
+    bool useBgmOverrides = false,
+    String? bgmPathOverride,
+    Duration? bgmStartOffsetOverride,
+    Duration? bgmEndOffsetOverride,
+    Duration bgmTimelineStartOverride = Duration.zero,
+  }) async {
     try {
       outputPath = await _renderer.render(
         editPlan!,
-        bgmPath: _bgmPath,
-        bgmStartOffset: bgmStartOffset,
-        bgmEndOffset: bgmEndOffset,
+        bgmPath: useBgmOverrides ? bgmPathOverride : _bgmPath,
+        bgmStartOffset: useBgmOverrides
+            ? bgmStartOffsetOverride ?? Duration.zero
+            : bgmStartOffset,
+        bgmEndOffset: useBgmOverrides ? bgmEndOffsetOverride : bgmEndOffset,
+        bgmTimelineStart: bgmTimelineStartOverride,
         keepOriginalAudio: _keepOriginalAudio,
         aspectRatio: aspectRatio,
         resolution: renderResolution,
