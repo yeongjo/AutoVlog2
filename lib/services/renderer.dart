@@ -112,7 +112,7 @@ class Renderer {
           outputFps,
         );
         segmentPaths.add(segPath);
-        timeOffset += editClip.duration;
+        timeOffset += await _probeMediaDuration(segPath) ?? editClip.duration;
       } else {
         final clipDur = editClip.duration;
         String sourcePath = clip.item.path;
@@ -165,11 +165,11 @@ class Renderer {
           outputFps,
         );
         segmentPaths.add(segPath);
-        timeOffset += clipDur;
+        timeOffset += await _probeMediaDuration(segPath) ?? clipDur;
       }
     }
 
-    // Step 2: Write concat list
+    // Step 2: Build global subtitles
     debugPrint(
       '[Renderer] plan.clips=${plan.clips.length}, segmentPaths=${segmentPaths.length}',
     );
@@ -177,14 +177,7 @@ class Renderer {
       throw Exception('렌더링할 클립이 없습니다. 클립이 선택되었는지 확인해 주세요.');
     }
     onProgress?.call(0.75, '영상 합치는 중...');
-    final concatFile = p.join(tmpDir, 'concat.txt');
-    // Use filenames only (relative paths) so FFmpeg concat parser works on Windows.
-    final concatLines = segmentPaths
-        .map((s) => "file '${p.basename(s)}'\n")
-        .join();
-    await File(concatFile).writeAsString(concatLines);
 
-    // Build global SRT from clip subtitles (Whisper)
     String? srtPath;
     final globalSrt = subtitleEnabled ? _buildGlobalSrt(plan) : null;
     if (globalSrt != null) {
@@ -195,7 +188,7 @@ class Renderer {
     // Step 3: Concat + subtitle overlay + bgm
     onProgress?.call(0.85, '렌더링 중...');
     await _concatAndRender(
-      concatFile,
+      segmentPaths,
       outputPath,
       bgmPath,
       bgmStartOffset,
@@ -217,7 +210,6 @@ class Renderer {
     for (final s in segmentPaths) {
       await File(s).delete().catchError((_) => File(s));
     }
-    await File(concatFile).delete().catchError((_) => File(concatFile));
     if (srtPath != null) {
       await File(srtPath).delete().catchError((_) => File(srtPath!));
     }
@@ -250,10 +242,12 @@ class Renderer {
       '-i',
       'anullsrc=r=44100:cl=stereo',
       '-vf',
-      '${_fitFilter(aspectRatio, fitMode)},fps=$fps,settb=AVTB,setpts=N/($fps*TB)',
+      '${_fitFilter(aspectRatio, fitMode)},setsar=1,format=yuv420p,${_videoTimingFilter(fps)}',
       '-t',
       seconds.toStringAsFixed(3),
       ...encoder.args,
+      '-bf',
+      '0',
       '-c:a',
       'aac',
       '-pix_fmt',
@@ -284,19 +278,31 @@ class Renderer {
     final seconds = dur.inMilliseconds / 1000.0;
     final fps = outputFps.value.toString();
     final timeScale = (outputFps.value * 1000).toString();
-    // Accurate seek (-ss after -i) avoids A/V desync from keyframe misalignment.
+    final hasAudio = await _hasAudioStream(input);
+    final audioInputArgs = hasAudio
+        ? const <String>[]
+        : const <String>['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo'];
+    final audioSource = hasAudio ? '[0:a:0]' : '[1:a:0]';
+    final audioTrim = hasAudio
+        ? 'atrim=start=${startSeconds.toStringAsFixed(3)}:duration=${seconds.toStringAsFixed(3)}'
+        : 'atrim=duration=${seconds.toStringAsFixed(3)}';
     await _ffmpegWithEncoderFallback([
+      '-fflags',
+      '+genpts',
       '-i',
       input,
-      '-ss',
-      startSeconds.toStringAsFixed(3),
-      '-t',
-      seconds.toStringAsFixed(3),
-      '-vf',
-      '${_fitFilter(aspectRatio, fitMode)},fps=$fps,settb=AVTB,setpts=N/($fps*TB)',
-      '-af',
-      'aresample=async=1:first_pts=0,atrim=duration=${seconds.toStringAsFixed(3)},asetpts=PTS-STARTPTS',
+      ...audioInputArgs,
+      '-filter_complex',
+      '[0:v:0]trim=start=${startSeconds.toStringAsFixed(3)}:duration=${seconds.toStringAsFixed(3)},setpts=PTS-STARTPTS,${_fitFilter(aspectRatio, fitMode)},setsar=1,format=yuv420p,${_videoTimingFilter(fps)}[v];'
+          '$audioSource$audioTrim,aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a]',
+      '-map',
+      '[v]',
+      '-map',
+      '[a]',
+      '-dn',
       ...encoder.args,
+      '-bf',
+      '0',
       '-c:a',
       'aac',
       '-pix_fmt',
@@ -309,13 +315,14 @@ class Renderer {
       fps,
       '-g',
       fps,
+      '-shortest',
       '-y',
       output,
     ], encoder);
   }
 
   Future<void> _concatAndRender(
-    String concatFile,
+    List<String> segmentPaths,
     String output,
     String? bgmPath,
     Duration bgmStartOffset,
@@ -332,14 +339,10 @@ class Renderer {
     double subtitleOutlineWidth = 2.0,
     bool subtitleBackgroundEnabled = false,
   }) async {
-    final args = <String>[
-      '-f',
-      'concat',
-      '-safe',
-      '0',
-      '-i',
-      p.basename(concatFile),
-    ];
+    final args = <String>['-fflags', '+genpts'];
+    for (final segmentPath in segmentPaths) {
+      args.addAll(['-i', p.basename(segmentPath)]);
+    }
 
     if (bgmPath != null) {
       args.addAll([
@@ -378,21 +381,39 @@ class Renderer {
       final forceStyle = styleParts.join(',');
       srtFilter = "subtitles='$escaped':force_style='$forceStyle'";
     }
-    final parts = [?srtFilter, ?chapterFilter];
+    final parts = [
+      _videoTimingFilter(outputFps.value.toString()),
+      ?srtFilter,
+      ?chapterFilter,
+    ];
     final vf = parts.isEmpty ? 'null' : parts.join(',');
     final durSec = (totalDur.inMilliseconds / 1000.0).toStringAsFixed(3);
+    final hasOriginalAudio = keepOriginalAudio && segmentPaths.isNotEmpty;
+    final bgmInputIndex = segmentPaths.length;
+    final concatInputs = StringBuffer();
+    final concatPrep = StringBuffer();
+    for (var i = 0; i < segmentPaths.length; i++) {
+      concatPrep.write(
+        '[$i:v:0]setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v$i];'
+        '[$i:a:0]aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a$i];',
+      );
+      concatInputs.write('[v$i][a$i]');
+    }
+    final concatFilter =
+        '${concatPrep.toString()}$concatInputs'
+        'concat=n=${segmentPaths.length}:v=1:a=1[cv][ca]';
 
     // bgmEndOffset → atrim end, otherwise atrim duration
     final bgmAtrimMix = bgmEndOffset != null
         ? 'atrim=end=${(bgmEndOffset.inMilliseconds / 1000.0).toStringAsFixed(3)},asetpts=PTS-STARTPTS'
         : 'atrim=duration=$durSec';
 
-    if (bgmPath != null && keepOriginalAudio) {
+    if (bgmPath != null && hasOriginalAudio) {
       // mix original audio + bgm
       final bgmAtrim = bgmAtrimMix;
       args.addAll([
         '-filter_complex',
-        '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,$bgmAtrim,volume=0.4[bgm];[0:a]volume=1.0[orig];[orig][bgm]amix=inputs=2:duration=first[a]',
+        '$concatFilter;[cv]$vf[v];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim,volume=0.4[bgm];[ca]volume=1.0[orig];[orig][bgm]amix=inputs=2:duration=first[a]',
         '-map',
         '[v]',
         '-map',
@@ -403,17 +424,17 @@ class Renderer {
       final bgmAtrim = bgmAtrimMix;
       args.addAll([
         '-filter_complex',
-        '[0:v]$vf[v];[1:a]aloop=loop=-1:size=2e+09,$bgmAtrim[a]',
+        '$concatFilter;[cv]$vf[v];[$bgmInputIndex:a]aloop=loop=-1:size=2e+09,$bgmAtrim[a]',
         '-map',
         '[v]',
         '-map',
         '[a]',
       ]);
-    } else if (keepOriginalAudio) {
+    } else if (hasOriginalAudio) {
       // original audio only
       args.addAll([
         '-filter_complex',
-        '[0:v]$vf[v];[0:a]volume=1.0[a]',
+        '$concatFilter;[cv]$vf[v];[ca]volume=1.0[a]',
         '-map',
         '[v]',
         '-map',
@@ -421,15 +442,24 @@ class Renderer {
       ]);
     } else {
       // silent
-      args.addAll(['-vf', vf, '-an']);
+      args.addAll([
+        '-filter_complex',
+        '$concatFilter;[cv]$vf[v]',
+        '-map',
+        '[v]',
+        '-an',
+      ]);
     }
 
     args.addAll([
       ...encoder.args,
+      '-bf',
+      '0',
       '-c:a',
       'aac',
       '-b:a',
       '192k',
+      '-dn',
       '-pix_fmt',
       'yuv420p',
       '-fps_mode',
@@ -440,6 +470,8 @@ class Renderer {
       outputFps.value.toString(),
       '-movflags',
       '+faststart',
+      '-avoid_negative_ts',
+      'make_zero',
       '-t',
       durSec,
       '-y',
@@ -451,6 +483,46 @@ class Renderer {
       encoder,
       workingDirectory: workingDirectory,
     );
+  }
+
+  Future<bool> _hasAudioStream(String input) async {
+    try {
+      final result = await Process.run('ffprobe', [
+        '-v',
+        'error',
+        '-select_streams',
+        'a:0',
+        '-show_entries',
+        'stream=index',
+        '-of',
+        'csv=p=0',
+        input,
+      ]);
+      if (result.exitCode != 0) return false;
+      return (result.stdout as String).trim().isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Duration?> _probeMediaDuration(String input) async {
+    try {
+      final result = await Process.run('ffprobe', [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        input,
+      ]);
+      if (result.exitCode != 0) return null;
+      final seconds = double.tryParse((result.stdout as String).trim());
+      if (seconds == null || seconds <= 0) return null;
+      return Duration(milliseconds: (seconds * 1000).round());
+    } catch (_) {
+      return null;
+    }
   }
 
   String? _buildGlobalSrt(EditPlan plan) {
@@ -542,6 +614,10 @@ class Renderer {
       RenderFitMode.smartCrop =>
         'scale=$width:$height:force_original_aspect_ratio=increase,crop=$width:$height:(in_w-out_w)/2:(in_h-out_h)/2',
     };
+  }
+
+  String _videoTimingFilter(String fps) {
+    return 'fps=$fps,settb=AVTB,setpts=N/($fps*TB)';
   }
 
   static const _libx264Encoder = _VideoEncoder('libx264', [

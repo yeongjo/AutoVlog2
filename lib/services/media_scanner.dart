@@ -482,17 +482,41 @@ class MediaScanner {
       final exif = img.decodeJpgExif(bytes);
       if (exif == null) return null;
       final dto =
-          exif.imageIfd['DateTimeOriginal']?.toString() ??
-          exif.imageIfd['DateTime']?.toString();
-      if (dto == null) return null;
-      // EXIF 형식: "2026:05:17 11:11:34"
-      final parts = dto.split(' ');
-      if (parts.length != 2) return null;
-      final datePart = parts[0].replaceAll(':', '-');
-      return DateTime.tryParse('$datePart ${parts[1]}');
+          [
+                exif.getTag(0x9003), // DateTimeOriginal
+                exif.getTag(0x9004), // DateTimeDigitized
+                exif.getTag(0x0132), // DateTime
+                exif.exifIfd['DateTimeOriginal'],
+                exif.exifIfd['DateTimeDigitized'],
+                exif.imageIfd['DateTime'],
+              ]
+              .where((value) => value != null)
+              .map((e) => e.toString())
+              .firstWhere((value) => value.trim().isNotEmpty, orElse: () => '');
+      return _parseExifDate(dto);
     } catch (_) {
       return null;
     }
+  }
+
+  DateTime? _parseExifDate(String value) {
+    final cleaned = value.trim().replaceAll('\u0000', '');
+    if (cleaned.isEmpty) return null;
+    // EXIF 형식: "2026:05:17 11:11:34"
+    final match = RegExp(
+      r'^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})',
+    ).firstMatch(cleaned);
+    if (match != null) {
+      return DateTime.tryParse(
+        '${match.group(1)}-${match.group(2)}-${match.group(3)} '
+        '${match.group(4)}:${match.group(5)}:${match.group(6)}',
+      );
+    }
+
+    final parts = cleaned.split(' ');
+    if (parts.length != 2) return null;
+    final datePart = parts[0].replaceAll(':', '-');
+    return DateTime.tryParse('$datePart ${parts[1]}');
   }
 
   Future<Duration?> _getVideoDuration(String path) async {

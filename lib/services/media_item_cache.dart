@@ -5,7 +5,7 @@ import 'package:path/path.dart' as p;
 import '../models/clip_analysis.dart';
 
 class MediaItemCache {
-  static const _version = 1;
+  static const _version = 2;
   static const _fileName = 'media_item_cache.json';
 
   Future<String> _filePath() async {
@@ -22,7 +22,18 @@ class MediaItemCache {
       await for (final entity in dir.list(recursive: false)) {
         if (entity is! File) continue;
         final ext = p.extension(entity.path).toLowerCase();
-        const exts = {'.jpg', '.jpeg', '.png', '.heic', '.webp', '.mp4', '.mov', '.avi', '.mkv', '.m4v'};
+        const exts = {
+          '.jpg',
+          '.jpeg',
+          '.png',
+          '.heic',
+          '.webp',
+          '.mp4',
+          '.mov',
+          '.avi',
+          '.mkv',
+          '.m4v',
+        };
         if (!exts.contains(ext)) continue;
         final stat = await entity.stat();
         entries.add('${entity.path}@${stat.modified.millisecondsSinceEpoch}');
@@ -36,7 +47,8 @@ class MediaItemCache {
     try {
       final file = File(await _filePath());
       if (!await file.exists()) return null;
-      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final json =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
       if (json['version'] != _version) return null;
       if (json['folders'] == null) return null;
 
@@ -62,12 +74,14 @@ class MediaItemCache {
     try {
       final fingerprint = await computeFingerprint(folderPaths);
       final file = File(await _filePath());
-      await file.writeAsString(jsonEncode({
-        'version': _version,
-        'folders': folderPaths,
-        'fingerprint': fingerprint,
-        'items': items.map((e) => e.toJson()).toList(),
-      }));
+      await file.writeAsString(
+        jsonEncode({
+          'version': _version,
+          'folders': folderPaths,
+          'fingerprint': fingerprint,
+          'items': items.map((e) => e.toJson()).toList(),
+        }),
+      );
     } catch (_) {}
   }
 
