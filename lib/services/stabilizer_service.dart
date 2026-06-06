@@ -6,6 +6,18 @@ import 'cache_manager.dart';
 
 enum StabilizationMethod { gyroflowCli, vidstab }
 
+class StabilizationResult {
+  final String path;
+  final bool cacheHit;
+  final String cacheFileName;
+
+  const StabilizationResult({
+    required this.path,
+    required this.cacheHit,
+    required this.cacheFileName,
+  });
+}
+
 class StabilizerService {
   static const _cacheVersion = 'stabilizer-v1';
   final _cache = CacheManager();
@@ -15,6 +27,31 @@ class StabilizerService {
   /// [smoothing] — 0.0 (aggressive/minimal crop) to 1.0 (very smooth/heavy crop).
   /// [onProgress] — receives 0.0–1.0.
   Future<String> stabilize(
+    String inputVideoPath, {
+    double smoothing = 0.5,
+    StabilizationMethod method = StabilizationMethod.gyroflowCli,
+    bool cropBorders = true,
+    double gfMaxZoom = 130.0,
+    double gfZoomWindow = 4.0,
+    double gfLensCorrection = 1.0,
+    double gfRollingShutter = 0.0,
+    void Function(double)? onProgress,
+  }) async {
+    final result = await stabilizeDetailed(
+      inputVideoPath,
+      smoothing: smoothing,
+      method: method,
+      cropBorders: cropBorders,
+      gfMaxZoom: gfMaxZoom,
+      gfZoomWindow: gfZoomWindow,
+      gfLensCorrection: gfLensCorrection,
+      gfRollingShutter: gfRollingShutter,
+      onProgress: onProgress,
+    );
+    return result.path;
+  }
+
+  Future<StabilizationResult> stabilizeDetailed(
     String inputVideoPath, {
     double smoothing = 0.5,
     StabilizationMethod method = StabilizationMethod.gyroflowCli,
@@ -35,10 +72,15 @@ class StabilizerService {
       gfLensCorrection: gfLensCorrection,
       gfRollingShutter: gfRollingShutter,
     );
+    final cacheFileName = '${CacheManager.hashKey(cacheKey)}.mp4';
     final cached = await _cache.readFile('stabilized', cacheKey, '.mp4');
     if (cached != null) {
       onProgress?.call(1.0);
-      return cached.path;
+      return StabilizationResult(
+        path: cached.path,
+        cacheHit: true,
+        cacheFileName: cacheFileName,
+      );
     }
 
     late final String outputPath;
@@ -66,7 +108,11 @@ class StabilizerService {
     await File(outputPath).copy(cacheFile.path);
     await File(outputPath).delete().catchError((_) => File(outputPath));
     await _cache.enforceLimit();
-    return cacheFile.path;
+    return StabilizationResult(
+      path: cacheFile.path,
+      cacheHit: false,
+      cacheFileName: cacheFileName,
+    );
   }
 
   String _cacheKey(

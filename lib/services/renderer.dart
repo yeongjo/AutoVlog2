@@ -123,10 +123,12 @@ class Renderer {
         if (stabilizationEnabled &&
             (stabilizationMethod == StabilizationMethod.gyroflowCli ||
                 shakeScore >= stabilizationShakeThreshold)) {
-          debugPrint('[Renderer] clip $i → stabilizing: ${clip.item.path}');
+          debugPrint(
+            '[Renderer] clip $i → stabilization cache lookup: ${clip.item.path}',
+          );
           try {
             final stabProgress = i / plan.clips.length * 0.7;
-            sourcePath = await _stabilizer.stabilize(
+            final stabResult = await _stabilizer.stabilizeDetailed(
               clip.item.path,
               smoothing: stabilizationSmoothness,
               method: stabilizationMethod,
@@ -140,7 +142,16 @@ class Renderer {
                 '손떨림 보정 중 ${i + 1}/${plan.clips.length}',
               ),
             );
-            debugPrint('[Renderer] clip $i → stabilization OK: $sourcePath');
+            sourcePath = stabResult.path;
+            if (stabResult.cacheHit) {
+              debugPrint(
+                '[Renderer] clip $i → stabilization cache HIT: ${stabResult.cacheFileName} → $sourcePath',
+              );
+            } else {
+              debugPrint(
+                '[Renderer] clip $i → stabilization cache MISS, stored: ${stabResult.cacheFileName} → $sourcePath',
+              );
+            }
           } catch (e, st) {
             debugPrint('[Renderer] clip $i → stabilization FAILED: $e\n$st');
             onProgress?.call(
