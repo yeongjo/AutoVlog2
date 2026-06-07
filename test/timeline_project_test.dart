@@ -187,6 +187,51 @@ void main() {
       const Duration(seconds: 10),
     );
   });
+
+  test('serializes and restores timeline project state', () {
+    final project = TimelineProject(
+      id: 'saved',
+      name: 'Saved edit',
+      playhead: const Duration(milliseconds: 1200),
+      selectedClipIds: const {'video_0'},
+      zoom: 1.5,
+      scrollOffset: const Duration(seconds: 3),
+      layers: [
+        TimelineLayer(
+          id: 'video',
+          type: TimelineLayerType.video,
+          name: '영상',
+          visible: false,
+          clips: [
+            TimelineClip(
+              id: 'video_0',
+              sourceId: 'C:/media/photo.jpg',
+              layerId: 'video',
+              kind: TimelineClipKind.photo,
+              timelineStart: Duration.zero,
+              timelineDuration: const Duration(seconds: 2),
+              sourceStart: Duration.zero,
+              sourceDuration: const Duration(seconds: 2),
+              enabled: false,
+              name: 'photo.jpg',
+            ),
+          ],
+        ),
+      ],
+    );
+
+    final restored = TimelineProject.fromJson(project.toJson());
+
+    expect(restored.id, project.id);
+    expect(restored.name, project.name);
+    expect(restored.playhead, project.playhead);
+    expect(restored.selectedClipIds, project.selectedClipIds);
+    expect(restored.zoom, project.zoom);
+    expect(restored.scrollOffset, project.scrollOffset);
+    expect(restored.layers.single.visible, isFalse);
+    expect(restored.layers.single.clips.single.kind, TimelineClipKind.photo);
+    expect(restored.layers.single.clips.single.enabled, isFalse);
+  });
 }
 
 TimelineClip _clip({

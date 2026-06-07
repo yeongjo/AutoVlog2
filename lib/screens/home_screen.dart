@@ -16,6 +16,7 @@ import '../services/frame_extractor.dart';
 import '../services/whisper_transcriber.dart';
 import '../services/renderer.dart';
 import 'progress_screen.dart';
+import 'timeline_editor_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -166,6 +167,25 @@ class _HomeScreenState extends State<HomeScreen> {
                     setState(() {});
                   },
                 ),
+                if (context.watch<AppState>().timelineProject != null) ...[
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.deepPurpleAccent),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                      ),
+                      onPressed: _openLastTimeline,
+                      icon: const Icon(Icons.history),
+                      label: const Text(
+                        '마지막 저장 타임라인 열기',
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 40),
                 SizedBox(
                   width: double.infinity,
@@ -229,6 +249,20 @@ class _HomeScreenState extends State<HomeScreen> {
     ).push(MaterialPageRoute(builder: (_) => const ProgressScreen()));
 
     state.runPipeline(_selectedFolders);
+  }
+
+  void _openLastTimeline() {
+    final project = context.read<AppState>().timelineProject;
+    if (project == null) return;
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TimelineEditorScreen(
+          initialProject: project,
+          outputPath: context.read<AppState>().outputPath,
+        ),
+      ),
+    );
   }
 
   Future<void> _clearCache(BuildContext ctx, _CacheAction action) async {

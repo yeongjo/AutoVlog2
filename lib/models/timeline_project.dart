@@ -56,6 +56,37 @@ class TimelineProject {
     );
   }
 
+  Map<String, Object?> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'layers': layers.map((layer) => layer.toJson()).toList(),
+      'playheadMs': playhead.inMilliseconds,
+      'selectedClipIds': selectedClipIds.toList(),
+      'zoom': zoom,
+      'scrollOffsetMs': scrollOffset.inMilliseconds,
+    };
+  }
+
+  factory TimelineProject.fromJson(Map<String, Object?> json) {
+    return TimelineProject(
+      id: json['id'] as String? ?? 'draft',
+      name: json['name'] as String? ?? 'Final edit',
+      layers: (json['layers'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (layer) => TimelineLayer.fromJson(Map<String, Object?>.from(layer)),
+          )
+          .toList(),
+      playhead: Duration(milliseconds: json['playheadMs'] as int? ?? 0),
+      selectedClipIds: (json['selectedClipIds'] as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .toSet(),
+      zoom: (json['zoom'] as num?)?.toDouble() ?? 1.0,
+      scrollOffset: Duration(milliseconds: json['scrollOffsetMs'] as int? ?? 0),
+    );
+  }
+
   factory TimelineProject.fromEditPlan(
     EditPlan plan, {
     String id = 'draft',
@@ -210,6 +241,36 @@ class TimelineLayer {
       clips: clips ?? this.clips,
     );
   }
+
+  Map<String, Object?> toJson() {
+    return {
+      'id': id,
+      'type': type.name,
+      'name': name,
+      'locked': locked,
+      'visible': visible,
+      'muted': muted,
+      'clips': clips.map((clip) => clip.toJson()).toList(),
+    };
+  }
+
+  factory TimelineLayer.fromJson(Map<String, Object?> json) {
+    return TimelineLayer(
+      id: json['id'] as String? ?? '',
+      type: TimelineLayerType.values.firstWhere(
+        (type) => type.name == json['type'],
+        orElse: () => TimelineLayerType.video,
+      ),
+      name: json['name'] as String? ?? '',
+      locked: json['locked'] as bool? ?? false,
+      visible: json['visible'] as bool? ?? true,
+      muted: json['muted'] as bool? ?? false,
+      clips: (json['clips'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((clip) => TimelineClip.fromJson(Map<String, Object?>.from(clip)))
+          .toList(),
+    );
+  }
 }
 
 class TimelineClip {
@@ -278,6 +339,55 @@ class TimelineClip {
       text: text ?? this.text,
       style: style ?? this.style,
       name: name ?? this.name,
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'id': id,
+      'sourceId': sourceId,
+      'layerId': layerId,
+      'kind': kind.name,
+      'timelineStartMs': timelineStart.inMilliseconds,
+      'timelineDurationMs': timelineDuration.inMilliseconds,
+      'sourceStartMs': sourceStart.inMilliseconds,
+      'sourceDurationMs': sourceDuration.inMilliseconds,
+      'speed': speed,
+      'volume': volume,
+      'enabled': enabled,
+      'text': text,
+      'style': style,
+      'name': name,
+    };
+  }
+
+  factory TimelineClip.fromJson(Map<String, Object?> json) {
+    return TimelineClip(
+      id: json['id'] as String? ?? '',
+      sourceId: json['sourceId'] as String? ?? '',
+      layerId: json['layerId'] as String? ?? '',
+      kind: TimelineClipKind.values.firstWhere(
+        (kind) => kind.name == json['kind'],
+        orElse: () => TimelineClipKind.video,
+      ),
+      timelineStart: Duration(
+        milliseconds: json['timelineStartMs'] as int? ?? 0,
+      ),
+      timelineDuration: Duration(
+        milliseconds: json['timelineDurationMs'] as int? ?? 0,
+      ),
+      sourceStart: Duration(milliseconds: json['sourceStartMs'] as int? ?? 0),
+      sourceDuration: Duration(
+        milliseconds: json['sourceDurationMs'] as int? ?? 0,
+      ),
+      speed: (json['speed'] as num?)?.toDouble() ?? 1.0,
+      volume: (json['volume'] as num?)?.toDouble() ?? 1.0,
+      enabled: json['enabled'] as bool? ?? true,
+      text: json['text'] as String?,
+      style: Map<String, Object?>.from(
+        json['style'] as Map<dynamic, dynamic>? ?? const {},
+      ),
+      name: json['name'] as String?,
     );
   }
 }

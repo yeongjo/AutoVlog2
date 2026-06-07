@@ -254,6 +254,9 @@ class _PreviewPanelState extends State<_PreviewPanel> {
   late final StreamSubscription<Duration> _positionSubscription;
   String? _loadedSourceId;
   bool _loading = false;
+  bool _timelinePlaying = false;
+  Timer? _photoPlaybackTimer;
+  DateTime? _lastPhotoPlaybackTick;
 
   @override
   void initState() {
@@ -277,6 +280,7 @@ class _PreviewPanelState extends State<_PreviewPanel> {
 
   @override
   void dispose() {
+    _photoPlaybackTimer?.cancel();
     _positionSubscription.cancel();
     _player.dispose();
     super.dispose();
@@ -291,7 +295,7 @@ class _PreviewPanelState extends State<_PreviewPanel> {
     final timelinePosition =
         activeClip.timelineStart + (sourcePosition - activeClip.sourceStart);
     if (timelinePosition > activeClip.timelineEnd) {
-      _player.pause();
+      _pauseTimeline();
       widget.onPlayheadChanged(activeClip.timelineEnd);
       return;
     }
@@ -303,9 +307,13 @@ class _PreviewPanelState extends State<_PreviewPanel> {
     if (activeClip == null || activeClip.kind == TimelineClipKind.photo) {
       _loadedSourceId = null;
       await _player.stop();
+      if (_timelinePlaying && activeClip?.kind == TimelineClipKind.photo) {
+        _startPhotoPlaybackTimer();
+      }
       return;
     }
 
+    _stopPhotoPlaybackTimer();
     final sourcePosition =
         activeClip.sourceStart +
         (widget.project.playhead - activeClip.timelineStart);
@@ -321,6 +329,80 @@ class _PreviewPanelState extends State<_PreviewPanel> {
     if (driftMs > 200) {
       await _player.seek(sourcePosition);
     }
+    if (_timelinePlaying && !_player.state.playing) {
+      await _player.play();
+    }
+  }
+
+  Future<void> _togglePlayback(TimelineClip? activeClip) async {
+    if (_timelinePlaying || _player.state.playing) {
+      await _pauseTimeline();
+      return;
+    }
+    if (activeClip == null) return;
+
+    setState(() => _timelinePlaying = true);
+    if (activeClip.kind == TimelineClipKind.photo) {
+      _startPhotoPlaybackTimer();
+    } else {
+      _stopPhotoPlaybackTimer();
+      await _player.play();
+    }
+  }
+
+  Future<void> _pauseTimeline() async {
+    _stopPhotoPlaybackTimer();
+    if (mounted) {
+      setState(() => _timelinePlaying = false);
+    } else {
+      _timelinePlaying = false;
+    }
+    await _player.pause();
+  }
+
+  void _startPhotoPlaybackTimer() {
+    if (_photoPlaybackTimer != null) return;
+    _lastPhotoPlaybackTick = DateTime.now();
+    _photoPlaybackTimer = Timer.periodic(
+      const Duration(milliseconds: 33),
+      (_) => _advancePhotoPlayback(),
+    );
+  }
+
+  void _stopPhotoPlaybackTimer() {
+    _photoPlaybackTimer?.cancel();
+    _photoPlaybackTimer = null;
+    _lastPhotoPlaybackTick = null;
+  }
+
+  void _advancePhotoPlayback() {
+    if (!_timelinePlaying) {
+      _stopPhotoPlaybackTimer();
+      return;
+    }
+
+    final activeClip = _topVideoClipAtPlayhead(widget.project);
+    if (activeClip == null) {
+      _pauseTimeline();
+      return;
+    }
+    if (activeClip.kind != TimelineClipKind.photo) {
+      _stopPhotoPlaybackTimer();
+      _syncPlayerToProject();
+      return;
+    }
+
+    final now = DateTime.now();
+    final previousTick = _lastPhotoPlaybackTick ?? now;
+    _lastPhotoPlaybackTick = now;
+    final nextPlayhead =
+        widget.project.playhead + now.difference(previousTick);
+
+    if (nextPlayhead >= activeClip.timelineEnd) {
+      widget.onPlayheadChanged(activeClip.timelineEnd);
+      return;
+    }
+    widget.onPlayheadChanged(nextPlayhead);
   }
 
   @override
@@ -390,12 +472,13 @@ class _PreviewPanelState extends State<_PreviewPanel> {
                 StreamBuilder<bool>(
                   stream: _player.stream.playing,
                   builder: (context, snapshot) {
-                    final playing = snapshot.data ?? false;
+                    final playing =
+                        _timelinePlaying || (snapshot.data ?? false);
                     return IconButton(
                       tooltip: playing ? '일시정지' : '재생',
-                      onPressed: activeClip?.kind == TimelineClipKind.video
-                          ? () => playing ? _player.pause() : _player.play()
-                          : null,
+                      onPressed: activeClip == null
+                          ? null
+                          : () => _togglePlayback(activeClip),
                       icon: Icon(playing ? Icons.pause : Icons.play_arrow),
                     );
                   },
@@ -905,7 +988,7 @@ TimelineClip? _topVideoClipAtPlayhead(TimelineProject project) {
     for (final clip in layer.clips) {
       if (!clip.enabled) continue;
       if (clip.timelineStart <= project.playhead &&
-          clip.timelineEnd >= project.playhead) {
+          clip.timelineEnd > project.playhead) {
         return clip;
       }
     }

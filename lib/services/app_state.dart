@@ -62,6 +62,7 @@ class AppState extends ChangeNotifier {
   static const _kGfLensCorrection = 'gf_lens_correction';
   static const _kGfRollingShutter = 'gf_rolling_shutter';
   static const _kVideoRatio = 'video_ratio';
+  static const _kLastTimelineProject = 'last_timeline_project_json';
 
   final _nima = NimaScorer();
   final _aesthetic = AestheticScorer();
@@ -547,6 +548,17 @@ class AppState extends ChangeNotifier {
     _videoRatio = _prefs!.containsKey(_kVideoRatio)
         ? _prefs!.getDouble(_kVideoRatio)
         : null;
+    final timelineJson = _prefs!.getString(_kLastTimelineProject);
+    if (timelineJson != null) {
+      try {
+        timelineProject = TimelineProject.fromJson(
+          Map<String, Object?>.from(jsonDecode(timelineJson) as Map),
+        );
+      } catch (_) {
+        timelineProject = null;
+        await _prefs!.remove(_kLastTimelineProject);
+      }
+    }
     notifyListeners();
     loadSystemFonts();
 
@@ -1180,6 +1192,7 @@ class AppState extends ChangeNotifier {
 
   void saveTimelineProject(TimelineProject project) {
     timelineProject = project;
+    _prefs?.setString(_kLastTimelineProject, jsonEncode(project.toJson()));
     notifyListeners();
   }
 
