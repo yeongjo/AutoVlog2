@@ -255,8 +255,8 @@ class _PreviewPanelState extends State<_PreviewPanel> {
   String? _loadedSourceId;
   bool _loading = false;
   bool _timelinePlaying = false;
-  Timer? _photoPlaybackTimer;
-  DateTime? _lastPhotoPlaybackTick;
+  Timer? _timelinePlaybackTimer;
+  DateTime? _lastTimelinePlaybackTick;
 
   @override
   void initState() {
@@ -280,7 +280,7 @@ class _PreviewPanelState extends State<_PreviewPanel> {
 
   @override
   void dispose() {
-    _photoPlaybackTimer?.cancel();
+    _timelinePlaybackTimer?.cancel();
     _positionSubscription.cancel();
     _player.dispose();
     super.dispose();
@@ -294,8 +294,8 @@ class _PreviewPanelState extends State<_PreviewPanel> {
 
     final timelinePosition =
         activeClip.timelineStart + (sourcePosition - activeClip.sourceStart);
-    if (timelinePosition > activeClip.timelineEnd) {
-      _pauseTimeline();
+    if (timelinePosition >= activeClip.timelineEnd) {
+      _player.pause();
       widget.onPlayheadChanged(activeClip.timelineEnd);
       return;
     }
@@ -304,16 +304,22 @@ class _PreviewPanelState extends State<_PreviewPanel> {
 
   Future<void> _syncPlayerToProject() async {
     final activeClip = _topVideoClipAtPlayhead(widget.project);
+    if (widget.project.playhead >= widget.project.exportDuration) {
+      if (_timelinePlaying || _player.state.playing) {
+        await _pauseTimeline();
+      }
+      return;
+    }
     if (activeClip == null || activeClip.kind == TimelineClipKind.photo) {
       _loadedSourceId = null;
       await _player.stop();
-      if (_timelinePlaying && activeClip?.kind == TimelineClipKind.photo) {
-        _startPhotoPlaybackTimer();
+      if (_timelinePlaying) {
+        _startTimelinePlaybackTimer();
       }
       return;
     }
 
-    _stopPhotoPlaybackTimer();
+    _stopTimelinePlaybackTimer();
     final sourcePosition =
         activeClip.sourceStart +
         (widget.project.playhead - activeClip.timelineStart);
@@ -339,19 +345,19 @@ class _PreviewPanelState extends State<_PreviewPanel> {
       await _pauseTimeline();
       return;
     }
-    if (activeClip == null) return;
+    if (widget.project.playhead >= widget.project.exportDuration) return;
 
     setState(() => _timelinePlaying = true);
-    if (activeClip.kind == TimelineClipKind.photo) {
-      _startPhotoPlaybackTimer();
+    if (activeClip == null || activeClip.kind == TimelineClipKind.photo) {
+      _startTimelinePlaybackTimer();
     } else {
-      _stopPhotoPlaybackTimer();
+      _stopTimelinePlaybackTimer();
       await _player.play();
     }
   }
 
   Future<void> _pauseTimeline() async {
-    _stopPhotoPlaybackTimer();
+    _stopTimelinePlaybackTimer();
     if (mounted) {
       setState(() => _timelinePlaying = false);
     } else {
@@ -360,46 +366,42 @@ class _PreviewPanelState extends State<_PreviewPanel> {
     await _player.pause();
   }
 
-  void _startPhotoPlaybackTimer() {
-    if (_photoPlaybackTimer != null) return;
-    _lastPhotoPlaybackTick = DateTime.now();
-    _photoPlaybackTimer = Timer.periodic(
+  void _startTimelinePlaybackTimer() {
+    if (_timelinePlaybackTimer != null) return;
+    _lastTimelinePlaybackTick = DateTime.now();
+    _timelinePlaybackTimer = Timer.periodic(
       const Duration(milliseconds: 33),
-      (_) => _advancePhotoPlayback(),
+      (_) => _advanceTimelinePlayback(),
     );
   }
 
-  void _stopPhotoPlaybackTimer() {
-    _photoPlaybackTimer?.cancel();
-    _photoPlaybackTimer = null;
-    _lastPhotoPlaybackTick = null;
+  void _stopTimelinePlaybackTimer() {
+    _timelinePlaybackTimer?.cancel();
+    _timelinePlaybackTimer = null;
+    _lastTimelinePlaybackTick = null;
   }
 
-  void _advancePhotoPlayback() {
+  void _advanceTimelinePlayback() {
     if (!_timelinePlaying) {
-      _stopPhotoPlaybackTimer();
+      _stopTimelinePlaybackTimer();
       return;
     }
 
     final activeClip = _topVideoClipAtPlayhead(widget.project);
-    if (activeClip == null) {
-      _pauseTimeline();
-      return;
-    }
-    if (activeClip.kind != TimelineClipKind.photo) {
-      _stopPhotoPlaybackTimer();
+    if (activeClip != null && activeClip.kind != TimelineClipKind.photo) {
+      _stopTimelinePlaybackTimer();
       _syncPlayerToProject();
       return;
     }
 
     final now = DateTime.now();
-    final previousTick = _lastPhotoPlaybackTick ?? now;
-    _lastPhotoPlaybackTick = now;
-    final nextPlayhead =
-        widget.project.playhead + now.difference(previousTick);
+    final previousTick = _lastTimelinePlaybackTick ?? now;
+    _lastTimelinePlaybackTick = now;
+    final nextPlayhead = widget.project.playhead + now.difference(previousTick);
 
-    if (nextPlayhead >= activeClip.timelineEnd) {
-      widget.onPlayheadChanged(activeClip.timelineEnd);
+    if (nextPlayhead >= widget.project.exportDuration) {
+      widget.onPlayheadChanged(widget.project.exportDuration);
+      _pauseTimeline();
       return;
     }
     widget.onPlayheadChanged(nextPlayhead);
@@ -476,7 +478,9 @@ class _PreviewPanelState extends State<_PreviewPanel> {
                         _timelinePlaying || (snapshot.data ?? false);
                     return IconButton(
                       tooltip: playing ? '일시정지' : '재생',
-                      onPressed: activeClip == null
+                      onPressed:
+                          widget.project.playhead >=
+                              widget.project.exportDuration
                           ? null
                           : () => _togglePlayback(activeClip),
                       icon: Icon(playing ? Icons.pause : Icons.play_arrow),
