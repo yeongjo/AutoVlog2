@@ -39,6 +39,7 @@ class AppState extends ChangeNotifier {
   static const _kBgmPath = 'bgm_path';
   static const _kBgmStartS = 'bgm_start_s';
   static const _kBgmEndS = 'bgm_end_s';
+  static const _kBgmAnchorMode = 'bgm_anchor_mode';
   static const _kKeepOriginalAudio = 'keep_original_audio';
   static const _kSubtitleEnabled = 'subtitle_enabled';
   static const _kSubtitleLanguage = 'subtitle_language';
@@ -167,6 +168,13 @@ class AppState extends ChangeNotifier {
     } else {
       _prefs?.setInt(_kBgmEndS, v.inSeconds);
     }
+  }
+
+  String _bgmAnchorMode = 'start';
+  String get bgmAnchorMode => _bgmAnchorMode;
+  void setBgmAnchorMode(String value) {
+    _bgmAnchorMode = value == 'end' ? 'end' : 'start';
+    _prefs?.setString(_kBgmAnchorMode, _bgmAnchorMode);
   }
 
   bool _keepOriginalAudio = true;
@@ -512,6 +520,9 @@ class AppState extends ChangeNotifier {
     _bgmStartOffset = Duration(seconds: _prefs!.getInt(_kBgmStartS) ?? 0);
     final bgmEndS = _prefs!.getInt(_kBgmEndS);
     _bgmEndOffset = bgmEndS != null ? Duration(seconds: bgmEndS) : null;
+    _bgmAnchorMode = _prefs!.getString(_kBgmAnchorMode) == 'end'
+        ? 'end'
+        : 'start';
     _keepOriginalAudio = _prefs!.getBool(_kKeepOriginalAudio) ?? true;
     _subtitleEnabled = _prefs!.getBool(_kSubtitleEnabled) ?? false;
     _subtitleLanguage = _prefs!.getString(_kSubtitleLanguage) ?? 'ko';

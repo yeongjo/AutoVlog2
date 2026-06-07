@@ -1976,9 +1976,14 @@ class _AudioPanelState extends State<_AudioPanel> {
         final durSec = dur.inSeconds.toDouble();
         setState(() {
           _bgmDuration = dur;
-          final existStart = state.bgmStartOffset.inSeconds.toDouble();
-          _anchorMode = _BgmAnchorMode.start;
-          _anchorFrac = (existStart / durSec).clamp(0.0, 1.0);
+          _anchorMode = state.bgmAnchorMode == 'end'
+              ? _BgmAnchorMode.end
+              : _BgmAnchorMode.start;
+          final anchor = _anchorMode == _BgmAnchorMode.end
+              ? state.bgmEndOffset ??
+                    state.bgmStartOffset + state.targetDuration
+              : state.bgmStartOffset;
+          _anchorFrac = (anchor.inSeconds.toDouble() / durSec).clamp(0.0, 1.0);
         });
         _applyAnchor(state);
         break;
@@ -2032,6 +2037,7 @@ class _AudioPanelState extends State<_AudioPanel> {
     if (_bgmDuration == Duration.zero) return;
     state.bgmStartOffset = _selectedStart(state);
     state.bgmEndOffset = _selectedEnd(state);
+    state.setBgmAnchorMode(_anchorMode.name);
     final startSec = state.bgmStartOffset.inSeconds;
     widget.bgmStartController.text = startSec.toString();
   }
@@ -2146,6 +2152,7 @@ class _AudioPanelState extends State<_AudioPanel> {
                       _anchorFrac = 0.0;
                       _isPlaying = false;
                     });
+                    state.setBgmAnchorMode(_BgmAnchorMode.start.name);
                     state.setBgmPath(null);
                   },
                   child: const Icon(Icons.close, size: 16, color: Colors.grey),
