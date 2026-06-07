@@ -134,6 +134,7 @@ class Renderer {
 
     // Step 1: Prepare individual clip segments
     final segmentPaths = <String>[];
+    final stabilizationResults = <String, StabilizationResult>{};
     var timeOffset = Duration.zero;
     var plannedOffset = Duration.zero;
 
@@ -176,15 +177,13 @@ class Renderer {
         debugPrint(
           '[Renderer] clip $i | shakeScore=$shakeScore | stabilizationEnabled=$stabilizationEnabled | method=$stabilizationMethod',
         );
-        if (stabilizationEnabled &&
-            (stabilizationMethod == StabilizationMethod.gyroflowCli ||
-                shakeScore >= stabilizationShakeThreshold)) {
+        if (stabilizationEnabled && shakeScore >= stabilizationShakeThreshold) {
           debugPrint(
             '[Renderer] clip $i → stabilization cache lookup: ${clip.item.path}',
           );
           try {
             final stabProgress = i / plan.clips.length * 0.7;
-            final stabResult = await _stabilizer.stabilizeDetailed(
+            final stabCacheKey = _renderStabilizationKey(
               clip.item.path,
               smoothing: stabilizationSmoothness,
               method: stabilizationMethod,
@@ -193,13 +192,31 @@ class Renderer {
               gfZoomWindow: gfZoomWindow,
               gfLensCorrection: gfLensCorrection,
               gfRollingShutter: gfRollingShutter,
-              onProgress: (p) => onProgress?.call(
-                stabProgress + p * 0.05,
-                '손떨림 보정 중 ${i + 1}/${plan.clips.length}',
-              ),
             );
+            final memoizedResult = stabilizationResults[stabCacheKey];
+            final stabResult =
+                memoizedResult ??
+                await _stabilizer.stabilizeDetailed(
+                  clip.item.path,
+                  smoothing: stabilizationSmoothness,
+                  method: stabilizationMethod,
+                  cropBorders: stabilizationCropBorders,
+                  gfMaxZoom: gfMaxZoom,
+                  gfZoomWindow: gfZoomWindow,
+                  gfLensCorrection: gfLensCorrection,
+                  gfRollingShutter: gfRollingShutter,
+                  onProgress: (p) => onProgress?.call(
+                    stabProgress + p * 0.05,
+                    '손떨림 보정 중 ${i + 1}/${plan.clips.length}',
+                  ),
+                );
+            stabilizationResults[stabCacheKey] = stabResult;
             sourcePath = stabResult.path;
-            if (stabResult.cacheHit) {
+            if (memoizedResult != null) {
+              debugPrint(
+                '[Renderer] clip $i → stabilization render-cache HIT: ${stabResult.cacheFileName} → $sourcePath',
+              );
+            } else if (stabResult.cacheHit) {
               debugPrint(
                 '[Renderer] clip $i → stabilization cache HIT: ${stabResult.cacheFileName} → $sourcePath',
               );
@@ -289,6 +306,28 @@ class Renderer {
 
     onProgress?.call(1.0, '완료!');
     return outputPath;
+  }
+
+  String _renderStabilizationKey(
+    String inputVideoPath, {
+    required double smoothing,
+    required StabilizationMethod method,
+    required bool cropBorders,
+    required double gfMaxZoom,
+    required double gfZoomWindow,
+    required double gfLensCorrection,
+    required double gfRollingShutter,
+  }) {
+    return [
+      inputVideoPath,
+      method.name,
+      smoothing.toStringAsFixed(3),
+      cropBorders,
+      gfMaxZoom.toStringAsFixed(1),
+      gfZoomWindow.toStringAsFixed(1),
+      gfLensCorrection.toStringAsFixed(2),
+      gfRollingShutter.toStringAsFixed(2),
+    ].join('|');
   }
 
   Future<void> _photoToClip(
