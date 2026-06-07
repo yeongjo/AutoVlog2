@@ -167,7 +167,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     setState(() {});
                   },
                 ),
-                if (context.watch<AppState>().timelineProject != null) ...[
+                if (context.watch<AppState>().hasSavedTimelineProject) ...[
                   const SizedBox(height: 24),
                   SizedBox(
                     width: double.infinity,
@@ -177,10 +177,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         side: const BorderSide(color: Colors.deepPurpleAccent),
                         padding: const EdgeInsets.symmetric(vertical: 16),
                       ),
-                      onPressed: _openLastTimeline,
+                      onPressed: _openSavedTimeline,
                       icon: const Icon(Icons.history),
                       label: const Text(
-                        '마지막 저장 타임라인 열기',
+                        '타임라인 불러오기',
                         style: TextStyle(fontSize: 16),
                       ),
                     ),
@@ -251,15 +251,17 @@ class _HomeScreenState extends State<HomeScreen> {
     state.runPipeline(_selectedFolders);
   }
 
-  void _openLastTimeline() {
-    final project = context.read<AppState>().timelineProject;
-    if (project == null) return;
+  Future<void> _openSavedTimeline() async {
+    final state = context.read<AppState>();
+    final project =
+        state.timelineProject ?? await state.loadSavedTimelineProject();
+    if (!mounted || project == null) return;
 
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TimelineEditorScreen(
           initialProject: project,
-          outputPath: context.read<AppState>().outputPath,
+          outputPath: state.outputPath,
         ),
       ),
     );

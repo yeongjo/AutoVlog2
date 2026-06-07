@@ -101,6 +101,8 @@ class AppState extends ChangeNotifier {
   set editPlanEditor(EditPlanEditor? v) => _editPlanEditor = v;
   String? outputPath;
   TimelineProject? timelineProject;
+  bool _hasSavedTimelineProject = false;
+  bool get hasSavedTimelineProject => _hasSavedTimelineProject;
 
   List<String> _lastFolders = [];
   List<String> get lastFolders => _lastFolders;
@@ -566,8 +568,10 @@ class AppState extends ChangeNotifier {
         timelineProject = TimelineProject.fromJson(
           Map<String, Object?>.from(jsonDecode(timelineJson) as Map),
         );
+        _hasSavedTimelineProject = true;
       } catch (_) {
         timelineProject = null;
+        _hasSavedTimelineProject = false;
         await _prefs!.remove(_kLastTimelineProject);
       }
     }
@@ -1208,7 +1212,36 @@ class AppState extends ChangeNotifier {
   void saveTimelineProject(TimelineProject project) {
     timelineProject = project;
     _prefs?.setString(_kLastTimelineProject, jsonEncode(project.toJson()));
+    _hasSavedTimelineProject = true;
     notifyListeners();
+  }
+
+  Future<TimelineProject?> loadSavedTimelineProject() async {
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    _prefs ??= prefs;
+    final timelineJson = prefs.getString(_kLastTimelineProject);
+    if (timelineJson == null) {
+      timelineProject = null;
+      _hasSavedTimelineProject = false;
+      notifyListeners();
+      return null;
+    }
+
+    try {
+      final project = TimelineProject.fromJson(
+        Map<String, Object?>.from(jsonDecode(timelineJson) as Map),
+      );
+      timelineProject = project;
+      _hasSavedTimelineProject = true;
+      notifyListeners();
+      return project;
+    } catch (_) {
+      timelineProject = null;
+      _hasSavedTimelineProject = false;
+      await prefs.remove(_kLastTimelineProject);
+      notifyListeners();
+      return null;
+    }
   }
 
   void _beginRerender(
