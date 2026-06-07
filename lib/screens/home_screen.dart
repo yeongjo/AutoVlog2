@@ -1915,9 +1915,8 @@ class _AudioPanelState extends State<_AudioPanel> {
   Duration _playPosition = Duration.zero;
   String? _loadedPath;
 
-  // range handles: fraction 0.0~1.0 of bgmDuration
-  double _startFrac = 0.0;
-  double _endFrac = 1.0;
+  _BgmAnchorMode _anchorMode = _BgmAnchorMode.start;
+  double _anchorFrac = 0.0;
   Duration? _lastTargetDuration;
 
   @override
@@ -1940,17 +1939,14 @@ class _AudioPanelState extends State<_AudioPanel> {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       final dur = _player!.state.duration;
       if (dur > Duration.zero) {
-        final targetSec = state.targetDuration.inSeconds.toDouble();
         final durSec = dur.inSeconds.toDouble();
         setState(() {
           _bgmDuration = dur;
           final existStart = state.bgmStartOffset.inSeconds.toDouble();
-          _startFrac = (existStart / durSec).clamp(0.0, 1.0);
-          final existEnd =
-              state.bgmEndOffset?.inSeconds.toDouble() ??
-              math.min(existStart + targetSec, durSec);
-          _endFrac = (existEnd / durSec).clamp(_startFrac, 1.0);
+          _anchorMode = _BgmAnchorMode.start;
+          _anchorFrac = (existStart / durSec).clamp(0.0, 1.0);
         });
+        _applyAnchor(state);
         break;
       }
     }
@@ -1959,9 +1955,7 @@ class _AudioPanelState extends State<_AudioPanel> {
       if (!mounted) return;
       setState(() => _playPosition = pos);
       // stop at end of selected range
-      final endPos = Duration(
-        milliseconds: (_endFrac * _bgmDuration.inMilliseconds).round(),
-      );
+      final endPos = _selectedEnd(state);
       if (pos >= endPos && _isPlaying) {
         _player?.pause();
         setState(() => _isPlaying = false);
@@ -1974,21 +1968,36 @@ class _AudioPanelState extends State<_AudioPanel> {
 
   void _seekAndPlay(AppState state) async {
     if (_player == null || _bgmDuration == Duration.zero) return;
-    final startPos = Duration(
-      milliseconds: (_startFrac * _bgmDuration.inMilliseconds).round(),
-    );
+    final startPos = _selectedStart(state);
     await _player!.seek(startPos);
     await _player!.play();
   }
 
-  void _applyRange(AppState state) {
+  Duration _anchorDuration() {
+    if (_bgmDuration == Duration.zero) return Duration.zero;
+    return Duration(
+      milliseconds: (_anchorFrac * _bgmDuration.inMilliseconds).round(),
+    );
+  }
+
+  Duration _selectedStart(AppState state) {
+    final anchor = _anchorDuration();
+    if (_anchorMode == _BgmAnchorMode.start) return anchor;
+    final start = anchor - state.targetDuration;
+    return start < Duration.zero ? Duration.zero : start;
+  }
+
+  Duration _selectedEnd(AppState state) {
+    final anchor = _anchorDuration();
+    if (_anchorMode == _BgmAnchorMode.end) return anchor;
+    final end = anchor + state.targetDuration;
+    return end > _bgmDuration ? _bgmDuration : end;
+  }
+
+  void _applyAnchor(AppState state) {
     if (_bgmDuration == Duration.zero) return;
-    state.bgmStartOffset = Duration(
-      milliseconds: (_startFrac * _bgmDuration.inMilliseconds).round(),
-    );
-    state.bgmEndOffset = Duration(
-      milliseconds: (_endFrac * _bgmDuration.inMilliseconds).round(),
-    );
+    state.bgmStartOffset = _selectedStart(state);
+    state.bgmEndOffset = _selectedEnd(state);
     final startSec = state.bgmStartOffset.inSeconds;
     widget.bgmStartController.text = startSec.toString();
   }
@@ -2015,13 +2024,7 @@ class _AudioPanelState extends State<_AudioPanel> {
         state.targetDuration != _lastTargetDuration) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        final durSec = _bgmDuration.inSeconds.toDouble();
-        final targetSec = state.targetDuration.inSeconds.toDouble();
-        final newEnd = (_startFrac * durSec + targetSec) / durSec;
-        setState(() {
-          _endFrac = newEnd.clamp(_startFrac, 1.0);
-        });
-        _applyRange(state);
+        _applyAnchor(state);
       });
     }
     _lastTargetDuration = state.targetDuration;
@@ -2105,8 +2108,8 @@ class _AudioPanelState extends State<_AudioPanel> {
                     _loadedPath = null;
                     setState(() {
                       _bgmDuration = Duration.zero;
-                      _startFrac = 0.0;
-                      _endFrac = 1.0;
+                      _anchorMode = _BgmAnchorMode.start;
+                      _anchorFrac = 0.0;
                       _isPlaying = false;
                     });
                     state.setBgmPath(null);
@@ -2120,16 +2123,17 @@ class _AudioPanelState extends State<_AudioPanel> {
             _BgmRangeBar(
               bgmDuration: _bgmDuration,
               targetDuration: state.targetDuration,
-              startFrac: _startFrac,
-              endFrac: _endFrac,
+              anchorMode: _anchorMode,
+              anchorFrac: _anchorFrac,
               playPosition: _playPosition,
               isPlaying: _isPlaying,
-              onRangeChanged: (s, e) {
-                setState(() {
-                  _startFrac = s;
-                  _endFrac = e;
-                });
-                _applyRange(state);
+              onAnchorModeChanged: (mode) {
+                setState(() => _anchorMode = mode);
+                _applyAnchor(state);
+              },
+              onAnchorChanged: (value) {
+                setState(() => _anchorFrac = value);
+                _applyAnchor(state);
               },
               onPlayTap: () {
                 if (_isPlaying) {
@@ -2144,12 +2148,7 @@ class _AudioPanelState extends State<_AudioPanel> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  _fmtDur(
-                    Duration(
-                      milliseconds: (_startFrac * _bgmDuration.inMilliseconds)
-                          .round(),
-                    ),
-                  ),
+                  _fmtDur(_selectedStart(state)),
                   style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 Text(
@@ -2157,12 +2156,7 @@ class _AudioPanelState extends State<_AudioPanel> {
                   style: const TextStyle(color: Colors.white38, fontSize: 11),
                 ),
                 Text(
-                  _fmtDur(
-                    Duration(
-                      milliseconds: (_endFrac * _bgmDuration.inMilliseconds)
-                          .round(),
-                    ),
-                  ),
+                  _fmtDur(_selectedEnd(state)),
                   style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
               ],
@@ -2191,24 +2185,28 @@ class _AudioPanelState extends State<_AudioPanel> {
   }
 }
 
+enum _BgmAnchorMode { start, end }
+
 class _BgmRangeBar extends StatefulWidget {
   final Duration bgmDuration;
   final Duration targetDuration;
-  final double startFrac;
-  final double endFrac;
+  final _BgmAnchorMode anchorMode;
+  final double anchorFrac;
   final Duration playPosition;
   final bool isPlaying;
-  final void Function(double start, double end) onRangeChanged;
+  final ValueChanged<_BgmAnchorMode> onAnchorModeChanged;
+  final ValueChanged<double> onAnchorChanged;
   final VoidCallback onPlayTap;
 
   const _BgmRangeBar({
     required this.bgmDuration,
     required this.targetDuration,
-    required this.startFrac,
-    required this.endFrac,
+    required this.anchorMode,
+    required this.anchorFrac,
     required this.playPosition,
     required this.isPlaying,
-    required this.onRangeChanged,
+    required this.onAnchorModeChanged,
+    required this.onAnchorChanged,
     required this.onPlayTap,
   });
 
@@ -2219,8 +2217,6 @@ class _BgmRangeBar extends StatefulWidget {
 class _BgmRangeBarState extends State<_BgmRangeBar> {
   static const double _barH = 36.0;
   static const double _handleW = 10.0;
-
-  _DragTarget? _dragging;
 
   double _clampFrac(double v) => v.clamp(0.0, 1.0);
 
@@ -2238,70 +2234,76 @@ class _BgmRangeBarState extends State<_BgmRangeBar> {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: LayoutBuilder(
-            builder: (ctx, constraints) {
-              final totalW = constraints.maxWidth;
-              final trackW = totalW - _handleW * 2;
-
-              final startX = _handleW + widget.startFrac * trackW;
-              final endX = _handleW + widget.endFrac * trackW;
-
-              // play cursor position within selected range
-              final posFrac = widget.bgmDuration.inMilliseconds > 0
-                  ? widget.playPosition.inMilliseconds /
-                        widget.bgmDuration.inMilliseconds
-                  : 0.0;
-              // target window size as fraction
-              final targetFrac = math.min(
-                widget.targetDuration.inMilliseconds /
-                    widget.bgmDuration.inMilliseconds,
-                1.0,
-              );
-
-              return GestureDetector(
-                onHorizontalDragStart: (d) {
-                  final x = d.localPosition.dx;
-                  if ((x - startX).abs() < 16) {
-                    _dragging = _DragTarget.start;
-                  } else if ((x - endX).abs() < 16) {
-                    _dragging = _DragTarget.end;
-                  } else if (x >= startX && x <= endX) {
-                    _dragging = _DragTarget.range;
-                  }
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SegmentedButton<_BgmAnchorMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: _BgmAnchorMode.start,
+                    label: Text('시작 기준'),
+                  ),
+                  ButtonSegment(value: _BgmAnchorMode.end, label: Text('끝 기준')),
+                ],
+                selected: {widget.anchorMode},
+                onSelectionChanged: (selected) {
+                  widget.onAnchorModeChanged(selected.single);
                 },
-                onHorizontalDragUpdate: (d) {
-                  if (_dragging == null || trackW == 0) return;
-                  final dx = d.delta.dx / trackW;
-                  double s = widget.startFrac;
-                  double e = widget.endFrac;
-                  if (_dragging == _DragTarget.start) {
-                    s = (s + dx).clamp(0.0, e - 0.01);
-                  } else if (_dragging == _DragTarget.end) {
-                    e = (e + dx).clamp(s + 0.01, 1.0);
-                  } else {
-                    final rangeW = e - s;
-                    s = (s + dx).clamp(0.0, 1.0 - rangeW);
-                    e = s + rangeW;
-                  }
-                  widget.onRangeChanged(s, e);
-                },
-                onHorizontalDragEnd: (_) => _dragging = null,
-                child: SizedBox(
-                  height: _barH,
-                  width: totalW,
-                  child: CustomPaint(
-                    painter: _RangeBarPainter(
-                      startFrac: widget.startFrac,
-                      endFrac: widget.endFrac,
-                      posFrac: posFrac,
-                      targetFrac: targetFrac,
-                      handleW: _handleW,
-                      isPlaying: widget.isPlaying,
-                    ),
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: WidgetStateProperty.resolveWith(
+                    (states) => states.contains(WidgetState.selected)
+                        ? Colors.white
+                        : Colors.white70,
+                  ),
+                  backgroundColor: WidgetStateProperty.resolveWith(
+                    (states) => states.contains(WidgetState.selected)
+                        ? Colors.deepPurple
+                        : const Color(0xFF1E1E1E),
                   ),
                 ),
-              );
-            },
+              ),
+              LayoutBuilder(
+                builder: (ctx, constraints) {
+                  final totalW = constraints.maxWidth;
+                  final trackW = totalW - _handleW * 2;
+                  final posFrac = widget.bgmDuration.inMilliseconds > 0
+                      ? widget.playPosition.inMilliseconds /
+                            widget.bgmDuration.inMilliseconds
+                      : 0.0;
+                  final targetFrac = math.min(
+                    widget.targetDuration.inMilliseconds /
+                        widget.bgmDuration.inMilliseconds,
+                    1.0,
+                  );
+
+                  return GestureDetector(
+                    onTapDown: (d) {
+                      final frac = (d.localPosition.dx - _handleW) / trackW;
+                      widget.onAnchorChanged(_clampFrac(frac));
+                    },
+                    onHorizontalDragUpdate: (d) {
+                      final frac = (d.localPosition.dx - _handleW) / trackW;
+                      widget.onAnchorChanged(_clampFrac(frac));
+                    },
+                    child: SizedBox(
+                      height: _barH,
+                      width: totalW,
+                      child: CustomPaint(
+                        painter: _RangeBarPainter(
+                          anchorMode: widget.anchorMode,
+                          anchorFrac: widget.anchorFrac,
+                          posFrac: posFrac,
+                          targetFrac: targetFrac,
+                          handleW: _handleW,
+                          isPlaying: widget.isPlaying,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
         ),
       ],
@@ -2309,19 +2311,17 @@ class _BgmRangeBarState extends State<_BgmRangeBar> {
   }
 }
 
-enum _DragTarget { start, end, range }
-
 class _RangeBarPainter extends CustomPainter {
-  final double startFrac;
-  final double endFrac;
+  final _BgmAnchorMode anchorMode;
+  final double anchorFrac;
   final double posFrac;
   final double targetFrac;
   final double handleW;
   final bool isPlaying;
 
   _RangeBarPainter({
-    required this.startFrac,
-    required this.endFrac,
+    required this.anchorMode,
+    required this.anchorFrac,
     required this.posFrac,
     required this.targetFrac,
     required this.handleW,
@@ -2346,11 +2346,18 @@ class _RangeBarPainter extends CustomPainter {
 
     // target duration hint (semi-transparent)
     final targetPaint = Paint()..color = const Color(0xFF5A3A7A);
-    final startX = handleW + startFrac * trackW;
-    final targetEndX = math.min(startX + targetFrac * trackW, handleW + trackW);
+    final anchorX = handleW + anchorFrac * trackW;
+    final rangeStartFrac = anchorMode == _BgmAnchorMode.start
+        ? anchorFrac
+        : math.max(0.0, anchorFrac - targetFrac);
+    final rangeEndFrac = anchorMode == _BgmAnchorMode.end
+        ? anchorFrac
+        : math.min(1.0, anchorFrac + targetFrac);
+    final startX = handleW + rangeStartFrac * trackW;
+    final endX = handleW + rangeEndFrac * trackW;
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(startX, trackY - trackH / 2, targetEndX - startX, trackH),
+        Rect.fromLTWH(startX, trackY - trackH / 2, endX - startX, trackH),
         const Radius.circular(3),
       ),
       targetPaint,
@@ -2358,7 +2365,6 @@ class _RangeBarPainter extends CustomPainter {
 
     // selected range
     final selPaint = Paint()..color = const Color(0xFF7C4DFF);
-    final endX = handleW + endFrac * trackW;
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(startX, trackY - trackH / 2, endX - startX, trackH),
@@ -2367,19 +2373,20 @@ class _RangeBarPainter extends CustomPainter {
       selPaint,
     );
 
-    // handles
+    // anchor handle and computed opposite edge marker
     final handlePaint = Paint()..color = Colors.white;
-    final handleRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(startX - handleW / 2, trackY - 10, handleW, 20),
-      const Radius.circular(3),
-    );
-    canvas.drawRRect(handleRect, handlePaint);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(endX - handleW / 2, trackY - 10, handleW, 20),
+        Rect.fromLTWH(anchorX - handleW / 2, trackY - 10, handleW, 20),
         const Radius.circular(3),
       ),
       handlePaint,
+    );
+    final edgeX = anchorMode == _BgmAnchorMode.start ? endX : startX;
+    canvas.drawCircle(
+      Offset(edgeX, trackY),
+      3,
+      Paint()..color = Colors.white70,
     );
 
     // play cursor
@@ -2398,8 +2405,8 @@ class _RangeBarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_RangeBarPainter old) =>
-      old.startFrac != startFrac ||
-      old.endFrac != endFrac ||
+      old.anchorMode != anchorMode ||
+      old.anchorFrac != anchorFrac ||
       old.posFrac != posFrac ||
       old.isPlaying != isPlaying;
 }
