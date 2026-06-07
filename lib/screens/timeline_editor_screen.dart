@@ -440,30 +440,9 @@ class _PreviewPanelState extends State<_PreviewPanel> {
                                 borderRadius: BorderRadius.circular(8),
                                 child: Video(controller: _controller),
                               )
-                      : Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              _kindIcon(activeClip.kind),
-                              color: Colors.deepPurpleAccent,
-                              size: 48,
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              activeClip.name ?? _fileName(activeClip.sourceId),
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${_formatDuration(activeClip.timelineStart)} - ${_formatDuration(activeClip.timelineEnd)}',
-                              style: const TextStyle(color: Colors.white54),
-                            ),
-                          ],
-                        ),
+                      : activeClip.kind == TimelineClipKind.photo
+                      ? _PhotoPreview(clip: activeClip)
+                      : _ClipInfoPreview(clip: activeClip),
                 ),
               ),
             ),
@@ -502,6 +481,69 @@ class _PreviewPanelState extends State<_PreviewPanel> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PhotoPreview extends StatelessWidget {
+  final TimelineClip clip;
+
+  const _PhotoPreview({required this.clip});
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.file(
+        File(clip.sourceId),
+        width: double.infinity,
+        height: double.infinity,
+        fit: BoxFit.contain,
+        errorBuilder: (context, error, stackTrace) =>
+            _ClipInfoPreview(clip: clip, message: '이미지를 불러올 수 없습니다.'),
+      ),
+    );
+  }
+}
+
+class _ClipInfoPreview extends StatelessWidget {
+  final TimelineClip clip;
+  final String? message;
+
+  const _ClipInfoPreview({required this.clip, this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_kindIcon(clip.kind), color: Colors.deepPurpleAccent, size: 48),
+          const SizedBox(height: 12),
+          Text(
+            clip.name ?? _fileName(clip.sourceId),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${_formatDuration(clip.timelineStart)} - ${_formatDuration(clip.timelineEnd)}',
+            style: const TextStyle(color: Colors.white54),
+          ),
+          if (message != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              message!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+            ),
+          ],
+        ],
       ),
     );
   }
