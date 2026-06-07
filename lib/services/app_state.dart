@@ -479,8 +479,9 @@ class AppState extends ChangeNotifier {
     for (final item in _baseScannedItems) {
       if (item.type != MediaType.photo ||
           item.qualityScore == null ||
-          item.filterReason != null)
+          item.filterReason != null) {
         continue;
+      }
       final bucket = (item.qualityScore! * buckets).floor().clamp(
         0,
         buckets - 1,
@@ -998,9 +999,12 @@ class AppState extends ChangeNotifier {
                 : Future.value(null),
           ]);
 
-          if (needsAudio) audioResults[a.item.path] = results[0] as Duration?;
-          if (needsMotion)
+          if (needsAudio) {
+            audioResults[a.item.path] = results[0] as Duration?;
+          }
+          if (needsMotion) {
             motionResults[a.item.path] = results[1] as MotionAnalysis?;
+          }
         }),
       );
 

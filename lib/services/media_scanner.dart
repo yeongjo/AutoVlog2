@@ -405,53 +405,6 @@ class MediaScanner {
     return 1.0;
   }
 
-  double _compositionScore(img.Image image) {
-    final w = image.width;
-    final h = image.height;
-    final cellW = w ~/ 3;
-    final cellH = h ~/ 3;
-
-    final edgeDensity = List.generate(9, (_) => 0.0);
-
-    for (var cy = 0; cy < 3; cy++) {
-      for (var cx = 0; cx < 3; cx++) {
-        var edgeSum = 0.0;
-        var count = 0;
-        final x0 = cx * cellW;
-        final y0 = cy * cellH;
-        final x1 = (cx == 2 ? w : x0 + cellW) - 1;
-        final y1 = (cy == 2 ? h : y0 + cellH) - 1;
-
-        for (var y = math.max(y0, 1); y < math.min(y1, h - 1); y++) {
-          for (var x = math.max(x0, 1); x < math.min(x1, w - 1); x++) {
-            final gx =
-                (_luma(image.getPixel(x + 1, y)) -
-                        _luma(image.getPixel(x - 1, y)))
-                    .abs();
-            final gy =
-                (_luma(image.getPixel(x, y + 1)) -
-                        _luma(image.getPixel(x, y - 1)))
-                    .abs();
-            edgeSum += math.sqrt(gx * gx + gy * gy);
-            count++;
-          }
-        }
-        edgeDensity[cy * 3 + cx] = count > 0 ? edgeSum / count : 0;
-      }
-    }
-
-    final total = edgeDensity.reduce((a, b) => a + b);
-    if (total == 0) return 0.5;
-
-    final cornerEdge =
-        edgeDensity[0] + edgeDensity[2] + edgeDensity[6] + edgeDensity[8];
-    final score = cornerEdge / total;
-
-    if (score < 0.3) return score / 0.3 * 0.5;
-    if (score > 0.85) return 0.7;
-    return 0.5 + (score - 0.3) / 0.55 * 0.5;
-  }
-
   MapEntry<int, MediaItem>? _findDuplicateEntry(
     Map<int, MediaItem> signatures,
     int hash,
@@ -470,10 +423,6 @@ class MediaScanner {
       value &= value - 1;
     }
     return count;
-  }
-
-  double _luma(img.Pixel pixel) {
-    return 0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b;
   }
 
   Future<DateTime?> _readExifDate(String path) async {
@@ -588,7 +537,7 @@ class _CpuMetrics2 {
 
   _CpuMetrics2({
     required this.clipInput,
-    this.nimaInput,
+    required this.nimaInput,
     required this.blurScore,
     required this.hash,
     required this.avgLuma,
@@ -717,8 +666,20 @@ _CpuMetrics2? _cpuPreprocess2(String path) {
       }
     }
 
+    final nimaInput = Float32List(clipSize * clipSize * 3);
+    var nimaIdx = 0;
+    for (var y = 0; y < clipSize; y++) {
+      for (var x = 0; x < clipSize; x++) {
+        final px = clip224.getPixel(x, y);
+        nimaInput[nimaIdx++] = (px.r - 127.5) / 127.5;
+        nimaInput[nimaIdx++] = (px.g - 127.5) / 127.5;
+        nimaInput[nimaIdx++] = (px.b - 127.5) / 127.5;
+      }
+    }
+
     return _CpuMetrics2(
       clipInput: clipInput,
+      nimaInput: nimaInput,
       blurScore: blurScore,
       hash: hash,
       avgLuma: avgLuma,

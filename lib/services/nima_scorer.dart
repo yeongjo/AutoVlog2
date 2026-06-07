@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
 
@@ -56,7 +55,11 @@ class NimaScorer {
   double? score(img.Image image) {
     if (_interpreter == null) return null;
     try {
-      final resized = img.copyResize(image, width: _inputSize, height: _inputSize);
+      final resized = img.copyResize(
+        image,
+        width: _inputSize,
+        height: _inputSize,
+      );
       final input = _toFloat32List(resized);
       final inputTensor = input.reshape([1, _inputSize, _inputSize, 3]);
       final output = List.filled(10, 0.0).reshape([1, 10]);

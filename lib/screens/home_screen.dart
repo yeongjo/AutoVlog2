@@ -3272,7 +3272,7 @@ class _StabilizationPanelState extends State<_StabilizationPanel> {
                   Switch(
                     value: state.stabilizationCropBorders,
                     onChanged: state.setStabilizationCropBorders,
-                    activeColor: Colors.deepPurple,
+                    activeThumbColor: Colors.deepPurple,
                   ),
                 ],
               ),

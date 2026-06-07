@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:onnxruntime_v2/onnxruntime_v2.dart';
@@ -35,13 +35,19 @@ class AestheticScorer {
     try {
       if (Platform.isWindows) {
         final ok = opts.appendDirectMLProvider();
-        print('[AestheticScorer] DirectML EP: ${ok ? "OK (GPU)" : "FAILED (CPU fallback)"}');
+        debugPrint(
+          '[AestheticScorer] DirectML EP: ${ok ? "OK (GPU)" : "FAILED (CPU fallback)"}',
+        );
       } else if (Platform.isMacOS || Platform.isIOS) {
-        final ok = opts.appendCoreMLProvider(CoreMLFlags.onlyEnableDeviceWithANE);
-        print('[AestheticScorer] CoreML EP: ${ok ? "OK" : "FAILED (CPU fallback)"}');
+        final ok = opts.appendCoreMLProvider(
+          CoreMLFlags.onlyEnableDeviceWithANE,
+        );
+        debugPrint(
+          '[AestheticScorer] CoreML EP: ${ok ? "OK" : "FAILED (CPU fallback)"}',
+        );
       }
     } catch (e) {
-      print('[AestheticScorer] GPU EP exception: $e → CPU fallback');
+      debugPrint('[AestheticScorer] GPU EP exception: $e -> CPU fallback');
     }
     return opts;
   }
@@ -62,17 +68,16 @@ class AestheticScorer {
     try {
       final dir = await getApplicationDocumentsDirectory();
       final path = p.join(dir.path, 'models', _clipFileName);
-      // ignore: avoid_print
-      print('[AestheticScorer] clip path: $path  exists=${File(path).existsSync()}');
+      debugPrint(
+        '[AestheticScorer] clip path: $path  exists=${File(path).existsSync()}',
+      );
       if (!File(path).existsSync()) return;
       // OrtSession.fromFile has a UTF-16 path bug on Windows; use fromBuffer
       final bytes = await File(path).readAsBytes();
       _clipSession = OrtSession.fromBuffer(bytes, _makeSessionOptions());
-      // ignore: avoid_print
-      print('[AestheticScorer] CLIP GPU loaded OK');
+      debugPrint('[AestheticScorer] CLIP GPU loaded OK');
     } catch (e) {
-      // ignore: avoid_print
-      print('[AestheticScorer] CLIP GPU load failed: $e');
+      debugPrint('[AestheticScorer] CLIP GPU load failed: $e');
       _clipSession = null;
     }
   }
@@ -89,7 +94,6 @@ class AestheticScorer {
       return null;
     }
   }
-
 
   // Score using pre-computed CLIP embedding (for batch pipelines)
   Future<double?> scoreEmbedding(Float32List embedding) async {
@@ -112,7 +116,9 @@ class AestheticScorer {
       }
       final shape = [n, 3, _inputSize, _inputSize];
       final tensor = OrtValueTensor.createTensorWithDataList(batchData, shape);
-      final result = await _clipSession!.runAsync(OrtRunOptions(), {'image': tensor});
+      final result = await _clipSession!.runAsync(OrtRunOptions(), {
+        'image': tensor,
+      });
       tensor.release();
       final out = result?[0]?.value;
       if (out == null) return List.filled(n, null);
@@ -122,7 +128,9 @@ class AestheticScorer {
       final scores = <double?>[];
       for (var i = 0; i < n; i++) {
         final row = rows[i] as List;
-        final emb = Float32List.fromList(row.map((v) => (v as num).toDouble()).toList());
+        final emb = Float32List.fromList(
+          row.map((v) => (v as num).toDouble()).toList(),
+        );
         scores.add(await _runMlp(emb));
       }
       return scores;
@@ -146,7 +154,9 @@ class AestheticScorer {
       }
       final shape = [n, 3, _inputSize, _inputSize];
       final tensor = OrtValueTensor.createTensorWithDataList(batchData, shape);
-      final result = await _clipSession!.runAsync(OrtRunOptions(), {'image': tensor});
+      final result = await _clipSession!.runAsync(OrtRunOptions(), {
+        'image': tensor,
+      });
       tensor.release();
       final out = result?[0]?.value;
       if (out == null) return List.filled(n, null);
@@ -155,7 +165,9 @@ class AestheticScorer {
       final scores = <double?>[];
       for (var i = 0; i < n; i++) {
         final row = rows[i] as List;
-        final emb = Float32List.fromList(row.map((v) => (v as num).toDouble()).toList());
+        final emb = Float32List.fromList(
+          row.map((v) => (v as num).toDouble()).toList(),
+        );
         scores.add(await _runMlp(emb));
       }
       return scores;
@@ -189,24 +201,23 @@ class AestheticScorer {
   Future<Float32List?> _runClip(Float32List input, OrtSession session) async {
     final shape = [1, 3, _inputSize, _inputSize];
     final tensor = OrtValueTensor.createTensorWithDataList(input, shape);
-    final result = await session.runAsync(
-      OrtRunOptions(),
-      {'image': tensor},
-    );
+    final result = await session.runAsync(OrtRunOptions(), {'image': tensor});
     tensor.release();
     final out = result?[0]?.value;
     if (out == null) return null;
     // L2 normalize (already done in ONNX, but just in case)
-    final flat = (out as List).expand((e) => e is List ? e : [e]).cast<double>().toList();
+    final flat = (out as List)
+        .expand((e) => e is List ? e : [e])
+        .cast<double>()
+        .toList();
     return Float32List.fromList(flat.map((v) => v.toDouble()).toList());
   }
 
   Future<double?> _runMlp(Float32List embedding) async {
     final tensor = OrtValueTensor.createTensorWithDataList(embedding, [1, 768]);
-    final result = await _mlpSession!.runAsync(
-      OrtRunOptions(),
-      {'embedding': tensor},
-    );
+    final result = await _mlpSession!.runAsync(OrtRunOptions(), {
+      'embedding': tensor,
+    });
     tensor.release();
     final out = result?[0]?.value;
     if (out == null) return null;
