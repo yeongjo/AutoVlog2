@@ -40,3 +40,37 @@ pub fn ffmpeg_pcm(path: &str) -> Result<Vec<u8>, String> {
 pub fn tools_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AutoVlog"))
 }
+
+/// ffmpeg that is killed after `secs` (an `apad` chain was seen to stall on sources whose audio starts late); Err on timeout or failure.
+pub fn ffmpeg_timeout(args: &[&str], secs: u64) -> Result<(), String> {
+    let mut c = Command::new("ffmpeg");
+    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    let mut child = c.spawn().map_err(|e| format!("ffmpeg 실행 실패: {e}"))?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            return if st.success() { Ok(()) } else { Err(format!("ffmpeg 실패: {st}")) };
+        }
+        if std::time::Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("ffmpeg {secs}초 초과로 중단"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_ffmpeg_is_killed() {
+        let t = std::time::Instant::now();
+        let r = ffmpeg_timeout(&["-v", "error", "-f", "lavfi", "-i", "anullsrc", "-f", "null", "-"], 1);
+        assert!(r.unwrap_err().contains("초과") && t.elapsed().as_secs() < 5);
+        assert!(ffmpeg_timeout(&["-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "0.1", "-f", "null", "-"], 10).is_ok());
+    }
+}

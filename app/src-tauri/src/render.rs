@@ -1,5 +1,5 @@
 //! Edit plan -> MP4. Each cut becomes a same-format segment, then segments are joined without re-encoding.
-use crate::ff::{ffmpeg, ffprobe_json};
+use crate::ff::{ffmpeg, ffmpeg_timeout, ffprobe_json};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -102,7 +102,12 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
         let wav = work.join(format!("seg{i:03}.wav"));
         let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
-        ffmpeg(&audio_args(c, wav.to_str().unwrap(), has_audio).iter().map(String::as_str).collect::<Vec<_>>())?;
+        // a stalled audio chain (late-starting source audio) is cut off after 60 s and that cut falls back to silence
+        let try_audio = |has: bool| ffmpeg_timeout(&audio_args(c, wav.to_str().unwrap(), has).iter().map(String::as_str).collect::<Vec<_>>(), 60);
+        if let Err(e) = try_audio(has_audio) {
+            if !has_audio { return Err(e); }
+            try_audio(false)?;
+        }
         alist += &format!("file '{}'\n", wav.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
         list += &format!("file '{}'\n", seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
     }
