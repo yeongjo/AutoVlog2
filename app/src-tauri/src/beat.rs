@@ -64,8 +64,8 @@ pub fn analyze(music: &str, key: &str, cache: &Path) -> Result<Beats, String> {
     }
     let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/beat_this_cli.py");
     let script = [dev, std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().join("tools/beat_this_cli.py")].into_iter().find(|p| p.exists()).ok_or("beat_this_cli.py 없음")?;
-    // AUTOVLOG_BEAT_PYTHON: interpreter with beat_this installed (defaults to the research venv, then `python`)
-    let py = std::env::var("AUTOVLOG_BEAT_PYTHON").ok().or_else(|| Path::new("C:/tmp/beatenv/Scripts/python.exe").exists().then(|| "C:/tmp/beatenv/Scripts/python.exe".to_string())).unwrap_or("python".into());
+    // AUTOVLOG_BEAT_PYTHON, else the app venv %LOCALAPPDATA%/AutoVlog/beatenv (setup command in docs/PROGRESS.md), else `python`
+    let py = std::env::var("AUTOVLOG_BEAT_PYTHON").ok().or_else(|| crate::ff::tools_dir().map(|d| d.join("beatenv/Scripts/python.exe")).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())).unwrap_or("python".into());
     let mut c = std::process::Command::new(py);
     c.args([script.to_str().unwrap(), music]);
     #[cfg(windows)]

@@ -15,15 +15,13 @@ pub struct Setup {
     mmproj: PathBuf,
 }
 
-/// `AUTOVLOG_LLAMA_MTMD_CLI` or PATH for the runtime; `autovlog_models` under the app data folders (this app's, and the Flutter app's `<CompanyName>/<ProductName>` from windows/runner/Runner.rc) for the model.
+/// Runtime: `AUTOVLOG_LLAMA_MTMD_CLI`, else `%LOCALAPPDATA%\AutoVlog\llama`, else PATH. Model: `%LOCALAPPDATA%\AutoVlog\models`.
 pub fn find() -> Option<Setup> {
-    let cli = std::env::var_os("AUTOVLOG_LLAMA_MTMD_CLI").map(PathBuf::from).or_else(|| {
-        std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("llama-mtmd-cli.exe")).chain(std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("llama-mtmd-cli"))).find(|p| p.exists())
-    })?;
-    let roaming = PathBuf::from(std::env::var_os("APPDATA")?);
-    ["com.autovlog.app", "com.example/autovlog"].iter().map(|d| roaming.join(d).join("autovlog_models"))
-        .find(|d| d.join(MODEL).exists() && d.join(MMPROJ).exists())
-        .map(|d| Setup { cli, model: d.join(MODEL), mmproj: d.join(MMPROJ) })
+    let root = crate::ff::tools_dir()?;
+    let on_path = || std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("llama-mtmd-cli.exe")).find(|p| p.exists());
+    let cli = std::env::var_os("AUTOVLOG_LLAMA_MTMD_CLI").map(PathBuf::from).or_else(|| Some(root.join("llama/llama-mtmd-cli.exe")).filter(|p| p.exists())).or_else(on_path)?;
+    let d = root.join("models");
+    (d.join(MODEL).exists() && d.join(MMPROJ).exists()).then(|| Setup { cli, model: d.join(MODEL), mmproj: d.join(MMPROJ) })
 }
 
 /// First number in the answer, as 0..1 (`7` -> 0.7, `8/10` -> 0.8).

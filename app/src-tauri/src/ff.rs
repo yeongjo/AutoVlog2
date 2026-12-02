@@ -35,3 +35,8 @@ pub fn ffmpeg_pcm(path: &str) -> Result<Vec<u8>, String> {
     let o = cmd("ffmpeg", &a)?;
     if o.status.success() { Ok(o.stdout) } else { Err(format!("ffmpeg 실패: {}", tail(&String::from_utf8_lossy(&o.stderr)))) }
 }
+
+/// Fixed home of the external tools the app relies on (`beatenv`, `llama`, `models`): `%LOCALAPPDATA%\AutoVlog`.
+pub fn tools_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AutoVlog"))
+}
