@@ -89,11 +89,37 @@ function App() {
   const [prog, setProg] = useState<[number, number] | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
+  // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
+  const past = useRef<Cut[][]>([]);
+  const future = useRef<Cut[][]>([]);
+  const last = useRef({ key: '', at: 0 });
+  const cutsRef = useRef<Cut[]>([]);
+  cutsRef.current = cuts;
+  const edit = (next: Cut[], key = '') => {
+    const now = Date.now();
+    if (!(key && last.current.key === key && now - last.current.at < 800)) past.current.push(cutsRef.current);
+    last.current = { key, at: now };
+    future.current = [];
+    setCuts(next);
+  };
+  const undo = () => { const p = past.current.pop(); if (p) { future.current.push(cutsRef.current); last.current.key = ''; setCuts(p); setSel((s) => Math.min(s, p.length - 1)); } };
+  const redo = () => { const f = future.current.pop(); if (f) { past.current.push(cutsRef.current); last.current.key = ''; setCuts(f); } };
+  const move = (d: number) => { const j = sel + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[sel], n[j]] = [n[j], n[sel]]; edit(n); setSel(j); };
+  const remove = () => { if (!cuts.length) return; edit(cuts.filter((_, i) => i !== sel)); setSel((s) => Math.max(0, Math.min(s, cuts.length - 2))); };
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+      e.preventDefault(); e.shiftKey ? redo() : undo();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  });
 
   useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
 
   async function load() {
-    setError(''); setReport(null); setCuts([]); setSel(0); setBusy('읽는 중');
+    setError(''); setReport(null); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
       const media = await invoke<Media[]>('scan', { photos, videos });
       const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
@@ -128,7 +154,7 @@ function App() {
 
   const total = useMemo(() => cuts.reduce((s, c) => s + c.end - c.start, 0), [cuts]);
   const cur = cuts[sel];
-  const update = (c: Cut) => setCuts((all) => all.map((x, i) => (i === sel ? c : x)));
+  const update = (c: Cut) => edit(cuts.map((x, i) => (i === sel ? c : x)), c.id);
 
   return (
     <div className="app">
@@ -137,6 +163,13 @@ function App() {
         <PathInput label="영상" value={videos} onChange={setVideos} />
         <button className="go" disabled={!!busy || (!photos && !videos)} onClick={load}>불러오기</button>
         <span className="status">{busy}</span>
+        <span className="tools">
+          <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
+          <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
+          <button className="icon" title="앞으로" disabled={sel < 1} onClick={() => move(-1)}><Icon d="m15 18-6-6 6-6" /></button>
+          <button className="icon" title="뒤로" disabled={sel >= cuts.length - 1} onClick={() => move(1)}><Icon d="m9 18 6-6-6-6" /></button>
+          <button className="icon" title="삭제" disabled={!cuts.length} onClick={remove}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
+        </span>
       </header>
       <main>
         <section className="strip">

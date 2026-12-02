@@ -46,3 +46,5 @@ main { flex: 1; display: flex; min-height: 0; }
 .err { color: #c62828; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 progress { width: 160px; }
 footer .go { margin-left: auto; }
+.tools { display: flex; gap: 6px; }
+.icon:disabled { opacity: .35; cursor: default; }
