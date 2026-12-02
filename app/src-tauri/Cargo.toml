@@ -18,3 +18,17 @@ serde_json = "1"
 chrono = "0.4"
 walkdir = "2"
 kamadak-exif = "0.6"
+
+# PhotoPick's analysis (quality, dHash, CLIP + aesthetic score) is reused as-is, not copied.
+# ponytail: absolute path, this machine's layout; make it relative once both repos sit side by side.
+[dependencies.photopick]
+path = "C:/Users/syj24/projects/photopick/src-tauri"
+default-features = false
+
+# Cargo ignores a dependency's own profile; without this JPEG decoding runs unoptimized.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 3
