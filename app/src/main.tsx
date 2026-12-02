@@ -9,7 +9,8 @@ type Cand = { start: number; end: number; score: number; audio: number; motion: 
 type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
 type Analysis = { proxy: string; candidates: Cand[] };
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
-type Cut = Media & { start: number; end: number; analysis?: Analysis };
+type Seg = { start: number; end: number; text: string };
+type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[] };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number };
 
 const PHOTO_SECS = 2;
@@ -93,6 +94,7 @@ function App() {
   const [prog, setProg] = useState<[number, number] | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
+  const [subs, setSubs] = useState(true);
   // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
   const past = useRef<Cut[][]>([]);
   const future = useRef<Cut[][]>([]);
@@ -140,6 +142,10 @@ function App() {
             const analysis = await invoke<Analysis>('analyze', { path: c.path, duration: c.duration });
             const best = analysis.candidates[0];
             setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best ? { start: best.start, end: best.end } : {}) } : x));
+            // speech keeps the first pick from starting/ending mid-sentence; no whisper -> no speech info, cut stays
+            const speech = await invoke<Seg[]>('transcribe', { path: c.path, proxy: analysis.proxy }).catch(() => [] as Seg[]);
+            const [s, e] = best ? await invoke<[number, number]>('protect', { start: best.start, end: best.end, segs: speech, duration: c.duration }) : [0, 0];
+            setCuts((all) => all.map((x) => x.id === id ? { ...x, speech, ...(best && x.start === best.start && x.end === best.end ? { start: s, end: e } : {}) } : x));
           } catch (e) { setError(`${name(c.path)}: ${e}`); }
           setBusy(`분석 ${++done}/${vids.length}`);
         }
@@ -151,7 +157,7 @@ function App() {
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start })) }));
+      setReport(await invoke<Report>('render', { cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { setError(String(e)); }
     setBusy(''); setProg(null);
   }
@@ -196,6 +202,7 @@ function App() {
           </span>
         )}
         {error && <span className="err">{error}</span>}
+        <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
         <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
     </div>

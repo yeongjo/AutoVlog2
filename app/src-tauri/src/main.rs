@@ -4,6 +4,7 @@ mod ff;
 mod media;
 mod render;
 mod selector;
+mod speech;
 
 use std::path::PathBuf;
 use tauri::{Emitter, Manager};
@@ -67,10 +68,22 @@ fn feedback(app: tauri::AppHandle, chosen: analysis::Candidate, rejected: analys
     Ok(())
 }
 
+/// Speech segments of a video (from its proxy); empty list when whisper is unavailable.
+#[tauri::command]
+async fn transcribe(app: tauri::AppHandle, path: String, proxy: String) -> Result<Vec<speech::Seg>, String> {
+    let cache = data_dir(&app)?.join("cache");
+    tauri::async_runtime::spawn_blocking(move || speech::transcribe(&proxy, &analysis::cache_key(&path), &cache)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn protect(start: f64, end: f64, segs: Vec<speech::Seg>, duration: f64) -> (f64, f64) {
+    speech::protect(start, end, &segs, duration)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback])
+        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

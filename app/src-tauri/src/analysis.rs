@@ -160,7 +160,7 @@ pub fn analyze(src: &str, duration: f64, cache: &Path) -> Result<Analysis, Strin
     Ok(a)
 }
 
-fn cache_key(src: &str) -> String {
+pub fn cache_key(src: &str) -> String {
     use std::hash::{Hash, Hasher};
     let m = Path::new(src).metadata().ok();
     let mut h = std::collections::hash_map::DefaultHasher::new();

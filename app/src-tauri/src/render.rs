@@ -9,6 +9,9 @@ pub struct Cut {
     pub path: String,
     pub start: f64,
     pub dur: f64,
+    /// subtitles burned into this cut, times relative to the cut start
+    #[serde(default)]
+    pub subs: Vec<crate::speech::Seg>,
 }
 
 #[derive(Serialize)]
@@ -29,7 +32,7 @@ const ENC: [&str; 14] = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
 
 /// Argument list for one cut. For video, the audio chain resets timestamps *before* aresample:
 /// otherwise a cut whose audio starts at a nonzero PTS is padded with silence or loses its sound.
-pub fn cut_args(c: &Cut, out: &str) -> Vec<String> {
+pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
@@ -38,7 +41,12 @@ pub fn cut_args(c: &Cut, out: &str) -> Vec<String> {
         put(&["-f", "lavfi", "-t", &d, "-i", "anullsrc=r=48000:cl=stereo", "-vf", VF, "-shortest"]);
     } else {
         let af = format!("asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0,apad=whole_dur={d},atrim=duration={d}");
-        put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vf", VF, "-af", &af]);
+        let vf = match srt {
+            // ffmpeg filter escaping: forward slashes, and the drive colon needs a backslash
+            Some(p) => format!("{VF},subtitles='{}':force_style='FontName=Malgun Gothic,FontSize=14,Outline=2'", p.replace('\\', "/").replace(':', "\\:")),
+            None => VF.to_string(),
+        };
+        put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf, "-af", &af]);
     }
     put(&ENC);
     put(&["-t", &d, out]);
@@ -55,7 +63,12 @@ pub fn render(cuts: &[Cut], out: &Path, work: &Path, progress: impl Fn(usize, us
     for (i, c) in cuts.iter().enumerate() {
         progress(i, cuts.len());
         let seg = work.join(format!("seg{i:03}.mp4"));
-        let args = cut_args(c, seg.to_str().unwrap());
+        let srt = work.join(format!("seg{i:03}.srt"));
+        let has_subs = c.kind == "video" && !c.subs.is_empty();
+        if has_subs {
+            std::fs::write(&srt, to_srt(&c.subs)).map_err(|e| e.to_string())?;
+        }
+        let args = cut_args(c, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()));
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
         list += &format!("file '{}'\n", seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
     }
@@ -69,6 +82,15 @@ pub fn render(cuts: &[Cut], out: &Path, work: &Path, progress: impl Fn(usize, us
     ffmpeg(&["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lp.to_str().unwrap(), "-c", "copy", "-movflags", "+faststart", o])?;
     let _ = std::fs::remove_dir_all(work);
     check(cuts, o)
+}
+
+fn to_srt(subs: &[crate::speech::Seg]) -> String {
+    let t = |x: f64| format!("{:02}:{:02}:{:02},{:03}", (x / 3600.0) as u32, (x / 60.0) as u32 % 60, x as u32 % 60, ((x.fract()) * 1000.0) as u32);
+    subs.iter().enumerate().map(|(i, s)| format!("{}
+{} --> {}
+{}
+
+", i + 1, t(s.start), t(s.end), s.text)).collect()
 }
 
 fn check(cuts: &[Cut], out: &str) -> Result<Report, String> {
@@ -130,8 +152,8 @@ mod tests {
         let dir = std::env::temp_dir().join("autovlog_render_test");
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.mp4"));
-        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0 };
-        let args = cut_args(&cut, out.to_str().unwrap());
+        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![] };
+        let args = cut_args(&cut, out.to_str().unwrap(), None);
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
         assert!(!log.contains("silence_start"), "cut has silence:
@@ -144,8 +166,8 @@ mod tests {
     /// real run cannot catch a reversal; pin the order that the original Dart fix established instead.
     #[test]
     fn audio_filter_resets_pts_before_resample() {
-        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0 };
-        let a = cut_args(&c, "o.mp4");
+        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![] };
+        let a = cut_args(&c, "o.mp4", None);
         let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
         assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
     }
