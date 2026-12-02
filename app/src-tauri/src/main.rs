@@ -2,6 +2,7 @@
 mod analysis;
 mod ff;
 mod media;
+mod mix;
 mod render;
 mod selector;
 mod speech;
@@ -36,13 +37,13 @@ async fn analyze(app: tauri::AppHandle, path: String, duration: f64) -> Result<a
 }
 
 #[tauri::command]
-async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>) -> Result<render::Report, String> {
+async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<String>) -> Result<render::Report, String> {
     let dir = data_dir(&app)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let out = dir.join("out").join(format!("autovlog-{stamp}.mp4"));
     let work = dir.join("work");
     tauri::async_runtime::spawn_blocking(move || {
-        render::render(&cuts, &out, &work, |done, total| {
+        render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()), &out, &work, |done, total| {
             let _ = app.emit("render-progress", (done, total));
         })
     })

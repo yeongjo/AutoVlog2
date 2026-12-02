@@ -11,7 +11,7 @@ type Analysis = { proxy: string; candidates: Cand[] };
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
 type Seg = { start: number; end: number; text: string };
 type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[] };
-type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number };
+type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number };
 
 const PHOTO_SECS = 2;
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -95,6 +95,7 @@ function App() {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
   const [subs, setSubs] = useState(true);
+  const [bgm, setBgm] = useState('');
   // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
   const past = useRef<Cut[][]>([]);
   const future = useRef<Cut[][]>([]);
@@ -157,7 +158,7 @@ function App() {
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { bgm, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { setError(String(e)); }
     setBusy(''); setProg(null);
   }
@@ -197,11 +198,16 @@ function App() {
         {prog && <progress value={prog[0]} max={prog[1]} />}
         {report && (
           <span className="report">
-            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}
+            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}
             <code title={report.out}>{name(report.out)}</code>
           </span>
         )}
         {error && <span className="err">{error}</span>}
+        <button className={'icon' + (bgm ? ' on' : '')} title={bgm ? `BGM: ${name(bgm)} (다시 누르면 해제)` : 'BGM 선택'} onClick={async () => {
+          if (bgm) return setBgm('');
+          const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
+          if (typeof f === 'string') setBgm(f);
+        }}><Icon d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></button>
         <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
         <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>

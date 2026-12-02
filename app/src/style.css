@@ -49,3 +49,4 @@ footer .go { margin-left: auto; }
 .tools { display: flex; gap: 6px; }
 .icon:disabled { opacity: .35; cursor: default; }
 .check { display: flex; align-items: center; gap: 4px; color: var(--sub); }
+.icon.on { border-color: var(--acc); color: var(--acc); }

@@ -12,6 +12,9 @@ pub struct Cut {
     /// subtitles burned into this cut, times relative to the cut start
     #[serde(default)]
     pub subs: Vec<crate::speech::Seg>,
+    /// spoken spans (relative to the cut start); BGM ducks under them
+    #[serde(default)]
+    pub talk: Vec<(f64, f64)>,
 }
 
 #[derive(Serialize)]
@@ -25,6 +28,9 @@ pub struct Report {
     pub silences: Vec<(f64, f64)>,
     /// silent spans that are not covered by a photo cut
     pub unexpected_silences: usize,
+    /// integrated loudness (LUFS) and true peak (dBTP) of the final file
+    pub lufs: f64,
+    pub true_peak: f64,
 }
 
 const VF: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p";
@@ -53,7 +59,7 @@ pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>) -> Vec<String> {
     a
 }
 
-pub fn render(cuts: &[Cut], out: &Path, work: &Path, progress: impl Fn(usize, usize)) -> Result<Report, String> {
+pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress: impl Fn(usize, usize)) -> Result<Report, String> {
     if cuts.is_empty() {
         return Err("타임라인이 비었습니다".into());
     }
@@ -79,7 +85,14 @@ pub fn render(cuts: &[Cut], out: &Path, work: &Path, progress: impl Fn(usize, us
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     let o = out.to_str().unwrap();
-    ffmpeg(&["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lp.to_str().unwrap(), "-c", "copy", "-movflags", "+faststart", o])?;
+    let joined = work.join("joined.mp4");
+    ffmpeg(&["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lp.to_str().unwrap(), "-c", "copy", joined.to_str().unwrap()])?;
+    let (mut t, mut spans) = (0.0, vec![]);
+    for c in cuts {
+        spans.extend(c.talk.iter().map(|(a, b)| (t + a, t + b)));
+        t += c.dur;
+    }
+    crate::mix::finalize(&joined, bgm, &crate::mix::merge(spans), t, work, o)?;
     let _ = std::fs::remove_dir_all(work);
     check(cuts, o)
 }
@@ -116,7 +129,8 @@ fn check(cuts: &[Cut], out: &str) -> Result<Report, String> {
         t += c.dur;
     }
     let unexpected = silences.iter().filter(|s| !photos.iter().any(|p| s.0 >= p.0 - 0.3 && s.1 <= p.1 + 0.3)).count();
-    Ok(Report { out: out.into(), duration, expected: cuts.iter().map(|c| c.dur).sum(), decode_ok, decode_error, silences, unexpected_silences: unexpected })
+    let loud = crate::mix::measure(out)?;
+    Ok(Report { lufs: loud.lufs, true_peak: loud.true_peak, out: out.into(), duration, expected: cuts.iter().map(|c| c.dur).sum(), decode_ok, decode_error, silences, unexpected_silences: unexpected })
 }
 
 fn parse_silences(log: &str, total: f64) -> Vec<(f64, f64)> {
@@ -152,7 +166,7 @@ mod tests {
         let dir = std::env::temp_dir().join("autovlog_render_test");
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.mp4"));
-        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![] };
+        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
         let args = cut_args(&cut, out.to_str().unwrap(), None);
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
@@ -166,7 +180,7 @@ mod tests {
     /// real run cannot catch a reversal; pin the order that the original Dart fix established instead.
     #[test]
     fn audio_filter_resets_pts_before_resample() {
-        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![] };
+        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
         let a = cut_args(&c, "o.mp4", None);
         let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
         assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
