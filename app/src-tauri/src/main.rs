@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod analysis;
 mod ff;
+mod gemma;
 mod media;
 mod mix;
 mod render;
@@ -29,9 +30,22 @@ async fn scan(app: tauri::AppHandle, photos: String, videos: String) -> Result<V
 #[tauri::command]
 async fn analyze(app: tauri::AppHandle, path: String, duration: f64) -> Result<analysis::Analysis, String> {
     let cache = data_dir(&app)?.join("cache");
+    let key = path.clone();
     let prefs = selector::Prefs::load(&data_dir(&app)?.join("prefs.json"));
     let mut a = tauri::async_runtime::spawn_blocking(move || analysis::analyze(&path, duration, &cache)).await.map_err(|e| e.to_string())??;
-    let s = |c: &analysis::Candidate| c.score + prefs.adjust(selector::features(c, 0.0));
+    // Gemma scene scores (cached per video); no model/runtime -> desc stays 0 and ranking is unchanged
+    if let Some(g) = gemma::find() {
+        let cache = data_dir(&app)?.join("cache");
+        let file = cache.join(format!("{}.gemma.json", analysis::cache_key(&key)));
+        let cached: Option<Vec<f64>> = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(|v: &Vec<f64>| v.len() == a.candidates.len());
+        let scores = cached.unwrap_or_else(|| {
+            let v: Vec<f64> = gemma::score(&g, &a.proxy, &a.candidates, &cache).into_iter().map(|x| x.unwrap_or(0.0)).collect();
+            let _ = std::fs::write(&file, serde_json::to_string(&v).unwrap());
+            v
+        });
+        a.candidates.iter_mut().zip(scores).for_each(|(c, d)| c.desc = d);
+    }
+    let s = |c: &analysis::Candidate| c.score + 0.3 * c.desc + prefs.adjust(selector::features(c, c.desc));
     a.candidates.sort_by(|x, y| s(y).total_cmp(&s(x)));
     Ok(a)
 }
@@ -55,7 +69,7 @@ async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<Strin
 #[tauri::command]
 fn replacement(app: tauri::AppHandle, cands: Vec<analysis::Candidate>, taken: Vec<(f64, f64)>) -> Result<Option<analysis::Candidate>, String> {
     let prefs = selector::Prefs::load(&data_dir(&app)?.join("prefs.json"));
-    Ok(selector::replacement(&cands, &taken, &prefs, &|_| 0.0))
+    Ok(selector::replacement(&cands, &taken, &prefs, &|c| c.desc))
 }
 
 /// Remember that the user picked `chosen` over `rejected` (both are the same video's candidates).
@@ -63,8 +77,8 @@ fn replacement(app: tauri::AppHandle, cands: Vec<analysis::Candidate>, taken: Ve
 fn feedback(app: tauri::AppHandle, chosen: analysis::Candidate, rejected: analysis::Candidate) -> Result<(), String> {
     let p = data_dir(&app)?.join("prefs.json");
     let mut prefs = selector::Prefs::load(&p);
-    prefs.record(selector::features(&chosen, 0.0), true);
-    prefs.record(selector::features(&rejected, 0.0), false);
+    prefs.record(selector::features(&chosen, chosen.desc), true);
+    prefs.record(selector::features(&rejected, rejected.desc), false);
     prefs.save(&p);
     Ok(())
 }

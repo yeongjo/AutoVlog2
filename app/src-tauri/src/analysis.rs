@@ -15,6 +15,9 @@ pub struct Candidate {
     pub score: f64,
     pub audio: f64,
     pub motion: f64,
+    /// Gemma scene score 0..1 (0 when Gemma is off)
+    #[serde(default)]
+    pub desc: f64,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -118,7 +121,7 @@ pub fn candidates(audio: &BTreeMap<usize, f64>, motion: &BTreeMap<usize, f64>, c
             let (a, mo) = (mean(audio), mean(motion));
             // a window that spans a scene cut shows two shots; mild penalty keeps single-scene windows ahead
             let straddles = cuts.iter().any(|&c| c > s as f64 + 0.5 && c < s as f64 + len - 0.5);
-            Candidate { start: s as f64, end: s as f64 + len, score: (0.6 * a + 0.4 * mo) * if straddles { 0.8 } else { 1.0 }, audio: a, motion: mo }
+            Candidate { start: s as f64, end: s as f64 + len, score: (0.6 * a + 0.4 * mo) * if straddles { 0.8 } else { 1.0 }, audio: a, motion: mo, desc: 0.0 }
         })
         .collect();
     spans.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.start.total_cmp(&b.start)));
