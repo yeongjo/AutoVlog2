@@ -33,7 +33,7 @@ function PathInput({ label, value, onChange }: { label: string; value: string; o
 }
 
 // Plays [start,end) of the proxy on loop; the range slider edits it.
-function Editor({ cut, onChange }: { cut: Cut; onChange: (c: Cut) => void }) {
+function Editor({ cut, onChange, others }: { cut: Cut; onChange: (c: Cut) => void; others: [number, number][] }) {
   const v = useRef<HTMLVideoElement>(null);
   const a = cut.analysis;
   const max = cut.duration;
@@ -68,9 +68,13 @@ function Editor({ cut, onChange }: { cut: Cut; onChange: (c: Cut) => void }) {
       </div>
       <div className="times"><b>{fmt(cut.start)}</b><span>{(cut.end - cut.start).toFixed(1)}초</span><b>{fmt(cut.end)}</b></div>
       <div className="chips">
+        <button className="chip" title="다음 추천 구간" disabled={!a} onClick={async () => {
+          const r = await invoke<Cand | null>('replacement', { cands: a!.candidates, taken: [[cut.start, cut.end], ...others] });
+          if (r) onChange({ ...cut, start: r.start, end: r.end });
+        }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
         {a?.candidates.map((c, i) => {
           const on = Math.abs(c.start - cut.start) < 0.05 && Math.abs(c.end - cut.end) < 0.05;
-          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => onChange({ ...cut, start: c.start, end: c.end })}
+          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => { invoke('feedback', { chosen: c, rejected: { start: cut.start, end: cut.end, score: 0, audio: 0, motion: 0 } }).catch(() => {}); onChange({ ...cut, start: c.start, end: c.end }); }}
             onMouseEnter={() => setPreview(c)} onMouseLeave={() => setPreview(null)} onFocus={() => setPreview(c)} onBlur={() => setPreview(null)}>
             <b>{i + 1}</b><span>{fmt(c.start)}</span><em style={{ width: `${c.score * 100}%` }} />
           </button>;
@@ -180,7 +184,7 @@ function App() {
             </div>
           ))}
         </section>
-        <section className="panel">{cur ? <Editor cut={cur} onChange={update} /> : <p className="empty">폴더를 고르세요</p>}</section>
+        <section className="panel">{cur ? <Editor cut={cur} onChange={update} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>
       <footer>
         <span className="total">{cuts.length ? `${cuts.length}컷 · ${fmt(total)}` : ''}</span>

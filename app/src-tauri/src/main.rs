@@ -3,6 +3,7 @@ mod analysis;
 mod ff;
 mod media;
 mod render;
+mod selector;
 
 use std::path::PathBuf;
 use tauri::{Emitter, Manager};
@@ -26,7 +27,11 @@ async fn scan(app: tauri::AppHandle, photos: String, videos: String) -> Result<V
 #[tauri::command]
 async fn analyze(app: tauri::AppHandle, path: String, duration: f64) -> Result<analysis::Analysis, String> {
     let cache = data_dir(&app)?.join("cache");
-    tauri::async_runtime::spawn_blocking(move || analysis::analyze(&path, duration, &cache)).await.map_err(|e| e.to_string())?
+    let prefs = selector::Prefs::load(&data_dir(&app)?.join("prefs.json"));
+    let mut a = tauri::async_runtime::spawn_blocking(move || analysis::analyze(&path, duration, &cache)).await.map_err(|e| e.to_string())??;
+    let s = |c: &analysis::Candidate| c.score + prefs.adjust(selector::features(c, 0.0));
+    a.candidates.sort_by(|x, y| s(y).total_cmp(&s(x)));
+    Ok(a)
 }
 
 #[tauri::command]
@@ -44,10 +49,28 @@ async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>) -> Result<render:
     .map_err(|e| e.to_string())?
 }
 
+/// Next-best recommended span of one video that avoids the spans other cuts of it already use.
+#[tauri::command]
+fn replacement(app: tauri::AppHandle, cands: Vec<analysis::Candidate>, taken: Vec<(f64, f64)>) -> Result<Option<analysis::Candidate>, String> {
+    let prefs = selector::Prefs::load(&data_dir(&app)?.join("prefs.json"));
+    Ok(selector::replacement(&cands, &taken, &prefs, &|_| 0.0))
+}
+
+/// Remember that the user picked `chosen` over `rejected` (both are the same video's candidates).
+#[tauri::command]
+fn feedback(app: tauri::AppHandle, chosen: analysis::Candidate, rejected: analysis::Candidate) -> Result<(), String> {
+    let p = data_dir(&app)?.join("prefs.json");
+    let mut prefs = selector::Prefs::load(&p);
+    prefs.record(selector::features(&chosen, 0.0), true);
+    prefs.record(selector::features(&rejected, 0.0), false);
+    prefs.save(&p);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render])
+        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
