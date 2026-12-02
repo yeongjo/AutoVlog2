@@ -55,3 +55,8 @@ footer .go { margin-left: auto; }
 .tap .pad { width: 140px; height: 140px; border-radius: 50%; border: 0; background: var(--acc); color: #fff; font-size: 32px; font-weight: 700; }
 .tap .pad:active { transform: scale(.96); }
 .tap .row { display: flex; gap: 8px; align-items: center; }
+.txt { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.txt:disabled { opacity: .4; cursor: default; }
+.txt.danger { color: #c0392b; }
+.sync { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 16px; background: var(--card); border-top: 1px solid var(--line); color: var(--sub); }
+.sync b { color: var(--ink); }

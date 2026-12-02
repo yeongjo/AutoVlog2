@@ -2,7 +2,7 @@ import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
 
 type Cand = { start: number; end: number; score: number; audio: number; motion: number };
@@ -127,6 +127,15 @@ function App() {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
   const [subs, setSubs] = useState(true);
+  // 날짜 화면의 업로드/지우기: the day is the folder name (260725) of the video (cam) or photo folder
+  const day = name((videos || photos).replace(/[\/]+$/, '')) ?? '';
+  const [sync, setSync] = useState<Record<string, any> | null>(null);
+  async function runSync(what: 'photos' | 'videos' | 'cleanup') {
+    if (what === 'cleanup' && !(await ask(`${day}: 업로드가 확인된 영상과 export 사진을 휴지통으로 옮깁니다. 업로드 안 된 파일은 남깁니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
+    setError(''); setSync(null); setBusy({ photos: '구글포토 올리는 중', videos: '유튜브 올리는 중', cleanup: '정리 중' }[what]);
+    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
   const [bgm, setBgmRaw] = useState('');
   const [beats, setBeats] = useState<Beats | null>(null);
   const [tapping, setTapping] = useState(false);
@@ -261,6 +270,11 @@ function App() {
         <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => load()}>불러오기</button>
         <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => auto()}>자동 편집</button>
         <span className="status">{busy}</span>
+        {day && <span className="tools">
+          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('photos')}>구글포토 올리기</button>
+          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('videos')}>유튜브 업로드</button>
+          <button className="txt danger" disabled={!!busy || !day} onClick={() => runSync('cleanup')}>원본 지우기</button>
+        </span>}
         <span className="tools">
           <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
           <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
@@ -282,6 +296,15 @@ function App() {
         </section>
         <section className="panel">{cur ? <Editor cut={cur} onChange={update} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>
+      {sync && (
+        <div className="sync" onClick={() => setSync(null)}>
+          {sync.what === 'cleanup'
+            ? <><b>휴지통 {sync.trashed.length}</b>{sync.kept.length > 0 && <span>남긴 {sync.kept.length}개: {sync.kept.map(name).join(', ')}</span>}</>
+            : <><b>올림 {sync.uploaded.length}</b>{sync.quota && <span>오늘 할당량 끝 · 남은 영상 {sync.remaining}개</span>}</>}
+          {sync.failed?.map((f: string) => <span key={f} className="err">{f}</span>)}
+          {sync.notes?.map((f: string) => <span key={f}>{f}</span>)}
+        </div>
+      )}
       <footer>
         <span className="total">{cuts.length ? `${cuts.length}컷 · ${fmt(total)}` : ''}</span>
         {prog && <progress value={prog[0]} max={prog[1]} />}

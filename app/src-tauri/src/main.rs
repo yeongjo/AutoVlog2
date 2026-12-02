@@ -147,10 +147,31 @@ fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats) -> Vec<(f64, f64)> {
     beat::snap(&cuts, &beats)
 }
 
+/// Google Photos / YouTube upload and cleanup for one day folder, through the original sync script (node).
+/// `what` is photos | videos | cleanup; the script prints one JSON report.
+#[tauri::command]
+async fn sync(what: String, day: String) -> Result<serde_json::Value, String> {
+    if !["photos", "videos", "cleanup"].contains(&what.as_str()) {
+        return Err("알 수 없는 동작".into());
+    }
+    let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/upload-sync/sync.mjs");
+    let script = [dev, std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().join("tools/upload-sync/sync.mjs")]
+        .into_iter().find(|p| p.exists()).ok_or("sync.mjs 없음")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = std::process::Command::new("node");
+        c.args([script.to_str().unwrap(), &what, &day]);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+        let o = c.output().map_err(|e| format!("node 실행 실패: {e}"))?;
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| format!("결과를 읽지 못함: {}", String::from_utf8_lossy(&o.stderr).trim()))?;
+        match v["error"].as_str() { Some(e) => Err(e.into()), None => Ok(v) }
+    }).await.map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap])
+        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
