@@ -34,28 +34,44 @@ pub struct Report {
 }
 
 const VF: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p";
-const ENC: [&str; 14] = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"];
 
-/// Argument list for one cut. For video, the audio chain resets timestamps *before* aresample:
-/// otherwise a cut whose audio starts at a nonzero PTS is padded with silence or loses its sound.
+/// Frame-exact duration: video and audio of a segment must end together or sync drifts over many cuts.
+pub fn quant(d: f64) -> f64 {
+    ((d * 30.0).round() / 30.0).max(1.0 / 30.0)
+}
+
+/// Video-only segment for one cut (audio is cut separately as exact PCM, see `audio_args`).
 pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
     if c.kind == "photo" {
-        put(&["-loop", "1", "-framerate", "30", "-t", &d, "-i", &c.path]);
-        put(&["-f", "lavfi", "-t", &d, "-i", "anullsrc=r=48000:cl=stereo", "-vf", VF, "-shortest"]);
+        put(&["-loop", "1", "-framerate", "30", "-t", &d, "-i", &c.path, "-vf", VF]);
     } else {
-        let af = format!("asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0,apad=whole_dur={d},atrim=duration={d}");
         let vf = match srt {
             // ffmpeg filter escaping: forward slashes, and the drive colon needs a backslash
             Some(p) => format!("{VF},subtitles='{}':force_style='FontName=Malgun Gothic,FontSize=14,Outline=2'", p.replace('\\', "/").replace(':', "\\:")),
             None => VF.to_string(),
         };
-        put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf, "-af", &af]);
+        put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf]);
     }
-    put(&ENC);
-    put(&["-t", &d, out]);
+    put(&["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-t", &d, out]);
+    a
+}
+
+/// Exact-length 48 kHz stereo PCM for one cut. For video, the audio chain resets timestamps *before* aresample:
+/// otherwise a cut whose audio starts at a nonzero PTS is padded with silence or loses its sound.
+pub fn audio_args(c: &Cut, out: &str) -> Vec<String> {
+    let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
+    let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
+    let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
+    if c.kind == "photo" {
+        put(&["-f", "lavfi", "-t", &d, "-i", "anullsrc=r=48000:cl=stereo"]);
+    } else {
+        let af = format!("asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0,apad=whole_dur={d},atrim=duration={d}");
+        put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vn", "-af", &af]);
+    }
+    put(&["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-t", &d, out]);
     a
 }
 
@@ -65,7 +81,9 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
     }
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let mut list = String::new();
+    let cuts: Vec<Cut> = cuts.iter().map(|c| Cut { dur: quant(c.dur), ..c.clone() }).collect();
+    let cuts = &cuts[..];
+    let (mut list, mut alist) = (String::new(), String::new());
     for (i, c) in cuts.iter().enumerate() {
         progress(i, cuts.len());
         let seg = work.join(format!("seg{i:03}.mp4"));
@@ -76,6 +94,9 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
         }
         let args = cut_args(c, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()));
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let wav = work.join(format!("seg{i:03}.wav"));
+        ffmpeg(&audio_args(c, wav.to_str().unwrap()).iter().map(String::as_str).collect::<Vec<_>>())?;
+        alist += &format!("file '{}'\n", wav.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
         list += &format!("file '{}'\n", seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
     }
     progress(cuts.len(), cuts.len());
@@ -87,12 +108,15 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
     let o = out.to_str().unwrap();
     let joined = work.join("joined.mp4");
     ffmpeg(&["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lp.to_str().unwrap(), "-c", "copy", joined.to_str().unwrap()])?;
+    let (alp, joined_wav) = (work.join("alist.txt"), work.join("joined.wav"));
+    std::fs::write(&alp, alist).map_err(|e| e.to_string())?;
+    ffmpeg(&["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", alp.to_str().unwrap(), "-c", "copy", joined_wav.to_str().unwrap()])?;
     let (mut t, mut spans) = (0.0, vec![]);
     for c in cuts {
         spans.extend(c.talk.iter().map(|(a, b)| (t + a, t + b)));
         t += c.dur;
     }
-    crate::mix::finalize(&joined, bgm, &crate::mix::merge(spans), t, work, o)?;
+    crate::mix::finalize(&joined, &joined_wav, bgm, &crate::mix::merge(spans), t, work, o)?;
     let _ = std::fs::remove_dir_all(work);
     check(cuts, o)
 }
@@ -165,9 +189,9 @@ mod tests {
     fn late_cut_keeps_original_audio() {
         let dir = std::env::temp_dir().join("autovlog_render_test");
         std::fs::create_dir_all(&dir).unwrap();
-        let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.mp4"));
+        let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.wav"));
         let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
-        let args = cut_args(&cut, out.to_str().unwrap(), None);
+        let args = audio_args(&cut, out.to_str().unwrap());
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
         assert!(!log.contains("silence_start"), "cut has silence:
@@ -181,9 +205,41 @@ mod tests {
     #[test]
     fn audio_filter_resets_pts_before_resample() {
         let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
-        let a = cut_args(&c, "o.mp4", None);
+        let a = audio_args(&c, "o.wav");
         let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
         assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
+    }
+
+    /// Many odd-length cuts must not make audio drift from video (AAC padding used to add ~23 ms per cut).
+    #[test]
+    fn many_cuts_keep_audio_and_video_in_sync() {
+        let dir = std::env::temp_dir().join("autovlog_sync_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, img) = (src_with_audio_offset(&dir, "0.0"), dir.join("p.png"));
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red:size=64x64", "-frames:v", "1", img.to_str().unwrap()]).unwrap();
+        let mut cuts = vec![];
+        for i in 0..14 {
+            let d = 1.98 + (i % 3) as f64 * 0.04;
+            cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![] });
+            cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![] });
+        }
+        let out = dir.join("o.mp4");
+        let r = render(&cuts, None, &out, &dir.join("work"), |_, _| {}).unwrap();
+        let j = ffprobe_json(&["-show_entries", "stream=codec_type,duration", out.to_str().unwrap()]).unwrap();
+        let dur = |t: &str| j["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == t).unwrap()["duration"].as_str().unwrap().parse::<f64>().unwrap();
+        let plan: f64 = cuts.iter().map(|c| quant(c.dur)).sum();
+        assert!(r.decode_ok);
+        assert!((dur("video") - dur("audio")).abs() < 0.1, "video {} audio {}", dur("video"), dur("audio"));
+        assert!((dur("video") - plan).abs() < 0.1, "video {} plan {plan}", dur("video"));
+    }
+
+    #[test]
+    fn durations_are_whole_frames() {
+        for d in [1.98, 2.02, 5.36, 1.32] {
+            let f = quant(d) * 30.0;
+            assert!((f - f.round()).abs() < 1e-9 && (quant(d) - d).abs() <= 1.0 / 60.0 + 1e-9, "{d}");
+        }
     }
 
     #[test]

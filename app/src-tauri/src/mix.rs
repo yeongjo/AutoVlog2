@@ -55,9 +55,9 @@ fn loudnorm_stats(log: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(&log[start..end]).map_err(|_| "loudnorm 1차 측정 실패".to_string())
 }
 
-/// `joined` = video + original audio; writes `out` (video copied, audio remixed + normalized).
-pub fn finalize(joined: &Path, bgm: Option<&str>, spans: &[(f64, f64)], duration: f64, work: &Path, out: &str) -> Result<(), String> {
-    let j = joined.to_str().unwrap();
+/// `joined` = video, `joined_audio` = the cuts' original sound (exact-length PCM); writes `out` (video copied, audio remixed + normalized).
+pub fn finalize(joined: &Path, joined_audio: &Path, bgm: Option<&str>, spans: &[(f64, f64)], duration: f64, work: &Path, out: &str) -> Result<(), String> {
+    let (j, ja) = (joined.to_str().unwrap(), joined_audio.to_str().unwrap());
     let mixed = work.join("mix.wav");
     let m = mixed.to_str().unwrap();
     match bgm {
@@ -69,10 +69,10 @@ pub fn finalize(joined: &Path, bgm: Option<&str>, spans: &[(f64, f64)], duration
             );
             let gp = work.join("mix.graph");
             std::fs::write(&gp, graph).map_err(|e| e.to_string())?;
-            ffmpeg(&["-y", "-v", "error", "-i", j, "-stream_loop", "-1", "-i", b, "-/filter_complex", gp.to_str().unwrap(), "-map", "[m]", "-t", &format!("{duration:.3}"), "-ar", "48000", "-ac", "2", m])?;
+            ffmpeg(&["-y", "-v", "error", "-i", ja, "-stream_loop", "-1", "-i", b, "-/filter_complex", gp.to_str().unwrap(), "-map", "[m]", "-t", &format!("{duration:.3}"), "-ar", "48000", "-ac", "2", m])?;
         }
         None => {
-            ffmpeg(&["-y", "-v", "error", "-i", j, "-vn", "-ar", "48000", "-ac", "2", m])?;
+            ffmpeg(&["-y", "-v", "error", "-i", ja, "-t", &format!("{duration:.3}"), "-ar", "48000", "-ac", "2", m])?;
         }
     }
     let ln = "I=-14:TP=-1.5:LRA=11";
@@ -83,7 +83,7 @@ pub fn finalize(joined: &Path, bgm: Option<&str>, spans: &[(f64, f64)], duration
         "loudnorm={ln}:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear=true",
         g("input_i"), g("input_tp"), g("input_lra"), g("input_thresh"), g("target_offset")
     );
-    ffmpeg(&["-y", "-v", "error", "-i", j, "-i", m, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", &af, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out])?;
+    ffmpeg(&["-y", "-v", "error", "-i", j, "-i", m, "-map", "0:v", "-map", "1:a", "-t", &format!("{duration:.3}"), "-c:v", "copy", "-af", &af, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out])?;
     Ok(())
 }
 
@@ -107,7 +107,8 @@ mod tests {
         let p = |n: &str| d.join(n).to_str().unwrap().to_string();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=24:duration=10", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=10", "-c:v", "libx264", "-c:a", "aac", &p("j.mp4")]).unwrap();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=3", &p("bgm.wav")]).unwrap();
-        finalize(&d.join("j.mp4"), Some(&p("bgm.wav")), &[(4.0, 6.0)], 10.0, &d, &p("o.mp4")).unwrap();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "10", &p("j.wav")]).unwrap();
+        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some(&p("bgm.wav")), &[(4.0, 6.0)], 10.0, &d, &p("o.mp4")).unwrap();
         let level = |ss: &str| {
             let (_, l) = ffmpeg(&["-v", "info", "-ss", ss, "-t", "1", "-i", &p("o.mp4"), "-vn", "-af", "volumedetect", "-f", "null", "-"]).unwrap();
             l.split("mean_volume: ").nth(1).unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap()
