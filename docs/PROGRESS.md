@@ -1,7 +1,7 @@
 # AutoVlog 진행 상황
 
 ## 지금 상태
-Flutter → Tauri(React+TS 화면, Rust 처리) 이전 중. 새 앱은 `app/`에 있다. Flutter 코드(`lib/` 등)는 그대로 둔다(새 앱이 같은 일을 할 때까지 삭제 안 함).
+Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에 있고 Flutter 코드는 삭제했다(옛 코드는 git 기록, 커밋 "Flutter 앱 삭제" 이전). 안드로이드 앱·모델 설치 화면은 오너 결정으로 옮기지 않음.
 
 실행: `cd app && npm install && npm run tauri dev` (ffmpeg/ffprobe가 PATH에 있어야 함). 검사: `cd app/src-tauri && cargo test`.
 
@@ -52,6 +52,13 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 중. 새 앱은 `app/`에
 - Gemma(원본 Flutter 앱과 같은 `unsloth/gemma-4-E2B-it-GGUF`의 `gemma-4-E2B-it-Q4_K_M.gguf` 3.1GB + `mmproj-BF16.gguf` 1.0GB, 무료·로그인 없음)는 `models\`에, 실행 파일은 `gh release download b12927 -R ggml-org/llama.cpp -p llama-b12927-bin-win-cpu-x64.zip` 후 `llama\`에 풀면 된다.
 - **`llama-mtmd-cli.exe`는 b12927에서 시작 직후 0xC0000409로 죽는다**(텍스트만 줘도, CPU·Vulkan 둘 다). 같은 zip의 `llama-cli.exe`가 `--image`/`--mmproj`를 지원해 그걸 쓰도록 `gemma.rs`를 바꿈(`-st -rea off`, 출력의 배너·에코된 프롬프트를 걷어내고 답만 파싱).
 - Gemma 확인: 260725 캐시 분석 후보 8개(영상 하나)를 실제 호출 → 0.6~0.8점으로 갈림(검사 `cargo test gemma_real -- --ignored --nocapture`, 52초). 앱의 순서식 `점수 + 0.3×장면점수`에서 기본 점수 0.33인 351–355초 구간(0.8)이 347·365초 구간(0.7)보다 앞으로 올라옴. 후보당 호출 5~6초(모델을 매번 새로 읽음). `Pictures\export°725`는 이 PC에 없음(날짜 폴더 안 사진 쪽 export만 쓰임).
+### 손떨림 보정·편집 세션 (Flutter에서 옮김)
+- 손떨림: 푸터의 "손떨림" 체크 → 영상 컷마다 vidstab 2패스(컷 구간만, 렌더 때 1080p 프레임 위에서; 부드럽게 50프레임·최적 확대, 원본 Flutter 기본값). 원본의 "흔들림 점수 ≥ 0.35인 클립만" 조건은 옮기지 않았다: 원본 점수는 vidstab 텍스트 trf(`LM` 줄)를 읽는데 이 PC의 ffmpeg는 바이너리 trf를 써서 그 경로는 항상 실패하고, 대체 경로(scdet)도 로그 형식이 달라 0이 나왔다(직접 확인). 그래서 체크하면 모든 영상 컷에 적용(렌더가 느려짐). Gyroflow 경로는 옮기지 않음(vidstab만). 결과: 렌더 보고에 "보정 N컷".
+  - 검사 `render::tests::stabilize_reduces_shake`: 정적 장면을 흔들며 찍은 합성 영상, 보정하면 프레임 간 차이(YAVG)가 60% 미만으로 줄어야 통과.
+  - 실제 날짜: 260725 영상 3개(자동 편집, 손떨림 켬) → 3컷 모두 보정, 렌더 15.27초, 디코드 오류 0, −14.6 LUFS. 이 과정에서 소리 없는 컷만 있는 렌더가 loudnorm(−inf)으로 실패하던 문제를 찾아 고침(무음이면 정규화 생략, 라우드니스 −99로 제한).
+- 편집 세션: Flutter에는 저장 코드가 실제로 없었음(문서에만 이름이 있었다). 새 앱: 컷이 있으면 1초 뒤 자동 저장(앱 데이터 `session.json`: 사진/영상 폴더, BGM, 자막·손떨림 체크, 분석·발화·박자 정보 포함 컷 목록, 임시 파일에 쓴 뒤 이름 바꾸기), 헤더의 "저장된 편집 이어서 하기" 버튼으로 복원(원본이 사라진 컷은 뺌, BGM은 박자 다시 분석). 검사 `session::tests`.
+  - 실제 날짜: 260725 자동 편집 뒤 페이지를 새로고침(컷 0개) → 복원하니 컷 3개의 구간·후보 8/8/2개·발화 165/94/1개가 저장 전과 완전히 같았다(WebView2 원격 디버깅으로 `window.__av` 구동).
+
 ### 오디오 apad 정지
 - 현재 ffmpeg로는 재현 안 됨(위 참고). 원인 미확정이라 오디오 조각 ffmpeg에 60초 제한을 걸고(`ff::ffmpeg_timeout`), 시간이 넘으면 그 컷만 무음으로 대체. 검사 `ff::tests::stalled_ffmpeg_is_killed`(끝나지 않는 ffmpeg가 제한 시간에 죽는지).
 
@@ -62,5 +69,5 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 중. 새 앱은 `app/`에
 - 렌더 출력은 앱 데이터 `out/`에 저장(고정 위치, 저장 위치 선택 없음).
 - 프록시 생성은 큰 4K 파일(3GB)에서 수 분 걸린다.
 
-## 다음 할 일 (이번 범위 밖)
-Flutter 코드는 오너 결정(2026-12-03)에 따라 편집 세션 저장/불러오기와 손떨림 보정만 새 앱으로 옮긴 뒤 삭제한다(안드로이드 앱·모델 설치 화면은 옮기지 않음). 그 밖의 남은 일: 탭 입력 지연 보정.
+## 다음 할 일
+탭 입력 오디오 출력 지연 보정, 귀로 듣는 박자 확인.
