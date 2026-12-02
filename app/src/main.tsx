@@ -1,0 +1,161 @@
+import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
+import './style.css';
+
+type Cand = { start: number; end: number; score: number; audio: number; motion: number };
+type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
+type Analysis = { proxy: string; candidates: Cand[] };
+// One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
+type Cut = Media & { start: number; end: number; analysis?: Analysis };
+type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number };
+
+const PHOTO_SECS = 2;
+const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+const name = (p: string) => p.split(/[\\/]/).pop();
+
+function Icon({ d }: { d: string }) {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+}
+
+function PathInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="path">
+      <span>{label}</span>
+      <input value={value} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
+      <button className="icon" title="폴더 선택" onClick={async () => { const d = await open({ directory: true }); if (typeof d === 'string') onChange(d); }}>
+        <Icon d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      </button>
+    </label>
+  );
+}
+
+// Plays [start,end) of the proxy on loop; the range slider edits it.
+function Editor({ cut, onChange }: { cut: Cut; onChange: (c: Cut) => void }) {
+  const v = useRef<HTMLVideoElement>(null);
+  const a = cut.analysis;
+  const max = cut.duration;
+  useEffect(() => { if (v.current) { v.current.currentTime = cut.start; v.current.play().catch(() => {}); } }, [cut.id, cut.start, cut.end]);
+  if (cut.kind === 'photo') {
+    return (
+      <div className="editor">
+        <img className="stage" src={convertFileSrc(cut.path)} />
+        <label className="range"><span>{(cut.end - cut.start).toFixed(1)}초</span>
+          <input type="range" min={1} max={6} step={0.5} value={cut.end - cut.start} onChange={(e) => onChange({ ...cut, end: cut.start + +e.target.value })} />
+        </label>
+      </div>
+    );
+  }
+  const setStart = (s: number) => onChange({ ...cut, start: Math.min(s, cut.end - 0.5) });
+  const setEnd = (e: number) => onChange({ ...cut, end: Math.max(e, cut.start + 0.5) });
+  return (
+    <div className="editor">
+      {a ? <video ref={v} className="stage" src={convertFileSrc(a.proxy)} muted={false} onTimeUpdate={(e) => { const t = e.currentTarget; if (t.currentTime >= cut.end || t.currentTime < cut.start - 0.5) t.currentTime = cut.start; }} controls />
+         : <div className="stage wait">분석 중</div>}
+      <div className="track">
+        {a?.candidates.map((c, i) => <i key={i} className="mark" style={{ left: `${(c.start / max) * 100}%`, width: `${((c.end - c.start) / max) * 100}%`, opacity: 0.25 + 0.5 * c.score }} />)}
+        <i className="sel" style={{ left: `${(cut.start / max) * 100}%`, width: `${((cut.end - cut.start) / max) * 100}%` }} />
+        <input type="range" aria-label="시작" min={0} max={max} step={0.1} value={cut.start} onChange={(e) => setStart(+e.target.value)} />
+        <input type="range" aria-label="끝" min={0} max={max} step={0.1} value={cut.end} onChange={(e) => setEnd(+e.target.value)} />
+      </div>
+      <div className="times"><b>{fmt(cut.start)}</b><span>{(cut.end - cut.start).toFixed(1)}초</span><b>{fmt(cut.end)}</b></div>
+      <div className="chips">
+        {a?.candidates.map((c, i) => {
+          const on = Math.abs(c.start - cut.start) < 0.05 && Math.abs(c.end - cut.end) < 0.05;
+          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => onChange({ ...cut, start: c.start, end: c.end })}>
+            <b>{i + 1}</b><span>{fmt(c.start)}</span><em style={{ width: `${c.score * 100}%` }} />
+          </button>;
+        })}
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [photos, setPhotos] = useState('');
+  const [videos, setVideos] = useState('');
+  const [cuts, setCuts] = useState<Cut[]>([]);
+  const [sel, setSel] = useState(0);
+  const [busy, setBusy] = useState('');
+  const [prog, setProg] = useState<[number, number] | null>(null);
+  const [report, setReport] = useState<Report | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
+
+  async function load() {
+    setError(''); setReport(null); setCuts([]); setSel(0); setBusy('읽는 중');
+    try {
+      const media = await invoke<Media[]>('scan', { photos, videos });
+      const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
+      setCuts(list);
+      const vids = list.filter((c) => c.kind === 'video');
+      let done = 0;
+      setBusy(`분석 0/${vids.length}`);
+      // two at a time: ffmpeg already uses several cores per job
+      const queue = [...vids];
+      await Promise.all([0, 1].map(async () => {
+        for (let c = queue.shift(); c; c = queue.shift()) {
+          const id = c.id;
+          try {
+            const analysis = await invoke<Analysis>('analyze', { path: c.path, duration: c.duration });
+            const best = analysis.candidates[0];
+            setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best ? { start: best.start, end: best.end } : {}) } : x));
+          } catch (e) { setError(`${name(c.path)}: ${e}`); }
+          setBusy(`분석 ${++done}/${vids.length}`);
+        }
+      }));
+    } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
+
+  async function render() {
+    setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
+    try {
+      setReport(await invoke<Report>('render', { cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start })) }));
+    } catch (e) { setError(String(e)); }
+    setBusy(''); setProg(null);
+  }
+
+  const total = useMemo(() => cuts.reduce((s, c) => s + c.end - c.start, 0), [cuts]);
+  const cur = cuts[sel];
+  const update = (c: Cut) => setCuts((all) => all.map((x, i) => (i === sel ? c : x)));
+
+  return (
+    <div className="app">
+      <header>
+        <PathInput label="사진" value={photos} onChange={setPhotos} />
+        <PathInput label="영상" value={videos} onChange={setVideos} />
+        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={load}>불러오기</button>
+        <span className="status">{busy}</span>
+      </header>
+      <main>
+        <section className="strip">
+          {cuts.map((c, i) => (
+            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '')} onClick={() => setSel(i)}>
+              {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}</div>}
+              <span className="meta"><b>{i + 1}</b>{c.taken_at.slice(11, 16)}<em>{(c.end - c.start).toFixed(1)}s</em></span>
+            </div>
+          ))}
+        </section>
+        <section className="panel">{cur ? <Editor cut={cur} onChange={update} /> : <p className="empty">폴더를 고르세요</p>}</section>
+      </main>
+      <footer>
+        <span className="total">{cuts.length ? `${cuts.length}컷 · ${fmt(total)}` : ''}</span>
+        {prog && <progress value={prog[0]} max={prog[1]} />}
+        {report && (
+          <span className="report">
+            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}
+            <code title={report.out}>{name(report.out)}</code>
+          </span>
+        )}
+        {error && <span className="err">{error}</span>}
+        <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
+      </footer>
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
