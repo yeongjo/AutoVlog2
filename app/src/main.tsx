@@ -155,6 +155,32 @@ function App() {
     setBusy('');
   }
 
+  // distinct sources of the timeline, in the shape the exchange format wants
+  const sources = () => {
+    const seen = new Map<string, Cut>();
+    cuts.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
+    return [...seen.values()].map((c) => ({ path: c.path, kind: c.kind, taken_at: c.taken_at, duration: c.kind === 'video' ? c.duration : 0, reference: c.kind === 'photo' ? c.path : null, speech: c.speech ?? [], candidates: c.analysis?.candidates ?? [] }));
+  };
+  async function exportEdit() {
+    const d = await open({ directory: true });
+    if (typeof d !== 'string') return;
+    try {
+      const timeline = cuts.map((c) => ({ sourceId: c.path, start: c.start, dur: c.end - c.start, subtitle: null }));
+      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: sources(), timeline, target: total }));
+    } catch (e) { setError(String(e)); }
+  }
+  async function importEdit() {
+    const f = await open({ filters: [{ name: '편집안', extensions: ['json'] }] });
+    if (typeof f !== 'string') return;
+    try {
+      const clips = await invoke<{ sourceId: string; start: number; dur: number; subtitle: string | null }[]>('import_edit', { file: f, sources: sources() });
+      const byPath = new Map(cuts.map((c) => [c.path, c]));
+      // each clip becomes its own cut; the same source may appear several times
+      edit(clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, ...(k.subtitle === null ? {} : { speech: k.subtitle ? [{ start: k.start, end: k.start + k.dur, text: k.subtitle }] : [] }) })));
+      setSel(0); setError('');
+    } catch (e) { setError(String(e)); }
+  }
+
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
@@ -179,6 +205,8 @@ function App() {
           <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
           <button className="icon" title="앞으로" disabled={sel < 1} onClick={() => move(-1)}><Icon d="m15 18-6-6 6-6" /></button>
           <button className="icon" title="뒤로" disabled={sel >= cuts.length - 1} onClick={() => move(1)}><Icon d="m9 18 6-6-6-6" /></button>
+          <button className="icon" title="편집안 내보내기 (Codex/Claude)" disabled={!cuts.length} onClick={exportEdit}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" /></button>
+          <button className="icon" title="편집안 불러오기" disabled={!cuts.length} onClick={importEdit}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" /></button>
           <button className="icon" title="삭제" disabled={!cuts.length} onClick={remove}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
         </span>
       </header>

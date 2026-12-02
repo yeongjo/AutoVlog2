@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod analysis;
+mod exchange;
 mod ff;
 mod gemma;
 mod media;
 mod mix;
+mod photos;
 mod render;
 mod selector;
 mod speech;
@@ -18,13 +20,24 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 async fn scan(app: tauri::AppHandle, photos: String, videos: String) -> Result<Vec<media::Media>, String> {
     // the webview may only load files from folders the user chose
-    for d in [&photos, &videos] {
+    let export = photos::export_dir(std::path::Path::new(&photos)).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    for d in [&photos, &videos, &export] {
         if !d.is_empty() {
             app.asset_protocol_scope().allow_directory(d, true).map_err(|e| e.to_string())?;
         }
     }
     app.asset_protocol_scope().allow_directory(data_dir(&app)?.join("cache"), true).map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || media::scan(&photos, &videos)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        // an export folder for the day wins; otherwise keep the best photo of each duplicate group
+        let export = photos::export_dir(std::path::Path::new(&photos));
+        let mut list = media::scan(export.as_ref().map(|d| d.to_string_lossy().into_owned()).as_deref().unwrap_or(&photos), &videos);
+        if export.is_none() && !photos.is_empty() {
+            let paths: Vec<String> = list.iter().filter(|m| m.kind == "photo").map(|m| m.path.clone()).collect();
+            let keep: std::collections::HashSet<String> = photos::select(&photos, &paths).into_iter().filter(|p| p.pick).map(|p| p.path).collect();
+            list.retain(|m| m.kind != "photo" || keep.contains(&m.path));
+        }
+        list
+    }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -95,10 +108,22 @@ fn protect(start: f64, end: f64, segs: Vec<speech::Seg>, duration: f64) -> (f64,
     speech::protect(start, end, &segs, duration)
 }
 
+/// Writes the Codex/Claude edit bundle into `parent/autovlog_edit_<time>`; returns that folder.
+#[tauri::command]
+fn export_edit(parent: String, sources: Vec<exchange::Source>, timeline: Vec<exchange::Clip>, target: f64) -> Result<String, String> {
+    exchange::export(std::path::Path::new(&parent), &format!("autovlog_edit_{}", chrono::Local::now().format("%Y%m%d-%H%M%S")), &sources, &timeline, target)
+}
+
+/// Reads an edited `edit.json` and returns its validated clips.
+#[tauri::command]
+fn import_edit(file: String, sources: Vec<exchange::Source>) -> Result<Vec<exchange::Clip>, String> {
+    exchange::import(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?, &sources)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect])
+        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
