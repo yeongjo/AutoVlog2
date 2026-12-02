@@ -37,7 +37,11 @@ function Editor({ cut, onChange }: { cut: Cut; onChange: (c: Cut) => void }) {
   const v = useRef<HTMLVideoElement>(null);
   const a = cut.analysis;
   const max = cut.duration;
-  useEffect(() => { if (v.current) { v.current.currentTime = cut.start; v.current.play().catch(() => {}); } }, [cut.id, cut.start, cut.end]);
+  // hovering a recommendation previews it without touching the cut; clicking applies it
+  const [preview, setPreview] = useState<Cand | null>(null);
+  const span = preview ?? cut;
+  useEffect(() => { setPreview(null); }, [cut.id]);
+  useEffect(() => { if (v.current) { v.current.currentTime = span.start; v.current.play().catch(() => {}); } }, [cut.id, span.start, span.end]);
   if (cut.kind === 'photo') {
     return (
       <div className="editor">
@@ -48,15 +52,17 @@ function Editor({ cut, onChange }: { cut: Cut; onChange: (c: Cut) => void }) {
       </div>
     );
   }
-  const setStart = (s: number) => onChange({ ...cut, start: Math.min(s, cut.end - 0.5) });
-  const setEnd = (e: number) => onChange({ ...cut, end: Math.max(e, cut.start + 0.5) });
+  // pushing one handle past the other drags the other along, keeping the length
+  const len = cut.end - cut.start;
+  const setStart = (s: number) => onChange({ ...cut, start: s, end: s > cut.end - 0.5 ? Math.min(s + len, max) : cut.end });
+  const setEnd = (e: number) => onChange({ ...cut, end: e, start: e < cut.start + 0.5 ? Math.max(e - len, 0) : cut.start });
   return (
     <div className="editor">
-      {a ? <video ref={v} className="stage" src={convertFileSrc(a.proxy)} muted={false} onTimeUpdate={(e) => { const t = e.currentTarget; if (t.currentTime >= cut.end || t.currentTime < cut.start - 0.5) t.currentTime = cut.start; }} controls />
+      {a ? <video ref={v} className="stage" src={convertFileSrc(a.proxy)} muted={false} onTimeUpdate={(e) => { const t = e.currentTarget; if (t.currentTime >= span.end || t.currentTime < span.start - 0.5) t.currentTime = span.start; }} controls />
          : <div className="stage wait">분석 중</div>}
       <div className="track">
         {a?.candidates.map((c, i) => <i key={i} className="mark" style={{ left: `${(c.start / max) * 100}%`, width: `${((c.end - c.start) / max) * 100}%`, opacity: 0.25 + 0.5 * c.score }} />)}
-        <i className="sel" style={{ left: `${(cut.start / max) * 100}%`, width: `${((cut.end - cut.start) / max) * 100}%` }} />
+        <i className="sel" style={{ left: `${(span.start / max) * 100}%`, width: `${((span.end - span.start) / max) * 100}%` }} />
         <input type="range" aria-label="시작" min={0} max={max} step={0.1} value={cut.start} onChange={(e) => setStart(+e.target.value)} />
         <input type="range" aria-label="끝" min={0} max={max} step={0.1} value={cut.end} onChange={(e) => setEnd(+e.target.value)} />
       </div>
@@ -64,7 +70,8 @@ function Editor({ cut, onChange }: { cut: Cut; onChange: (c: Cut) => void }) {
       <div className="chips">
         {a?.candidates.map((c, i) => {
           const on = Math.abs(c.start - cut.start) < 0.05 && Math.abs(c.end - cut.end) < 0.05;
-          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => onChange({ ...cut, start: c.start, end: c.end })}>
+          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => onChange({ ...cut, start: c.start, end: c.end })}
+            onMouseEnter={() => setPreview(c)} onMouseLeave={() => setPreview(null)} onFocus={() => setPreview(c)} onBlur={() => setPreview(null)}>
             <b>{i + 1}</b><span>{fmt(c.start)}</span><em style={{ width: `${c.score * 100}%` }} />
           </button>;
         })}
