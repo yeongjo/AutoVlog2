@@ -23,15 +23,15 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 중. 새 앱은 `app/`에
 ## 2차 작업 (2026-12-03)
 - 원음 검사: `late_cut_keeps_original_audio`를 오디오 시작이 늦은 소스 + 선두 무음 검사로 강화. 단 `-ss`를 `-i` 앞에 쓰는 한 필터 순서를 바꿔도 실제 렌더는 통과하므로(타임스탬프가 이미 0) 순서는 `audio_filter_resets_pts_before_resample`가 문자열로 고정한다(순서를 뒤집으면 실패 확인함).
 - 렌더 구조 변경: 컷마다 영상 조각(무음)과 정확한 길이의 PCM을 따로 만들어 각각 이어붙이고, 길이는 1/30초 단위로 맞춘다. 이전 방식(조각에 AAC 포함)은 컷 56개에서 소리가 영상보다 1.4초 길어졌다(컷당 ~23ms). 테스트 `many_cuts_keep_audio_and_video_in_sync`.
-- 알려진 ffmpeg 현상: 소스의 오디오 시작이 영상보다 0.1초 이상 늦고 컷이 그보다 앞에서 시작하면 `apad`가 멈춘다(실험으로 확인, 일반 카메라 소스는 시작 차이 ~0.01초라 해당 없음). 그런 소스는 아직 방어하지 않았다.
+- 알려진 ffmpeg 현상: 소스의 오디오 시작이 영상보다 0.1초 이상 늦고 컷이 그보다 앞에서 시작하면 `apad`가 멈춘다는 관찰이 있었다(3차에서 지금 ffmpeg로 오디오 지연 0.1~5초 × 컷 시작 0~15초를 돌려 봤으나 재현 안 됨 → 원인 미확정, 시간 제한으로 방어).
 - 편집: 되돌리기/다시하기(Ctrl+Z / Ctrl+Shift+Z, 슬라이더 드래그는 한 단계), 컷 앞·뒤 이동, 삭제.
 - 추천: 장면 전환(scdet)을 후보에 반영(경계를 가로지르면 ×0.8), "다음 추천 구간" 대체 선택, 선호 점수(±0.15 한도, 로지스틱 학습, 앱 데이터 `prefs.json`). 원본의 CLIP 임베딩 858차원 선호는 이식하지 않음(로컬 신호 4개만 사용). 분석 캐시에 버전을 넣어 점수 방식이 바뀌면 프록시는 두고 분석만 다시 한다.
 - 자막/발화: 원본 `faster_whisper_cli.py`(+HF 캐시 `Systran/faster-whisper-base`)를 외부 명령으로 호출(whisper.cpp는 이 PC에 없음). 발화 구간으로 첫 자동 선택의 시작·끝이 문장 중간에서 잘리지 않게 보호(최대 1.5초 이동), 컷별 자막 번인(`subtitles` 필터, 맑은 고딕).
 - BGM: 사용자가 고른 음악 파일, 발화 구간에서만 −75% 덕킹(0.25초 램프), 최종 믹스 2패스 loudnorm(−14 LUFS, TP ≤ −1.5), LUFS·true peak를 렌더 보고에 표시.
-- Gemma: `llama-mtmd-cli` 외부 명령 + 원본이 쓰던 `gemma-4-E2B-it-Q4_K_M.gguf`/`mmproj-BF16.gguf`를 앱 데이터 `autovlog_models`에서 찾음. **이 PC에는 모델 파일도 llama-mtmd-cli도 없어 꺼져 있음**(점수 0, 순서 영향 없음). 실제 호출 경로는 시험하지 못함(점수 파싱만 검사). Docker의 `llama-server.exe`는 있으나 모델이 없다.
+- Gemma: `llama-cli --image` 외부 명령(아래 "외부 도구 위치") + 원본이 쓰던 `gemma-4-E2B-it-Q4_K_M.gguf`/`mmproj-BF16.gguf`를 앱 데이터 `autovlog_models`에서 찾음. 모델·실행 파일이 없으면 꺼짐(점수 0, 순서 영향 없음). 3차 작업에서 설치·실제 호출 확인함.
 - 사진 선별: PhotoPick(`C:\Users\syj24\projects\photopick\src-tauri`)을 path 의존성으로 사용(코드 복사 없음, PhotoPick 저장소 수정 없음; 그쪽 작업 트리의 미커밋 변경 상태로 빌드됨). `<루트>/export/<날짜>` 또는 `<사진폴더>/export`에 사진이 있으면 그것만 사용, 없으면 dHash 중복 그룹(해밍 ≤18)별 미적 점수 최고 한 장. PhotoPick 모델(`%APPDATA%\com.autovlog.photopick\models`)이 없으면 점수 없이 전부 표시. 사진 1장당 약 1.7초(260725의 JPG 72장 → 약 2분).
 - 편집안: `bundle.json`/`edit.json`/`SKILL.md`(원본 형식) 내보내기·불러오기와 검증(알 수 없는 소스, 길이 초과, 사진 시작≠0, 다른 프로젝트 거부). 실제 Codex/Claude 호출은 하지 않음(원본 경로·이미지·대사 전달은 오너 확인 필요).
-- 박자: beat_this(MIT)를 `tools/beat_this_cli.py` 사이드카로 호출(venv `C:\tmp\beatenv` 또는 `AUTOVLOG_BEAT_PYTHON`), 컷 끝을 박(다운비트 우선)에 맞추고 영상 속 강한 소리(onset)가 박에 오도록 시작 조정(대사 중간은 건드리지 않음). 박이 불규칙한 곡은 맞춤 끄고 표시. "직접 박자 넣기": 음악 재생 + 스페이스 탭 → 탭 구간으로 BPM, 탭 평균으로 첫 박 계산, 첫 탭을 마디 첫 박으로 간주, 되돌리기(Backspace)/다시 넣기 가능. 오디오 출력 지연 보정은 없음.
+- 박자: beat_this(MIT)를 `tools/beat_this_cli.py` 사이드카로 호출(venv `%LOCALAPPDATA%\AutoVlog\beatenv` 또는 `AUTOVLOG_BEAT_PYTHON`), 컷 끝을 박(다운비트 우선)에 맞추고 영상 속 강한 소리(onset)가 박에 오도록 시작 조정(대사 중간은 건드리지 않음). 박이 불규칙한 곡은 맞춤 끄고 표시. "직접 박자 넣기": 음악 재생 + 스페이스 탭 → 탭 구간으로 BPM, 탭 평균으로 첫 박 계산, 첫 탭을 마디 첫 박으로 간주, 되돌리기(Backspace)/다시 넣기 가능. 오디오 출력 지연 보정은 없음.
 - 자동 편집 버튼: 불러오기 → 분석·발화 보호 → (BGM 박자가 있으면) 박자 맞춤 → 렌더. 개발 모드(`npm run tauri dev`)에서는 `window.__av`로 화면 없이 구동 가능(검증용).
 
 - 업로드·원본 지우기(날짜 화면 버튼 3개): 원본 main 7d23d26의 `sync.mjs`를 `app/tools/upload-sync/`로 가져와 줄임(매일 자동 실행·30일 규칙 삭제, 명령은 `photos|videos|cleanup <날짜>`, 앱이 node로 호출, 토큰·기록은 기존 `~/.autovlog-sync`). 구글포토는 `Pictures\export\<날짜>`의 JPG만, 유튜브는 `Pictures\cam\<날짜>`의 MP4만(yenjo 채널 일부공개). ARW·cam 사진은 올리지 않으며 `check.mjs`(`classify`)가 깨지면 실패한다. 할당량(403)에 걸리면 남은 영상 개수를 보여 줌. 원본 지우기는 확인 창 후, 업로드가 확인된 영상(유튜브 처리 완료)과 export 사진만 휴지통으로, 나머지는 남기고 목록으로 알림.
@@ -45,6 +45,16 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 중. 새 앱은 `app/`에
 - 화면: `docs/screens/auto_beat_report.png`(타임라인·업로드/지우기 버튼·LUFS 표시).
 - 아직 못 해본 것: 실제 귀로 듣는 박자 느낌, 탭 입력의 오디오 출력 지연 보정, Gemma 실제 호출.
 
+## 3차 작업 (2026-12-03): 남은 위험 정리
+### 외부 도구 위치 (고정: `%LOCALAPPDATA%\AutoVlog`)
+- `beatenv\` beat_this용 venv, `llama\` llama.cpp 공식 Windows 빌드(b12927 CPU), `models\` Gemma GGUF + mmproj. 앱 코드는 `ff::tools_dir()` 하나로 이 위치를 찾고, 환경 변수(`AUTOVLOG_BEAT_PYTHON`, `AUTOVLOG_LLAMA_CLI`)가 있으면 그쪽이 우선. 지워져도 아래 명령으로 다시 만든다.
+- beat_this(PowerShell 한 줄): `python -m venv $env:LOCALAPPDATA\AutoVlogeatenv; & $env:LOCALAPPDATA\AutoVlogeatenv\Scripts\pip install beat-this soundfile` (첫 실행 때 체크포인트 `final0`을 내려받음. 확인: velvet_dreams_90s.wav 박 출력 정상).
+- Gemma(원본 Flutter 앱과 같은 `unsloth/gemma-4-E2B-it-GGUF`의 `gemma-4-E2B-it-Q4_K_M.gguf` 3.1GB + `mmproj-BF16.gguf` 1.0GB, 무료·로그인 없음)는 `models\`에, 실행 파일은 `gh release download b12927 -R ggml-org/llama.cpp -p llama-b12927-bin-win-cpu-x64.zip` 후 `llama\`에 풀면 된다.
+- **`llama-mtmd-cli.exe`는 b12927에서 시작 직후 0xC0000409로 죽는다**(텍스트만 줘도, CPU·Vulkan 둘 다). 같은 zip의 `llama-cli.exe`가 `--image`/`--mmproj`를 지원해 그걸 쓰도록 `gemma.rs`를 바꿈(`-st -rea off`, 출력의 배너·에코된 프롬프트를 걷어내고 답만 파싱).
+- Gemma 확인: 260725 캐시 분석 후보 8개(영상 하나)를 실제 호출 → 0.6~0.8점으로 갈림(검사 `cargo test gemma_real -- --ignored --nocapture`, 52초). 앱의 순서식 `점수 + 0.3×장면점수`에서 기본 점수 0.33인 351–355초 구간(0.8)이 347·365초 구간(0.7)보다 앞으로 올라옴. 후보당 호출 5~6초(모델을 매번 새로 읽음). `Pictures\export°725`는 이 PC에 없음(날짜 폴더 안 사진 쪽 export만 쓰임).
+### 오디오 apad 정지
+- 현재 ffmpeg로는 재현 안 됨(위 참고). 원인 미확정이라 오디오 조각 ffmpeg에 60초 제한을 걸고(`ff::ffmpeg_timeout`), 시간이 넘으면 그 컷만 무음으로 대체. 검사 `ff::tests::stalled_ffmpeg_is_killed`(끝나지 않는 ffmpeg가 제한 시간에 죽는지).
+
 ## 한계 / 알아둘 것
 - 사진 컷은 2초 고정 기본값(슬라이더로 변경). 세로 사진은 검은 여백으로 맞춤.
 - 추천 칩은 마우스를 올리면 미리보기(컷은 그대로), 클릭하면 교체. 시작·끝 슬라이더는 한쪽이 다른 쪽을 넘으면 길이를 유지한 채 같이 움직인다.
@@ -53,4 +63,4 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 중. 새 앱은 `app/`에
 - 프록시 생성은 큰 4K 파일(3GB)에서 수 분 걸린다.
 
 ## 다음 할 일 (이번 범위 밖)
-Flutter 코드는 삭제하지 않았다. Flutter에만 있는 기능이 남아 있기 때문: 안드로이드 빌드, 스태빌라이저(흔들림 보정), 편집 세션 저장/복원(`timeline_session`), 모델 설치 화면, Gemma 로컬 분석 본체(새 앱은 외부 llama-mtmd-cli 호출만). 그 밖의 남은 일: Gemma 실제 호출 시험(모델·실행 파일 설치 필요), 소스 오디오 시작이 영상보다 크게 늦은 영상 방어(`apad` 멈춤), 탭 입력 지연 보정, beat_this 실행 환경 고정(지금은 `C:	mpeatenv` 또는 `AUTOVLOG_BEAT_PYTHON`).
+Flutter 코드는 오너 결정(2026-12-03)에 따라 편집 세션 저장/불러오기와 손떨림 보정만 새 앱으로 옮긴 뒤 삭제한다(안드로이드 앱·모델 설치 화면은 옮기지 않음). 그 밖의 남은 일: 탭 입력 지연 보정.
