@@ -117,20 +117,37 @@ fn parse_silences(log: &str, total: f64) -> Vec<(f64, f64)> {
 mod tests {
     use super::*;
 
-    /// A cut that starts late in the source must keep its original sound.
+    fn src_with_audio_offset(dir: &Path, off: &str) -> std::path::PathBuf {
+        let src = dir.join("src.mp4");
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=20", "-itsoffset", off,
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-c:a", "aac", src.to_str().unwrap()]).unwrap();
+        src
+    }
+
+    /// A cut that starts late in a source whose audio starts a bit after the video must keep its sound from the first frame.
     #[test]
     fn late_cut_keeps_original_audio() {
         let dir = std::env::temp_dir().join("autovlog_render_test");
         std::fs::create_dir_all(&dir).unwrap();
-        let (src, out) = (dir.join("src.mp4"), dir.join("cut.mp4"));
-        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=20",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:v", "libx264", "-c:a", "aac", src.to_str().unwrap()]).unwrap();
+        let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.mp4"));
         let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0 };
         let args = cut_args(&cut, out.to_str().unwrap());
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
-        let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "volumedetect", "-f", "null", "-"]).unwrap();
+        let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
+        assert!(!log.contains("silence_start"), "cut has silence:
+{log}");
         let mean: f64 = log.split("mean_volume: ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap();
         assert!(mean > -40.0, "late cut is silent: {mean} dB");
+    }
+
+    /// With `-ss` before `-i` the render passes either filter order (timestamps are already 0), so the
+    /// real run cannot catch a reversal; pin the order that the original Dart fix established instead.
+    #[test]
+    fn audio_filter_resets_pts_before_resample() {
+        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0 };
+        let a = cut_args(&c, "o.mp4");
+        let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
+        assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
     }
 
     #[test]
