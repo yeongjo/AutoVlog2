@@ -35,6 +35,11 @@ pub struct Report {
 
 const VF: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p";
 
+/// Drone and screen-capture clips often have no audio track; their cuts get silence instead of failing the render.
+fn has_audio_stream(path: &str) -> bool {
+    ffprobe_json(&["-select_streams", "a", "-show_entries", "stream=codec_type", path]).map(|j| j["streams"].as_array().is_some_and(|a| !a.is_empty())).unwrap_or(true)
+}
+
 /// Frame-exact duration: video and audio of a segment must end together or sync drifts over many cuts.
 pub fn quant(d: f64) -> f64 {
     ((d * 30.0).round() / 30.0).max(1.0 / 30.0)
@@ -61,11 +66,11 @@ pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>) -> Vec<String> {
 
 /// Exact-length 48 kHz stereo PCM for one cut. For video, the audio chain resets timestamps *before* aresample:
 /// otherwise a cut whose audio starts at a nonzero PTS is padded with silence or loses its sound.
-pub fn audio_args(c: &Cut, out: &str) -> Vec<String> {
+pub fn audio_args(c: &Cut, out: &str, has_audio: bool) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
-    if c.kind == "photo" {
+    if c.kind == "photo" || !has_audio {
         put(&["-f", "lavfi", "-t", &d, "-i", "anullsrc=r=48000:cl=stereo"]);
     } else {
         let af = format!("asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0,apad=whole_dur={d},atrim=duration={d}");
@@ -84,6 +89,7 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
     let cuts: Vec<Cut> = cuts.iter().map(|c| Cut { dur: quant(c.dur), ..c.clone() }).collect();
     let cuts = &cuts[..];
     let (mut list, mut alist) = (String::new(), String::new());
+    let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
     for (i, c) in cuts.iter().enumerate() {
         progress(i, cuts.len());
         let seg = work.join(format!("seg{i:03}.mp4"));
@@ -95,7 +101,8 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
         let args = cut_args(c, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()));
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
         let wav = work.join(format!("seg{i:03}.wav"));
-        ffmpeg(&audio_args(c, wav.to_str().unwrap()).iter().map(String::as_str).collect::<Vec<_>>())?;
+        let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
+        ffmpeg(&audio_args(c, wav.to_str().unwrap(), has_audio).iter().map(String::as_str).collect::<Vec<_>>())?;
         alist += &format!("file '{}'\n", wav.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
         list += &format!("file '{}'\n", seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
     }
@@ -191,7 +198,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.wav"));
         let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
-        let args = audio_args(&cut, out.to_str().unwrap());
+        let args = audio_args(&cut, out.to_str().unwrap(), true);
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
         assert!(!log.contains("silence_start"), "cut has silence:
@@ -205,7 +212,7 @@ mod tests {
     #[test]
     fn audio_filter_resets_pts_before_resample() {
         let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
-        let a = audio_args(&c, "o.wav");
+        let a = audio_args(&c, "o.wav", true);
         let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
         assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
     }
@@ -218,7 +225,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (src, img) = (src_with_audio_offset(&dir, "0.0"), dir.join("p.png"));
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red:size=64x64", "-frames:v", "1", img.to_str().unwrap()]).unwrap();
-        let mut cuts = vec![];
+        // a drone-style clip without any audio track must render as silence, not fail
+        let mute = dir.join("mute.mp4");
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6", "-c:v", "libx264", mute.to_str().unwrap()]).unwrap();
+        assert!(!has_audio_stream(mute.to_str().unwrap()) && has_audio_stream(src.to_str().unwrap()));
+        let mut cuts = vec![Cut { kind: "video".into(), path: mute.to_str().unwrap().into(), start: 1.0, dur: 2.0, subs: vec![], talk: vec![] }];
         for i in 0..14 {
             let d = 1.98 + (i % 3) as f64 * 0.04;
             cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![] });

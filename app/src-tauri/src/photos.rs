@@ -97,6 +97,26 @@ mod tests {
     }
 
     #[test]
+    fn export_folder_is_found_only_when_it_has_photos() {
+        let root = std::env::temp_dir().join("autovlog_export_test");
+        let _ = std::fs::remove_dir_all(&root);
+        let (cam, ex) = (root.join("cam/260101"), root.join("export/260101"));
+        std::fs::create_dir_all(&cam).unwrap();
+        std::fs::create_dir_all(&ex).unwrap();
+        assert_eq!(export_dir(&cam), None, "empty export folder");
+        std::fs::write(ex.join("a.txt"), "x").unwrap();
+        assert_eq!(export_dir(&cam), None, "no image in it");
+        std::fs::write(ex.join("a.JPG"), "x").unwrap();
+        assert_eq!(export_dir(&cam), Some(ex));
+        // no export folder at all, and the sibling-`export` layout
+        assert_eq!(export_dir(&root.join("cam")), None);
+        std::fs::create_dir_all(cam.join("export")).unwrap();
+        std::fs::write(cam.join("export/b.png"), "x").unwrap();
+        std::fs::remove_dir_all(root.join("export")).unwrap();
+        assert_eq!(export_dir(&cam), Some(cam.join("export")));
+    }
+
+    #[test]
     fn best_of_each_duplicate_group() {
         // 0,1 near-identical (distance 1); 2 different. Higher score wins in the group; the lone photo is kept.
         let items = vec![(q("0000000000000000", 1.0), Some(5.0)), (q("0000000000000001", 1.0), Some(6.0)), (q("ffffffffffffffff", 1.0), Some(1.0))];

@@ -15,13 +15,13 @@ pub struct Setup {
     mmproj: PathBuf,
 }
 
-/// `AUTOVLOG_LLAMA_MTMD_CLI` or PATH for the runtime; `autovlog_models` under the app data folders (this app's and the Flutter app's) for the model.
+/// `AUTOVLOG_LLAMA_MTMD_CLI` or PATH for the runtime; `autovlog_models` under the app data folders (this app's, and the Flutter app's `<CompanyName>/<ProductName>` from windows/runner/Runner.rc) for the model.
 pub fn find() -> Option<Setup> {
     let cli = std::env::var_os("AUTOVLOG_LLAMA_MTMD_CLI").map(PathBuf::from).or_else(|| {
         std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("llama-mtmd-cli.exe")).chain(std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("llama-mtmd-cli"))).find(|p| p.exists())
     })?;
     let roaming = PathBuf::from(std::env::var_os("APPDATA")?);
-    ["com.autovlog.app", "com.example.autovlog", "com.autovlog.autovlog"].iter().map(|d| roaming.join(d).join("autovlog_models"))
+    ["com.autovlog.app", "com.example/autovlog"].iter().map(|d| roaming.join(d).join("autovlog_models"))
         .find(|d| d.join(MODEL).exists() && d.join(MMPROJ).exists())
         .map(|d| Setup { cli, model: d.join(MODEL), mmproj: d.join(MMPROJ) })
 }
