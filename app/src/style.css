@@ -50,3 +50,8 @@ footer .go { margin-left: auto; }
 .icon:disabled { opacity: .35; cursor: default; }
 .check { display: flex; align-items: center; gap: 4px; color: var(--sub); }
 .icon.on { border-color: var(--acc); color: var(--acc); }
+.bpm { color: var(--sub); font-variant-numeric: tabular-nums; }
+.tap { position: fixed; inset: auto 16px 72px auto; display: flex; flex-direction: column; gap: 10px; align-items: center; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,.12); }
+.tap .pad { width: 140px; height: 140px; border-radius: 50%; border: 0; background: var(--acc); color: #fff; font-size: 32px; font-weight: 700; }
+.tap .pad:active { transform: scale(.96); }
+.tap .row { display: flex; gap: 8px; align-items: center; }

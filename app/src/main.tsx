@@ -10,7 +10,8 @@ type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: stri
 type Analysis = { proxy: string; candidates: Cand[] };
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
 type Seg = { start: number; end: number; text: string };
-type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[] };
+type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[] };
+type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number };
 
 const PHOTO_SECS = 2;
@@ -85,6 +86,37 @@ function Editor({ cut, onChange, others }: { cut: Cut; onChange: (c: Cut) => voi
   );
 }
 
+// Tap along to the music with Space; the taps replace the automatic beats.
+function TapPanel({ music, onDone, onClose }: { music: string; onDone: (b: Beats) => void; onClose: () => void }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [taps, setTaps] = useState<number[]>([]);
+  const tap = () => { const a = audio.current; if (a && !a.paused) setTaps((t) => [...t, a.currentTime]); };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) tap(); }
+      else if (e.code === 'Backspace') setTaps((t) => t.slice(0, -1));
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+  async function apply() {
+    const b = await invoke<Beats | null>('taps_to_beats', { taps, musicLen: audio.current?.duration || taps[taps.length - 1] + 30 });
+    if (b) onDone(b);
+  }
+  return (
+    <div className="tap">
+      <audio ref={audio} src={convertFileSrc(music)} controls autoPlay />
+      <button className="pad" onMouseDown={tap}>{taps.length}</button>
+      <div className="row">
+        <button className="icon" title="마지막 박 지우기 (Backspace)" disabled={!taps.length} onClick={() => setTaps((t) => t.slice(0, -1))}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
+        <button className="icon" title="다시 넣기" disabled={!taps.length} onClick={() => { setTaps([]); if (audio.current) audio.current.currentTime = 0; }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
+        <button className="go" disabled={taps.length < 4} onClick={apply}>적용</button>
+        <button className="icon" title="닫기" onClick={onClose}><Icon d="M6 6l12 12M18 6 6 18" /></button>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const [photos, setPhotos] = useState('');
   const [videos, setVideos] = useState('');
@@ -95,7 +127,22 @@ function App() {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
   const [subs, setSubs] = useState(true);
-  const [bgm, setBgm] = useState('');
+  const [bgm, setBgmRaw] = useState('');
+  const [beats, setBeats] = useState<Beats | null>(null);
+  const [tapping, setTapping] = useState(false);
+  async function setBgm(f: string) {
+    setBgmRaw(f); setBeats(null);
+    if (!f) return;
+    setBusy('박자 분석 중');
+    try { setBeats(await invoke<Beats>('analyze_beats', { music: f })); } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
+  // cut ends snap to the beats (downbeats preferred); undoable like any edit
+  async function snapToBeats() {
+    if (!beats) return;
+    const r = await invoke<[number, number][]>('beat_snap', { beats, cuts: cuts.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
+    edit(cuts.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] })));
+  }
   // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
   const past = useRef<Cut[][]>([]);
   const future = useRef<Cut[][]>([]);
@@ -146,7 +193,8 @@ function App() {
             // speech keeps the first pick from starting/ending mid-sentence; no whisper -> no speech info, cut stays
             const speech = await invoke<Seg[]>('transcribe', { path: c.path, proxy: analysis.proxy }).catch(() => [] as Seg[]);
             const [s, e] = best ? await invoke<[number, number]>('protect', { start: best.start, end: best.end, segs: speech, duration: c.duration }) : [0, 0];
-            setCuts((all) => all.map((x) => x.id === id ? { ...x, speech, ...(best && x.start === best.start && x.end === best.end ? { start: s, end: e } : {}) } : x));
+            const onsets = await invoke<number[]>('clip_onsets', { path: c.path, proxy: analysis.proxy }).catch(() => [] as number[]);
+            setCuts((all) => all.map((x) => x.id === id ? { ...x, speech, onsets, ...(best && x.start === best.start && x.end === best.end ? { start: s, end: e } : {}) } : x));
           } catch (e) { setError(`${name(c.path)}: ${e}`); }
           setBusy(`분석 ${++done}/${vids.length}`);
         }
@@ -231,6 +279,9 @@ function App() {
           </span>
         )}
         {error && <span className="err">{error}</span>}
+        {beats && <span className="bpm" title={beats.regular ? '' : '박이 불규칙해 맞춤 꺼짐'}>{beats.bpm.toFixed(0)}{beats.manual ? '·수동' : ''}{beats.regular ? '' : ' !'}</span>}
+        {bgm && <button className="icon" title="직접 박자 넣기" onClick={() => setTapping(true)}><Icon d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v4l3 2" /></button>}
+        <button className="icon" title="박자에 컷 맞추기" disabled={!beats?.regular || !cuts.length} onClick={snapToBeats}><Icon d="M3 12h4l3-8 4 16 3-8h4" /></button>
         <button className={'icon' + (bgm ? ' on' : '')} title={bgm ? `BGM: ${name(bgm)} (다시 누르면 해제)` : 'BGM 선택'} onClick={async () => {
           if (bgm) return setBgm('');
           const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
@@ -239,6 +290,7 @@ function App() {
         <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
         <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
+      {tapping && bgm && <TapPanel music={bgm} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
     </div>
   );
 }

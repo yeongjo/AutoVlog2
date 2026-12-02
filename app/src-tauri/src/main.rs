@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod analysis;
+mod beat;
 mod exchange;
 mod ff;
 mod gemma;
@@ -120,10 +121,36 @@ fn import_edit(file: String, sources: Vec<exchange::Source>) -> Result<Vec<excha
     exchange::import(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?, &sources)
 }
 
+/// Beats/downbeats of a music file (beat_this sidecar, cached).
+#[tauri::command]
+async fn analyze_beats(app: tauri::AppHandle, music: String) -> Result<beat::Beats, String> {
+    // the webview plays the music while the user taps along
+    app.asset_protocol_scope().allow_file(&music).map_err(|e| e.to_string())?;
+    let cache = data_dir(&app)?.join("cache");
+    tauri::async_runtime::spawn_blocking(move || beat::analyze(&music, &analysis::cache_key(&music), &cache)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn taps_to_beats(taps: Vec<f64>, music_len: f64) -> Option<beat::Beats> {
+    beat::from_taps(&taps, music_len)
+}
+
+/// Strong sounds of a video, strongest first (empty when the clip has no usable audio).
+#[tauri::command]
+async fn clip_onsets(app: tauri::AppHandle, path: String, proxy: String) -> Result<Vec<f64>, String> {
+    let cache = data_dir(&app)?.join("cache");
+    tauri::async_runtime::spawn_blocking(move || beat::clip_onsets(&proxy, &analysis::cache_key(&path), &cache)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats) -> Vec<(f64, f64)> {
+    beat::snap(&cuts, &beats)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit])
+        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

@@ -28,3 +28,10 @@ fn tail(s: &str) -> String {
     let t: Vec<&str> = s.lines().rev().take(4).collect();
     t.into_iter().rev().collect::<Vec<_>>().join(" | ")
 }
+
+/// Mono 16 kHz signed 16-bit little-endian samples of a file's audio (for onset detection).
+pub fn ffmpeg_pcm(path: &str) -> Result<Vec<u8>, String> {
+    let a: Vec<String> = ["-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"].iter().map(|s| s.to_string()).collect();
+    let o = cmd("ffmpeg", &a)?;
+    if o.status.success() { Ok(o.stdout) } else { Err(format!("ffmpeg 실패: {}", tail(&String::from_utf8_lossy(&o.stderr)))) }
+}
