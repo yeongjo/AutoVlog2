@@ -130,6 +130,15 @@ function App() {
   const [bgm, setBgmRaw] = useState('');
   const [beats, setBeats] = useState<Beats | null>(null);
   const [tapping, setTapping] = useState(false);
+  // 자동 편집: load -> (beats ready) snap -> render, each step after the previous state has landed
+  const [pending, setPending] = useState<'' | 'snap' | 'render'>('');
+  useEffect(() => {
+    if (!pending || busy) return;
+    (async () => {
+      if (pending === 'snap') { if (beats?.regular) await snapToBeats(); setPending('render'); }
+      else { setPending(''); await render(); }
+    })();
+  }, [pending, busy]);
   async function setBgm(f: string) {
     setBgmRaw(f); setBeats(null);
     if (!f) return;
@@ -172,10 +181,10 @@ function App() {
 
   useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
 
-  async function load() {
+  async function load(p = photos, v = videos) {
     setError(''); setReport(null); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
-      const media = await invoke<Media[]>('scan', { photos, videos });
+      const media = await invoke<Media[]>('scan', { photos: p, videos: v });
       const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
       setCuts(list);
       const vids = list.filter((c) => c.kind === 'video');
@@ -229,6 +238,9 @@ function App() {
     } catch (e) { setError(String(e)); }
   }
 
+  async function auto(p = photos, v = videos) { await load(p, v); setPending('snap'); }
+  if (import.meta.env.DEV) (window as any).__av = { setPhotos, setVideos, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
@@ -246,7 +258,8 @@ function App() {
       <header>
         <PathInput label="사진" value={photos} onChange={setPhotos} />
         <PathInput label="영상" value={videos} onChange={setVideos} />
-        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={load}>불러오기</button>
+        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => load()}>불러오기</button>
+        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => auto()}>자동 편집</button>
         <span className="status">{busy}</span>
         <span className="tools">
           <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
