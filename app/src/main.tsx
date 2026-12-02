@@ -12,7 +12,7 @@ type Analysis = { proxy: string; candidates: Cand[] };
 type Seg = { start: number; end: number; text: string };
 type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[] };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean };
-type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number };
+type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number };
 
 const PHOTO_SECS = 2;
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -127,6 +127,7 @@ function App() {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
   const [subs, setSubs] = useState(true);
+  const [stab, setStab] = useState(false);
   // 날짜 화면의 업로드/지우기: the day is the folder name (260725) of the video (cam) or photo folder
   const day = name((videos || photos).replace(/[\/]+$/, '')) ?? '';
   const [sync, setSync] = useState<Record<string, any> | null>(null);
@@ -247,13 +248,29 @@ function App() {
     } catch (e) { setError(String(e)); }
   }
 
+  // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
+  useEffect(() => {
+    if (!cuts.length) return;
+    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ photos, videos, bgm, subs, stab, cuts }) }).catch(() => {}); }, 1000);
+    return () => clearTimeout(t);
+  }, [cuts, photos, videos, bgm, subs, stab]);
+  async function restore() {
+    const j = await invoke<string | null>('load_session');
+    if (!j) { setError('저장된 편집이 없습니다'); return; }
+    const d = JSON.parse(j);
+    setError(''); setReport(null); past.current = []; future.current = [];
+    setPhotos(d.photos ?? ''); setVideos(d.videos ?? ''); setSubs(d.subs ?? true); setStab(d.stab ?? false);
+    setCuts(d.cuts); setSel(0);
+    if (d.bgm) await setBgm(d.bgm);
+  }
+
   async function auto(p = photos, v = videos) { await load(p, v); setPending('snap'); }
-  if (import.meta.env.DEV) (window as any).__av = { setPhotos, setVideos, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  if (import.meta.env.DEV) (window as any).__av = { restore, setStab, setPhotos, setVideos, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { bgm, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { bgm, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { setError(String(e)); }
     setBusy(''); setProg(null);
   }
@@ -276,6 +293,7 @@ function App() {
           <button className="txt danger" disabled={!!busy || !day} onClick={() => runSync('cleanup')}>원본 지우기</button>
         </span>}
         <span className="tools">
+          <button className="icon" title="저장된 편집 이어서 하기" disabled={!!busy} onClick={() => restore().catch((e) => setError(String(e)))}><Icon d="M3 12a9 9 0 1 0 3-6.7M3 3v6h6M12 7v5l3 2" /></button>
           <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
           <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
           <button className="icon" title="앞으로" disabled={sel < 1} onClick={() => move(-1)}><Icon d="m15 18-6-6 6-6" /></button>
@@ -310,7 +328,7 @@ function App() {
         {prog && <progress value={prog[0]} max={prog[1]} />}
         {report && (
           <span className="report">
-            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}
+            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}{report.stabilized ? ` · 보정 ${report.stabilized}컷` : ''}
             <code title={report.out}>{name(report.out)}</code>
           </span>
         )}
@@ -323,6 +341,7 @@ function App() {
           const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
           if (typeof f === 'string') setBgm(f);
         }}><Icon d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></button>
+        <label className="check" title="영상 컷의 손떨림을 줄입니다(렌더가 느려짐)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
         <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
         <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>

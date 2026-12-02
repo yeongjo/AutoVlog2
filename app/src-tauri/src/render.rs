@@ -15,6 +15,9 @@ pub struct Cut {
     /// spoken spans (relative to the cut start); BGM ducks under them
     #[serde(default)]
     pub talk: Vec<(f64, f64)>,
+    /// remove hand shake (vidstab) from this cut
+    #[serde(default)]
+    pub stabilize: bool,
 }
 
 #[derive(Serialize)]
@@ -31,6 +34,8 @@ pub struct Report {
     /// integrated loudness (LUFS) and true peak (dBTP) of the final file
     pub lufs: f64,
     pub true_peak: f64,
+    /// cuts that went through hand-shake removal
+    pub stabilized: usize,
 }
 
 const VF: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p";
@@ -46,22 +51,33 @@ pub fn quant(d: f64) -> f64 {
 }
 
 /// Video-only segment for one cut (audio is cut separately as exact PCM, see `audio_args`).
-pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>) -> Vec<String> {
+pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>, stab: Option<&str>) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
     if c.kind == "photo" {
         put(&["-loop", "1", "-framerate", "30", "-t", &d, "-i", &c.path, "-vf", VF]);
     } else {
+        let base = stab.map_or(VF.to_string(), |t| format!("{VF},{t}"));
         let vf = match srt {
             // ffmpeg filter escaping: forward slashes, and the drive colon needs a backslash
-            Some(p) => format!("{VF},subtitles='{}':force_style='FontName=Malgun Gothic,FontSize=14,Outline=2'", p.replace('\\', "/").replace(':', "\\:")),
-            None => VF.to_string(),
+            Some(p) => format!("{base},subtitles='{}':force_style='FontName=Malgun Gothic,FontSize=14,Outline=2'", p.replace('\\', "/").replace(':', "\\:")),
+            None => base,
         };
         put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf]);
     }
     put(&["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-t", &d, out]);
     a
+}
+
+/// Hand-shake removal for one video cut, ported from the Flutter app's vidstab path (smoothing 0.5 -> 50 frames, optimal zoom).
+/// Pass 1 runs on the same frames pass 2 will see (the cut's range after `VF`), so the transforms line up. None when detection fails.
+fn stabilize_filter(c: &Cut, work: &Path, i: usize) -> Option<String> {
+    let trf = work.join(format!("seg{i:03}.trf")).to_string_lossy().replace('\\', "/").replace(':', "\\:");
+    let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
+    let vf = format!("{VF},vidstabdetect=shakiness=10:accuracy=15:result='{trf}'");
+    ffmpeg(&["-y", "-v", "error", "-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf, "-an", "-f", "null", "-"]).ok()?;
+    Some(format!("vidstabtransform=input='{trf}':smoothing=50:optzoom=2,unsharp=5:5:0.8:3:3:0.4"))
 }
 
 /// Exact-length 48 kHz stereo PCM for one cut. For video, the audio chain resets timestamps *before* aresample:
@@ -89,6 +105,7 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
     let cuts: Vec<Cut> = cuts.iter().map(|c| Cut { dur: quant(c.dur), ..c.clone() }).collect();
     let cuts = &cuts[..];
     let (mut list, mut alist) = (String::new(), String::new());
+    let mut stabilized = 0;
     let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
     for (i, c) in cuts.iter().enumerate() {
         progress(i, cuts.len());
@@ -98,7 +115,9 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
         if has_subs {
             std::fs::write(&srt, to_srt(&c.subs)).map_err(|e| e.to_string())?;
         }
-        let args = cut_args(c, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()));
+        let stab = (c.stabilize && c.kind == "video").then(|| stabilize_filter(c, work, i)).flatten();
+        stabilized += stab.is_some() as usize;
+        let args = cut_args(c, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref());
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
         let wav = work.join(format!("seg{i:03}.wav"));
         let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
@@ -130,7 +149,7 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
     }
     crate::mix::finalize(&joined, &joined_wav, bgm, &crate::mix::merge(spans), t, work, o)?;
     let _ = std::fs::remove_dir_all(work);
-    check(cuts, o)
+    check(cuts, o).map(|r| Report { stabilized, ..r })
 }
 
 fn to_srt(subs: &[crate::speech::Seg]) -> String {
@@ -166,7 +185,7 @@ fn check(cuts: &[Cut], out: &str) -> Result<Report, String> {
     }
     let unexpected = silences.iter().filter(|s| !photos.iter().any(|p| s.0 >= p.0 - 0.3 && s.1 <= p.1 + 0.3)).count();
     let loud = crate::mix::measure(out)?;
-    Ok(Report { lufs: loud.lufs, true_peak: loud.true_peak, out: out.into(), duration, expected: cuts.iter().map(|c| c.dur).sum(), decode_ok, decode_error, silences, unexpected_silences: unexpected })
+    Ok(Report { lufs: loud.lufs, true_peak: loud.true_peak, out: out.into(), duration, expected: cuts.iter().map(|c| c.dur).sum(), decode_ok, decode_error, silences, unexpected_silences: unexpected, stabilized: 0 })
 }
 
 fn parse_silences(log: &str, total: f64) -> Vec<(f64, f64)> {
@@ -202,7 +221,7 @@ mod tests {
         let dir = std::env::temp_dir().join("autovlog_render_test");
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.wav"));
-        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
+        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false };
         let args = audio_args(&cut, out.to_str().unwrap(), true);
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
@@ -216,7 +235,7 @@ mod tests {
     /// real run cannot catch a reversal; pin the order that the original Dart fix established instead.
     #[test]
     fn audio_filter_resets_pts_before_resample() {
-        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![] };
+        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false };
         let a = audio_args(&c, "o.wav", true);
         let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
         assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
@@ -234,11 +253,11 @@ mod tests {
         let mute = dir.join("mute.mp4");
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6", "-c:v", "libx264", mute.to_str().unwrap()]).unwrap();
         assert!(!has_audio_stream(mute.to_str().unwrap()) && has_audio_stream(src.to_str().unwrap()));
-        let mut cuts = vec![Cut { kind: "video".into(), path: mute.to_str().unwrap().into(), start: 1.0, dur: 2.0, subs: vec![], talk: vec![] }];
+        let mut cuts = vec![Cut { kind: "video".into(), path: mute.to_str().unwrap().into(), start: 1.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: false }];
         for i in 0..14 {
             let d = 1.98 + (i % 3) as f64 * 0.04;
-            cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![] });
-            cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![] });
+            cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![], stabilize: false });
+            cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![], stabilize: false });
         }
         let out = dir.join("o.mp4");
         let r = render(&cuts, None, &out, &dir.join("work"), |_, _| {}).unwrap();
@@ -262,5 +281,26 @@ mod tests {
     fn silence_parse() {
         let log = "[silencedetect] silence_start: 1.5\n[silencedetect] silence_end: 3.5 | silence_duration: 2\n[silencedetect] silence_start: 9";
         assert_eq!(parse_silences(log, 10.0), vec![(1.5, 3.5), (9.0, 10.0)]);
+    }
+
+    /// A static scene filmed with a shaking camera: stabilizing the cut must lower the frame-to-frame change.
+    #[test]
+    fn stabilize_reduces_shake() {
+        let dir = std::env::temp_dir().join("autovlog_stab_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("shaky.mp4");
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=1280x720:rate=30:duration=5", "-vf", "crop=1100:620:'90+60*sin(n*2.3)':'50+35*sin(n*3.1+1)'", "-c:v", "libx264", src.to_str().unwrap()]).unwrap();
+        let motion = |stab: bool| {
+            let out = dir.join(format!("o{stab}.mp4"));
+            let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.5, dur: 3.0, subs: vec![], talk: vec![], stabilize: stab };
+            let r = render(&[cut], None, &out, &dir.join(format!("work{stab}")), |_, _| {}).unwrap();
+            assert_eq!(r.stabilized, stab as usize);
+            let (log, _) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vf", "tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
+            let v: Vec<f64> = log.lines().filter_map(|l| l.split("YAVG=").nth(1)?.trim().parse().ok()).collect();
+            v.iter().sum::<f64>() / v.len() as f64
+        };
+        let (plain, stab) = (motion(false), motion(true));
+        assert!(stab < plain * 0.6, "frame difference plain {plain:.2} vs stabilized {stab:.2}");
     }
 }

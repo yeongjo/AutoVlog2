@@ -41,7 +41,7 @@ pub fn measure(path: &str) -> Result<Loud, String> {
     let (_, log) = ffmpeg(&["-nostats", "-i", path, "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"])?;
     // the final "Summary" block holds the integrated loudness (I:) and true peak (Peak:)
     let sum = log.rsplit("Summary:").next().unwrap_or("");
-    let num = |k: &str| sum.split(k).nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse::<f64>().ok());
+    let num = |k: &str| sum.split(k).nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse::<f64>().ok()).map(|v| v.max(-99.0)); // pure silence reads -inf, which JSON cannot carry
     match (num("I:"), num("Peak:")) {
         (Some(lufs), Some(true_peak)) => Ok(Loud { lufs, true_peak }),
         _ => Err("라우드니스 측정 실패".into()),
@@ -79,10 +79,11 @@ pub fn finalize(joined: &Path, joined_audio: &Path, bgm: Option<&str>, spans: &[
     let (_, log) = ffmpeg(&["-nostats", "-i", m, "-af", &format!("loudnorm={ln}:print_format=json"), "-f", "null", "-"])?;
     let json = loudnorm_stats(&log)?;
     let g = |k: &str| json[k].as_str().unwrap_or("0").to_string();
-    let af = format!(
+    // an all-silent mix measures -inf, which loudnorm rejects: nothing to normalize then
+    let af = if g("input_i").parse::<f64>().is_ok_and(f64::is_finite) { format!(
         "loudnorm={ln}:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear=true",
         g("input_i"), g("input_tp"), g("input_lra"), g("input_thresh"), g("target_offset")
-    );
+    ) } else { "anull".to_string() };
     ffmpeg(&["-y", "-v", "error", "-i", j, "-i", m, "-map", "0:v", "-map", "1:a", "-t", &format!("{duration:.3}"), "-c:v", "copy", "-af", &af, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out])?;
     Ok(())
 }

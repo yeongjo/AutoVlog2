@@ -9,6 +9,7 @@ mod mix;
 mod photos;
 mod render;
 mod selector;
+mod session;
 mod speech;
 
 use std::path::PathBuf;
@@ -121,6 +122,18 @@ fn import_edit(file: String, sources: Vec<exchange::Source>) -> Result<Vec<excha
     exchange::import(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?, &sources)
 }
 
+/// Edit session (folders, BGM, cuts with their analysis) as one JSON text, autosaved by the screen.
+#[tauri::command]
+fn save_session(app: tauri::AppHandle, json: String) -> Result<(), String> {
+    session::save(&data_dir(&app)?.join("session.json"), &json)
+}
+
+/// The saved session, minus cuts whose source file is gone; None when there is none.
+#[tauri::command]
+fn load_session(app: tauri::AppHandle) -> Option<String> {
+    session::load(&data_dir(&app).ok()?.join("session.json"))
+}
+
 /// Beats/downbeats of a music file (beat_this sidecar, cached).
 #[tauri::command]
 async fn analyze_beats(app: tauri::AppHandle, music: String) -> Result<beat::Beats, String> {
@@ -171,7 +184,7 @@ async fn sync(what: String, day: String) -> Result<serde_json::Value, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync])
+        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
