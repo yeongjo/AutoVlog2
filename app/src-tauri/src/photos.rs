@@ -1,8 +1,8 @@
 //! Photo choice, reusing PhotoPick's analysis (quality + dHash + CLIP aesthetic score) as a path dependency.
 //! 1) A day with an export folder (`<root>/export/<day>`, or `<photos>/export`) uses exactly those photos.
 //! 2) Otherwise near-duplicates are grouped by dHash and the best photo of each group is picked.
-//! Without the PhotoPick models every photo stays, unscored.
-use photopick::analysis::{self, Models, Quality};
+//! Without the CLIP models (see clip.rs) every photo stays, unscored.
+use photopick::analysis::{self, Quality};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -26,12 +26,6 @@ pub fn export_dir(photos: &Path) -> Option<PathBuf> {
 
 fn is_image(p: &Path) -> bool {
     matches!(p.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref(), Some("jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff"))
-}
-
-/// PhotoPick's model files (its app-data folder); `None` -> no scores.
-fn models() -> Option<Models> {
-    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("com.autovlog.photopick/models");
-    Models::load(&dir.join("onnxruntime.dll"), &dir.join("clip_visual.onnx"), &dir.join("aesthetic_mlp.onnx")).ok()
 }
 
 fn similar(a: &Quality, b: &Quality) -> bool {
@@ -67,17 +61,19 @@ pub fn select(photos_dir: &str, paths: &[String]) -> Vec<Pick> {
         return v.into_iter().map(|path| Pick { path, score: None, pick: true }).collect();
     }
     // no model -> no scores, so nothing can be ranked: show every photo
-    let Some(mut m) = models() else {
+    let scored = crate::clip::with(|m| {
+        paths
+            .iter()
+            .map(|p| {
+                let Ok(img) = analysis::decode(Path::new(p)) else { return (None, None) };
+                let score = m.infer(&img).ok().map(|(_, s)| s);
+                (Some(analysis::quality(&img)), score)
+            })
+            .collect::<Vec<(Option<Quality>, Option<f32>)>>()
+    });
+    let Some(items) = scored else {
         return paths.iter().map(|p| Pick { path: p.clone(), score: None, pick: true }).collect();
     };
-    let items: Vec<(Option<Quality>, Option<f32>)> = paths
-        .iter()
-        .map(|p| {
-            let Ok(img) = analysis::decode(Path::new(p)) else { return (None, None) };
-            let score = m.infer(&img).ok().map(|(_, s)| s);
-            (Some(analysis::quality(&img)), score)
-        })
-        .collect();
     // photos that fail to decode stay in (unscored) rather than silently vanishing
     let ok: Vec<usize> = (0..items.len()).filter(|i| items[*i].0.is_some()).collect();
     let chosen = choose(&ok.iter().map(|i| (items[*i].0.clone().unwrap(), items[*i].1)).collect::<Vec<_>>());

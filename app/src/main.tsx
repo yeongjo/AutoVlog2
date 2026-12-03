@@ -5,16 +5,27 @@ import { listen } from '@tauri-apps/api/event';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
 
-type Cand = { start: number; end: number; score: number; audio: number; motion: number };
+type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
 type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
-type Analysis = { proxy: string; candidates: Cand[] };
+type Analysis = { proxy: string; candidates: Cand[]; shake?: number[]; gyro?: boolean };
+type Evaluation = { verdict: 'passed' | 'failed' | 'insufficient'; message: string; training_count: number; holdout_count: number; baseline_accuracy: number | null; candidate_accuracy: number | null; baseline_loss: number | null; candidate_loss: number | null };
+type Taste = { liked: number; disliked: number; version: number; can_rollback: boolean; evaluation: Evaluation | null };
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
 type Seg = { start: number; end: number; text: string };
 type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[] };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean };
-type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number };
+type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
 const PHOTO_SECS = 2;
+// hand-shake at or above this gets stabilized (same threshold as the backend's shake::THRESHOLD)
+const SHAKY = 0.35;
+const shakeOf = (c: { kind: string; start: number; end: number; analysis?: Analysis }) => {
+  const b = c.analysis?.shake?.slice(Math.floor(c.start), Math.ceil(c.end)) ?? [];
+  return c.kind === 'video' && b.length ? b.reduce((x, y) => x + y, 0) / b.length : 0;
+};
+const WAVE = 'M2 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0';
+const UP = 'M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9z';
+const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9z';
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const name = (p: string) => p.split(/[\\/]/).pop();
 
@@ -35,13 +46,14 @@ function PathInput({ label, value, onChange }: { label: string; value: string; o
 }
 
 // Plays [start,end) of the proxy on loop; the range slider edits it.
-function Editor({ cut, onChange, others }: { cut: Cut; onChange: (c: Cut) => void; others: [number, number][] }) {
+function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut; onChange: (c: Cut) => void; onSplit: (at: number) => void; others: [number, number][]; answer?: boolean; onAnswer: (liked: boolean) => void }) {
   const v = useRef<HTMLVideoElement>(null);
   const a = cut.analysis;
   const max = cut.duration;
   // hovering a recommendation previews it without touching the cut; clicking applies it
   const [preview, setPreview] = useState<Cand | null>(null);
   const span = preview ?? cut;
+  const aes = a?.candidates.find((c) => Math.abs(c.start - cut.start) < 0.05)?.aesthetic ?? 0;
   useEffect(() => { setPreview(null); }, [cut.id]);
   useEffect(() => { if (v.current) { v.current.currentTime = span.start; v.current.play().catch(() => {}); } }, [cut.id, span.start, span.end]);
   if (cut.kind === 'photo') {
@@ -71,16 +83,23 @@ function Editor({ cut, onChange, others }: { cut: Cut; onChange: (c: Cut) => voi
       <div className="times"><b>{fmt(cut.start)}</b><span>{(cut.end - cut.start).toFixed(1)}초</span><b>{fmt(cut.end)}</b></div>
       <div className="chips">
         <button className="chip" title="다음 추천 구간" disabled={!a} onClick={async () => {
-          const r = await invoke<Cand | null>('replacement', { cands: a!.candidates, taken: [[cut.start, cut.end], ...others] });
+          const r = await invoke<Cand | null>('replacement', { path: cut.path, takenAt: cut.taken_at, cands: a!.candidates, taken: [[cut.start, cut.end], ...others] });
           if (r) onChange({ ...cut, start: r.start, end: r.end });
         }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
         {a?.candidates.map((c, i) => {
           const on = Math.abs(c.start - cut.start) < 0.05 && Math.abs(c.end - cut.end) < 0.05;
-          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => { invoke('feedback', { chosen: c, rejected: { start: cut.start, end: cut.end, score: 0, audio: 0, motion: 0 } }).catch(() => {}); onChange({ ...cut, start: c.start, end: c.end }); }}
+          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => onChange({ ...cut, start: c.start, end: c.end })}
             onMouseEnter={() => setPreview(c)} onMouseLeave={() => setPreview(null)} onFocus={() => setPreview(c)} onBlur={() => setPreview(null)}>
             <b>{i + 1}</b><span>{fmt(c.start)}</span><em style={{ width: `${c.score * 100}%` }} />
           </button>;
         })}
+      </div>
+      <div className="taste">
+        <button className="chip" title="재생 위치에서 나누기" disabled={!a} onClick={() => { if (v.current) onSplit(v.current.currentTime); }}>나누기</button>
+        <button className={'icon' + (answer === true ? ' on' : '')} title="취향에 맞음" disabled={!a} onClick={() => onAnswer(true)}><Icon d={UP} /></button>
+        <button className={'icon' + (answer === false ? ' on' : '')} title="취향에 안 맞음" disabled={!a} onClick={() => onAnswer(false)}><Icon d={DOWN} /></button>
+        {aes > 0 && <span title="CLIP 미적 점수 (이 구간 가운데 프레임)">미적 {Math.round(aes * 100)}</span>}
+        {shakeOf(cut) >= SHAKY && <span className="shaky" title={a?.gyro ? '흔들림 · Gyroflow로 보정' : '흔들림 · vidstab으로 보정'}><Icon d={WAVE} /></span>}
       </div>
     </div>
   );
@@ -117,6 +136,35 @@ function TapPanel({ music, onDone, onClose }: { music: string; onDone: (b: Beats
   );
 }
 
+// 취향 학습 상태: 응답 수, 모델 버전, 마지막 평가, 승인·복원·초기화
+function TastePanel({ t, run, onClose }: { t: Taste; run: (cmd: string) => void; onClose: () => void }) {
+  const e = t.evaluation;
+  const pct = (x: number | null) => (x == null ? '-' : `${Math.round(x * 100)}%`);
+  const loss = (x: number | null) => (x == null ? '-' : x.toFixed(2));
+  return (
+    <div className="tastepanel">
+      <div className="row">
+        <span className="count"><Icon d={UP} />{t.liked}</span>
+        <span className="count"><Icon d={DOWN} />{t.disliked}</span>
+        <b title="적용 중인 모델 버전">{t.version ? `v${t.version}` : '모델 없음'}</b>
+        <button className="icon" title="닫기" onClick={onClose}><Icon d="M6 6l12 12M18 6 6 18" /></button>
+      </div>
+      {e && (
+        <div className={'eval ' + e.verdict}>
+          {e.verdict !== 'insufficient' && <span>정확도 {pct(e.baseline_accuracy)} → {pct(e.candidate_accuracy)} · 손실 {loss(e.baseline_loss)} → {loss(e.candidate_loss)}</span>}
+          <span>{e.message}</span>
+        </div>
+      )}
+      <div className="row">
+        <button className="txt" onClick={() => run('taste_evaluate')}>평가</button>
+        <button className="go" disabled={e?.verdict !== 'passed'} onClick={() => run('taste_approve')}>승인</button>
+        <button className="txt" disabled={!t.can_rollback} onClick={() => run('taste_rollback')}>이전 모델</button>
+        <button className="txt danger" onClick={() => run('taste_reset')}>초기화</button>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const [photos, setPhotos] = useState('');
   const [videos, setVideos] = useState('');
@@ -128,6 +176,21 @@ function App() {
   const [error, setError] = useState('');
   const [subs, setSubs] = useState(true);
   const [stab, setStab] = useState(false);
+  // 취향: 👍/👎로 응답한 구간(이 화면에서만 표시), 모델 상태, 패널
+  const [answers, setAnswers] = useState<Record<string, boolean>>({});
+  const [taste, setTaste] = useState<Taste | null>(null);
+  const [tasteOpen, setTasteOpen] = useState(false);
+  const spanKey = (c: Cut) => `${c.path}|${c.start.toFixed(3)}|${c.end.toFixed(3)}`;
+  useEffect(() => { invoke<Taste>('taste_status').then(setTaste).catch(() => {}); }, []);
+  async function answer(liked: boolean) {
+    const c = cuts[sel];
+    try { setTaste(await invoke<Taste>('taste_answer', { path: c.path, takenAt: c.taken_at, start: c.start, end: c.end, liked })); setAnswers((a) => ({ ...a, [spanKey(c)]: liked })); }
+    catch (e) { setError(String(e)); }
+  }
+  async function runTaste(cmd: string) {
+    if (cmd === 'taste_reset' && !(await ask('취향 응답, 모델, 이전 모델을 모두 지웁니다. 원본과 저장한 컷은 그대로입니다.', { title: '취향 초기화', kind: 'warning' }))) return;
+    try { setError(''); setTaste(await invoke<Taste>(cmd)); if (cmd === 'taste_reset') setAnswers({}); } catch (e) { setError(String(e)); }
+  }
   // 날짜 화면의 업로드/지우기: the day is the folder name (260725) of the video (cam) or photo folder
   const day = name((videos || photos).replace(/[\/]+$/, '')) ?? '';
   const [sync, setSync] = useState<Record<string, any> | null>(null);
@@ -179,11 +242,18 @@ function App() {
   const redo = () => { const f = future.current.pop(); if (f) { past.current.push(cutsRef.current); last.current.key = ''; setCuts(f); } };
   const move = (d: number) => { const j = sel + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[sel], n[j]] = [n[j], n[sel]]; edit(n); setSel(j); };
   const remove = () => { if (!cuts.length) return; edit(cuts.filter((_, i) => i !== sel)); setSel((s) => Math.max(0, Math.min(s, cuts.length - 2))); };
+  const split = (at: number) => {
+    const c = cuts[sel];
+    if (!c || !(at - c.start >= 0.25 && c.end - at >= 0.25)) return;
+    edit([...cuts.slice(0, sel), { ...c, end: at }, { ...c, id: crypto.randomUUID(), start: at }, ...cuts.slice(sel + 1)]);
+    setSel(sel + 1);
+  };
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
-      e.preventDefault(); e.shiftKey ? redo() : undo();
+      const key = e.key.toLowerCase();
+      if (!(e.ctrlKey || e.metaKey) || (key !== 'z' && key !== 'y')) return;
+      e.preventDefault(); key === 'y' || e.shiftKey ? redo() : undo();
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
@@ -206,7 +276,7 @@ function App() {
         for (let c = queue.shift(); c; c = queue.shift()) {
           const id = c.id;
           try {
-            const analysis = await invoke<Analysis>('analyze', { path: c.path, duration: c.duration });
+            const analysis = await invoke<Analysis>('analyze', { path: c.path, duration: c.duration, takenAt: c.taken_at });
             const best = analysis.candidates[0];
             setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best ? { start: best.start, end: best.end } : {}) } : x));
             // speech keeps the first pick from starting/ending mid-sentence; no whisper -> no speech info, cut stays
@@ -265,12 +335,12 @@ function App() {
   }
 
   async function auto(p = photos, v = videos) { await load(p, v); setPending('snap'); }
-  if (import.meta.env.DEV) (window as any).__av = { restore, setStab, setPhotos, setVideos, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setPhotos, setVideos, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { bgm, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { bgm, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { setError(String(e)); }
     setBusy(''); setProg(null);
   }
@@ -298,6 +368,7 @@ function App() {
           <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
           <button className="icon" title="앞으로" disabled={sel < 1} onClick={() => move(-1)}><Icon d="m15 18-6-6 6-6" /></button>
           <button className="icon" title="뒤로" disabled={sel >= cuts.length - 1} onClick={() => move(1)}><Icon d="m9 18 6-6-6-6" /></button>
+          <button className={'icon' + (tasteOpen ? ' on' : '')} title="취향 학습" onClick={() => setTasteOpen((o) => !o)}><Icon d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z" /></button>
           <button className="icon" title="편집안 내보내기 (Codex/Claude)" disabled={!cuts.length} onClick={exportEdit}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" /></button>
           <button className="icon" title="편집안 불러오기" disabled={!cuts.length} onClick={importEdit}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" /></button>
           <button className="icon" title="삭제" disabled={!cuts.length} onClick={remove}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
@@ -308,11 +379,11 @@ function App() {
           {cuts.map((c, i) => (
             <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '')} onClick={() => setSel(i)}>
               {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}</div>}
-              <span className="meta"><b>{i + 1}</b>{c.taken_at.slice(11, 16)}<em>{(c.end - c.start).toFixed(1)}s</em></span>
+              <span className="meta"><b>{i + 1}</b>{c.taken_at.slice(11, 16)}{shakeOf(c) >= SHAKY && <i className="shaky" title="흔들림"><Icon d={WAVE} /></i>}<em>{(c.end - c.start).toFixed(1)}s</em></span>
             </div>
           ))}
         </section>
-        <section className="panel">{cur ? <Editor cut={cur} onChange={update} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
+        <section className="panel">{cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>
       {sync && (
         <div className="sync" onClick={() => setSync(null)}>
@@ -328,7 +399,7 @@ function App() {
         {prog && <progress value={prog[0]} max={prog[1]} />}
         {report && (
           <span className="report">
-            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}{report.stabilized ? ` · 보정 ${report.stabilized}컷` : ''}
+            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}{report.stabilized ? ` · 보정 ${report.stabilized}컷${report.gyroflow ? ` (자이로 ${report.gyroflow})` : ''}` : ''}
             <code title={report.out}>{name(report.out)}</code>
           </span>
         )}
@@ -341,10 +412,11 @@ function App() {
           const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
           if (typeof f === 'string') setBgm(f);
         }}><Icon d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></button>
-        <label className="check" title="영상 컷의 손떨림을 줄입니다(렌더가 느려짐)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
+        <label className="check" title="흔들린 컷만 보정합니다 (자이로가 있으면 Gyroflow, 없으면 vidstab)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
         <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
         <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
+      {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
       {tapping && bgm && <TapPanel music={bgm} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
     </div>
   );

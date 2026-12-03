@@ -18,6 +18,12 @@ pub struct Candidate {
     /// Gemma scene score 0..1 (0 when Gemma is off)
     #[serde(default)]
     pub desc: f64,
+    /// CLIP aesthetic score of the span's middle frame, 0..1 (0 when the CLIP model is off)
+    #[serde(default)]
+    pub aesthetic: f64,
+    /// mean hand-shake 0..1 over the span
+    #[serde(default)]
+    pub shake: f64,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -27,12 +33,37 @@ pub struct Analysis {
     /// scene-cut times (s) from scdet; candidates avoid straddling them
     #[serde(default)]
     pub cuts: Vec<f64>,
+    /// per-second loudness / motion / hand-shake (0..1), for scoring any span the user picks
+    #[serde(default)]
+    pub audio: Vec<f64>,
+    #[serde(default)]
+    pub motion: Vec<f64>,
+    #[serde(default)]
+    pub shake: Vec<f64>,
+    /// the video has a gyro track (Gyroflow can stabilize it)
+    #[serde(default)]
+    pub gyro: bool,
     /// bump when scoring changes so old caches are recomputed
     #[serde(default)]
     pub version: u32,
 }
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 4;
+
+/// Per-second bins as a dense list.
+fn dense(m: &BTreeMap<usize, f64>, secs: usize) -> Vec<f64> {
+    (0..secs).map(|s| m.get(&s).copied().unwrap_or(0.0)).collect()
+}
+
+/// Mean of a per-second list over [start, end).
+pub fn span_mean(b: &[f64], start: f64, end: f64) -> f64 {
+    crate::shake::mean(b, start, end)
+}
+
+/// The cached analysis of a video, if any (even an older version: its bins and proxy are still usable).
+pub fn cached(path: &str, cache: &Path) -> Option<Analysis> {
+    std::fs::read_to_string(cache.join(format!("{}.json", cache_key(path)))).ok().and_then(|s| serde_json::from_str(&s).ok())
+}
 
 /// Seconds -> relative loudness 0..1 from `astats` + `ametadata=print` logs.
 pub fn audio_bins(log: &str) -> BTreeMap<usize, f64> {
@@ -121,7 +152,7 @@ pub fn candidates(audio: &BTreeMap<usize, f64>, motion: &BTreeMap<usize, f64>, c
             let (a, mo) = (mean(audio), mean(motion));
             // a window that spans a scene cut shows two shots; mild penalty keeps single-scene windows ahead
             let straddles = cuts.iter().any(|&c| c > s as f64 + 0.5 && c < s as f64 + len - 0.5);
-            Candidate { start: s as f64, end: s as f64 + len, score: (0.6 * a + 0.4 * mo) * if straddles { 0.8 } else { 1.0 }, audio: a, motion: mo, desc: 0.0 }
+            Candidate { start: s as f64, end: s as f64 + len, score: (0.6 * a + 0.4 * mo) * if straddles { 0.8 } else { 1.0 }, audio: a, motion: mo, ..Default::default() }
         })
         .collect();
     spans.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.start.total_cmp(&b.start)));
@@ -158,7 +189,18 @@ pub fn analyze(src: &str, duration: f64, cache: &Path) -> Result<Analysis, Strin
     let (meta, _) = ffmpeg(&["-v", "error", "-nostats", "-i", &p, "-an", "-vf",
         "fps=4,scale=-2:180,scdet=threshold=10,signalstats,metadata=mode=print:file=-", "-f", "null", "-"])?;
     let (motion, cuts) = motion_bins(&meta);
-    let a = Analysis { proxy: p, candidates: candidates(&audio, &motion, &cuts, duration), cuts, version: VERSION };
+    let tmp = cache.join("tmp").join(&key);
+    let shake = crate::shake::measure(&p, &tmp).unwrap_or_default();
+    let gyro = crate::gyro::has_gyro(src, &tmp);
+    let secs = duration.ceil() as usize;
+    let mut cands = candidates(&audio, &motion, &cuts, duration);
+    let mids: Vec<f64> = cands.iter().map(|c| (c.start + c.end) / 2.0).collect();
+    let embs = crate::clip::embed(cache, &key, &p, &mids);
+    for (c, e) in cands.iter_mut().zip(embs) {
+        c.shake = span_mean(&shake, c.start, c.end);
+        c.aesthetic = e.map_or(0.0, |e| crate::clip::norm(e.aesthetic));
+    }
+    let a = Analysis { proxy: p, candidates: cands, cuts, audio: dense(&audio, secs), motion: dense(&motion, secs), shake, gyro, version: VERSION };
     let _ = std::fs::write(&json, serde_json::to_string(&a).unwrap());
     Ok(a)
 }

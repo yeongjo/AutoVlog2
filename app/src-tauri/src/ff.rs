@@ -24,6 +24,13 @@ pub fn ffprobe_json(args: &[&str]) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&o.stdout).map_err(|e| format!("ffprobe 결과 오류: {e}"))
 }
 
+/// The lines of an external tool's log that say why it died (panic/error lines), or the whole log.
+fn failure_lines(log: &str) -> String {
+    let hit: Vec<&str> = log.lines().filter(|l| l.contains("panicked") || l.contains("ERROR") || l.contains("rror:")).collect();
+    if hit.is_empty() { log.to_string() } else { hit.join("
+") }
+}
+
 fn tail(s: &str) -> String {
     let t: Vec<&str> = s.lines().rev().take(4).collect();
     t.into_iter().rev().collect::<Vec<_>>().join(" | ")
@@ -43,23 +50,36 @@ pub fn tools_dir() -> Option<std::path::PathBuf> {
 
 /// ffmpeg that is killed after `secs` (an `apad` chain was seen to stall on sources whose audio starts late); Err on timeout or failure.
 pub fn ffmpeg_timeout(args: &[&str], secs: u64) -> Result<(), String> {
-    let mut c = Command::new("ffmpeg");
-    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    run_timeout("ffmpeg", args, secs)
+}
+
+/// Any external command, killed after `secs`; Err on timeout or non-zero exit.
+/// Output goes to a log file, not a pipe: Gyroflow (Qt) crashes on null handles and a pipe nobody reads would fill up.
+pub fn run_timeout(exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64) -> Result<(), String> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let name = exe.as_ref().to_string_lossy().into_owned();
+    let log = std::env::temp_dir().join(format!("autovlog-run-{}-{}.log", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let mut c = Command::new(exe);
+    c.args(args).stdin(std::process::Stdio::null()).stdout(out).stderr(err);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
-    let mut child = c.spawn().map_err(|e| format!("ffmpeg 실행 실패: {e}"))?;
+    let mut child = c.spawn().map_err(|e| format!("{name} 실행 실패: {e}"))?;
     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    loop {
+    let r = loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
-            return if st.success() { Ok(()) } else { Err(format!("ffmpeg 실패: {st}")) };
+            break if st.success() { Ok(()) } else { Err(format!("{name} 실패: {st} | {}", tail(&failure_lines(&std::fs::read_to_string(&log).unwrap_or_default())))) };
         }
         if std::time::Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("ffmpeg {secs}초 초과로 중단"));
+            break Err(format!("{name} {secs}초 초과로 중단"));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    };
+    let _ = std::fs::remove_file(&log);
+    r
 }
 
 #[cfg(test)]

@@ -15,9 +15,15 @@ pub struct Cut {
     /// spoken spans (relative to the cut start); BGM ducks under them
     #[serde(default)]
     pub talk: Vec<(f64, f64)>,
-    /// remove hand shake (vidstab) from this cut
+    /// remove hand shake from this cut when it is shaky enough (`shake` >= `shake::THRESHOLD`)
     #[serde(default)]
     pub stabilize: bool,
+    /// measured hand-shake 0..1 over the cut
+    #[serde(default)]
+    pub shake: f64,
+    /// the source has a gyro track -> Gyroflow, otherwise vidstab
+    #[serde(default)]
+    pub gyro: bool,
 }
 
 #[derive(Serialize)]
@@ -34,8 +40,10 @@ pub struct Report {
     /// integrated loudness (LUFS) and true peak (dBTP) of the final file
     pub lufs: f64,
     pub true_peak: f64,
-    /// cuts that went through hand-shake removal
+    /// cuts that went through hand-shake removal (all methods)
     pub stabilized: usize,
+    /// of those, done by Gyroflow
+    pub gyroflow: usize,
 }
 
 const VF: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p";
@@ -105,7 +113,7 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
     let cuts: Vec<Cut> = cuts.iter().map(|c| Cut { dur: quant(c.dur), ..c.clone() }).collect();
     let cuts = &cuts[..];
     let (mut list, mut alist) = (String::new(), String::new());
-    let mut stabilized = 0;
+    let (mut stabilized, mut gyroflow) = (0, 0);
     let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
     for (i, c) in cuts.iter().enumerate() {
         progress(i, cuts.len());
@@ -115,9 +123,15 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
         if has_subs {
             std::fs::write(&srt, to_srt(&c.subs)).map_err(|e| e.to_string())?;
         }
-        let stab = (c.stabilize && c.kind == "video").then(|| stabilize_filter(c, work, i)).flatten();
-        stabilized += stab.is_some() as usize;
-        let args = cut_args(c, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref());
+        // only shaky cuts are stabilized: Gyroflow when the source has gyro data (falls back to vidstab if it fails)
+        let shaky = c.stabilize && c.kind == "video" && c.shake >= crate::shake::THRESHOLD;
+        let gf = (shaky && c.gyro).then(|| crate::gyro::stabilize(&c.path, c.start, c.dur, work, &format!("gf{i:03}"))).and_then(Result::ok);
+        let stab = (shaky && gf.is_none()).then(|| stabilize_filter(c, work, i)).flatten();
+        stabilized += (gf.is_some() || stab.is_some()) as usize;
+        gyroflow += gf.is_some() as usize;
+        // the Gyroflow file holds just this cut, starting at its time 0; sound still comes from the original
+        let vcut = gf.as_ref().map_or_else(|| c.clone(), |f| Cut { path: f.to_string_lossy().into_owned(), start: 0.0, ..c.clone() });
+        let args = cut_args(&vcut, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref());
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
         let wav = work.join(format!("seg{i:03}.wav"));
         let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
@@ -149,7 +163,7 @@ pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress
     }
     crate::mix::finalize(&joined, &joined_wav, bgm, &crate::mix::merge(spans), t, work, o)?;
     let _ = std::fs::remove_dir_all(work);
-    check(cuts, o).map(|r| Report { stabilized, ..r })
+    check(cuts, o).map(|r| Report { stabilized, gyroflow, ..r })
 }
 
 fn to_srt(subs: &[crate::speech::Seg]) -> String {
@@ -185,7 +199,7 @@ fn check(cuts: &[Cut], out: &str) -> Result<Report, String> {
     }
     let unexpected = silences.iter().filter(|s| !photos.iter().any(|p| s.0 >= p.0 - 0.3 && s.1 <= p.1 + 0.3)).count();
     let loud = crate::mix::measure(out)?;
-    Ok(Report { lufs: loud.lufs, true_peak: loud.true_peak, out: out.into(), duration, expected: cuts.iter().map(|c| c.dur).sum(), decode_ok, decode_error, silences, unexpected_silences: unexpected, stabilized: 0 })
+    Ok(Report { lufs: loud.lufs, true_peak: loud.true_peak, out: out.into(), duration, expected: cuts.iter().map(|c| c.dur).sum(), decode_ok, decode_error, silences, unexpected_silences: unexpected, stabilized: 0, gyroflow: 0 })
 }
 
 fn parse_silences(log: &str, total: f64) -> Vec<(f64, f64)> {
@@ -221,7 +235,7 @@ mod tests {
         let dir = std::env::temp_dir().join("autovlog_render_test");
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.wav"));
-        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false };
+        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false };
         let args = audio_args(&cut, out.to_str().unwrap(), true);
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
@@ -235,7 +249,7 @@ mod tests {
     /// real run cannot catch a reversal; pin the order that the original Dart fix established instead.
     #[test]
     fn audio_filter_resets_pts_before_resample() {
-        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false };
+        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false };
         let a = audio_args(&c, "o.wav", true);
         let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
         assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
@@ -253,11 +267,11 @@ mod tests {
         let mute = dir.join("mute.mp4");
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6", "-c:v", "libx264", mute.to_str().unwrap()]).unwrap();
         assert!(!has_audio_stream(mute.to_str().unwrap()) && has_audio_stream(src.to_str().unwrap()));
-        let mut cuts = vec![Cut { kind: "video".into(), path: mute.to_str().unwrap().into(), start: 1.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: false }];
+        let mut cuts = vec![Cut { kind: "video".into(), path: mute.to_str().unwrap().into(), start: 1.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false }];
         for i in 0..14 {
             let d = 1.98 + (i % 3) as f64 * 0.04;
-            cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![], stabilize: false });
-            cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![], stabilize: false });
+            cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false });
+            cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false });
         }
         let out = dir.join("o.mp4");
         let r = render(&cuts, None, &out, &dir.join("work"), |_, _| {}).unwrap();
@@ -293,7 +307,7 @@ mod tests {
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=1280x720:rate=30:duration=5", "-vf", "crop=1100:620:'90+60*sin(n*2.3)':'50+35*sin(n*3.1+1)'", "-c:v", "libx264", src.to_str().unwrap()]).unwrap();
         let motion = |stab: bool| {
             let out = dir.join(format!("o{stab}.mp4"));
-            let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.5, dur: 3.0, subs: vec![], talk: vec![], stabilize: stab };
+            let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.5, dur: 3.0, subs: vec![], talk: vec![], stabilize: stab, shake: 1.0, gyro: false };
             let r = render(&[cut], None, &out, &dir.join(format!("work{stab}")), |_, _| {}).unwrap();
             assert_eq!(r.stabilized, stab as usize);
             let (log, _) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vf", "tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
@@ -302,5 +316,18 @@ mod tests {
         };
         let (plain, stab) = (motion(false), motion(true));
         assert!(stab < plain * 0.6, "frame difference plain {plain:.2} vs stabilized {stab:.2}");
+    }
+
+    /// With stabilization on, only cuts whose measured shake reaches the threshold are stabilized.
+    #[test]
+    fn only_shaky_cuts_are_stabilized() {
+        let dir = std::env::temp_dir().join("autovlog_gate_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("v.mp4");
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=640x360:rate=30:duration=4", "-c:v", "libx264", src.to_str().unwrap()]).unwrap();
+        let cut = |shake: f64| Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: true, shake, gyro: false };
+        let r = render(&[cut(0.1), cut(0.8), cut(crate::shake::THRESHOLD)], None, &dir.join("o.mp4"), &dir.join("work"), |_, _| {}).unwrap();
+        assert_eq!((r.stabilized, r.gyroflow), (2, 0));
     }
 }

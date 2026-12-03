@@ -1,14 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod analysis;
 mod beat;
+mod clip;
 mod exchange;
 mod ff;
 mod gemma;
+mod gyro;
 mod media;
 mod mix;
 mod photos;
+mod prefs;
+#[cfg(test)]
+mod real;
 mod render;
 mod selector;
+mod shake;
 mod session;
 mod speech;
 
@@ -43,26 +49,34 @@ async fn scan(app: tauri::AppHandle, photos: String, videos: String) -> Result<V
 }
 
 #[tauri::command]
-async fn analyze(app: tauri::AppHandle, path: String, duration: f64) -> Result<analysis::Analysis, String> {
-    let cache = data_dir(&app)?.join("cache");
+async fn analyze(app: tauri::AppHandle, path: String, duration: f64, taken_at: String) -> Result<analysis::Analysis, String> {
+    let dir = data_dir(&app)?;
+    let cache = dir.join("cache");
     let key = path.clone();
-    let prefs = selector::Prefs::load(&data_dir(&app)?.join("prefs.json"));
     let mut a = tauri::async_runtime::spawn_blocking(move || analysis::analyze(&path, duration, &cache)).await.map_err(|e| e.to_string())??;
-    // Gemma scene scores (cached per video); no model/runtime -> desc stays 0 and ranking is unchanged
+    // Gemma scene scores (cached per video, keyed by span start); no model/runtime -> desc stays 0 and ranking is unchanged
     if let Some(g) = gemma::find() {
-        let cache = data_dir(&app)?.join("cache");
-        let file = cache.join(format!("{}.gemma.json", analysis::cache_key(&key)));
-        let cached: Option<Vec<f64>> = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(|v: &Vec<f64>| v.len() == a.candidates.len());
-        let scores = cached.unwrap_or_else(|| {
-            let v: Vec<f64> = gemma::score(&g, &a.proxy, &a.candidates, &cache).into_iter().map(|x| x.unwrap_or(0.0)).collect();
+        let cache = dir.join("cache");
+        let file = cache.join(format!("{}.gemma2.json", analysis::cache_key(&key)));
+        let cached: Option<Vec<(f64, f64)>> = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok());
+        let cached = cached.filter(|v| a.candidates.iter().all(|c| v.iter().any(|x| x.0 == c.start)));
+        let by_start: Vec<(f64, f64)> = cached.unwrap_or_else(|| {
+            let v: Vec<(f64, f64)> = gemma::score(&g, &a.proxy, &a.candidates, &cache).into_iter().zip(&a.candidates).map(|(x, c)| (c.start, x.unwrap_or(0.0))).collect();
             let _ = std::fs::write(&file, serde_json::to_string(&v).unwrap());
             v
         });
-        a.candidates.iter_mut().zip(scores).for_each(|(c, d)| c.desc = d);
+        a.candidates.iter_mut().for_each(|c| c.desc = by_start.iter().find(|x| x.0 == c.start).map_or(0.0, |x| x.1));
     }
-    let s = |c: &analysis::Candidate| c.score + 0.3 * c.desc + prefs.adjust(selector::features(c, c.desc));
-    a.candidates.sort_by(|x, y| s(y).total_cmp(&s(x)));
+    rank_in(&dir, &key, &taken_at, &mut a);
     Ok(a)
+}
+
+/// Orders an analysis's candidates best first: evidence + Gemma + aesthetic + taste.
+fn rank_in(dir: &std::path::Path, path: &str, taken_at: &str, a: &mut analysis::Analysis) {
+    let taste = selector::Taste::load(dir);
+    let embs = selector::embeddings(&dir.join("cache"), &analysis::cache_key(path), &a.proxy, &a.candidates);
+    let r = |c: &analysis::Candidate| selector::rank(c, &taste, taken_at, &embs);
+    a.candidates.sort_by(|x, y| r(y).total_cmp(&r(x)));
 }
 
 #[tauri::command]
@@ -82,20 +96,108 @@ async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<Strin
 
 /// Next-best recommended span of one video that avoids the spans other cuts of it already use.
 #[tauri::command]
-fn replacement(app: tauri::AppHandle, cands: Vec<analysis::Candidate>, taken: Vec<(f64, f64)>) -> Result<Option<analysis::Candidate>, String> {
-    let prefs = selector::Prefs::load(&data_dir(&app)?.join("prefs.json"));
-    Ok(selector::replacement(&cands, &taken, &prefs, &|c| c.desc))
+fn replacement(app: tauri::AppHandle, path: String, taken_at: String, cands: Vec<analysis::Candidate>, taken: Vec<(f64, f64)>) -> Result<Option<analysis::Candidate>, String> {
+    let dir = data_dir(&app)?;
+    let taste = selector::Taste::load(&dir);
+    let proxy = analysis::cached(&path, &dir.join("cache")).map(|a| a.proxy).unwrap_or_default();
+    let embs = selector::embeddings(&dir.join("cache"), &analysis::cache_key(&path), &proxy, &cands);
+    Ok(selector::replacement(&cands, &taken, &taste, &taken_at, &embs))
 }
 
-/// Remember that the user picked `chosen` over `rejected` (both are the same video's candidates).
+static TASTE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Runs a change of the taste model and saves it; the lock keeps two quick clicks from overwriting each other.
+fn taste_edit(dir: &std::path::Path, f: impl FnOnce(&mut prefs::Store) -> Result<(), String>) -> Result<prefs::Status, String> {
+    let file = dir.join("taste.json");
+    let _g = TASTE_LOCK.lock().map_err(|e| e.to_string())?;
+    let mut st = prefs::Store::load(&file);
+    f(&mut st)?;
+    st.save(&file)?;
+    Ok(st.status())
+}
+
+/// The span [start, end) of an analyzed video as a candidate (signals measured over exactly that range).
+fn span_candidate(a: &analysis::Analysis, cache: &std::path::Path, path: &str, start: f64, end: f64) -> (analysis::Candidate, Option<clip::Emb>) {
+    let (audio, motion) = (analysis::span_mean(&a.audio, start, end), analysis::span_mean(&a.motion, start, end));
+    // the recommended span that covers most of this one lends its Gemma score
+    let iou = |c: &analysis::Candidate| ((c.end.min(end) - c.start.max(start)).max(0.0)) / (c.end.max(end) - c.start.min(start)).max(1e-9);
+    let key = analysis::cache_key(path);
+    let scene_scores: Vec<(f64, f64)> = std::fs::read(cache.join(format!("{key}.gemma2.json")))
+        .ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+    let desc = a.candidates.iter().filter(|c| iou(c) >= 0.5)
+        .filter_map(|c| scene_scores.iter().find(|x| x.0 == c.start).map(|x| x.1))
+        .fold(0.0, f64::max);
+    let emb = clip::embed(cache, &key, &a.proxy, &[(start + end) / 2.0]).remove(0);
+    let c = analysis::Candidate {
+        start, end, audio, motion, desc, score: 0.6 * audio + 0.4 * motion,
+        aesthetic: emb.as_ref().map_or(0.0, |e| clip::norm(e.aesthetic)), shake: analysis::span_mean(&a.shake, start, end),
+    };
+    (c, emb)
+}
+
+/// Records one explicit answer. The legacy classifier learns only when CLIP is unavailable.
+fn answer_in(dir: &std::path::Path, path: &str, taken_at: &str, start: f64, end: f64, liked: bool) -> Result<prefs::Status, String> {
+    let cache = dir.join("cache");
+    let a = analysis::cached(path, &cache).ok_or("분석 전입니다")?;
+    if !(start.is_finite() && end.is_finite() && start >= 0.0 && end > start) {
+        return Err("잘못된 취향 응답".into());
+    }
+    let (c, emb) = span_candidate(&a, &cache, path, start, end);
+    let f = selector::model_features(&c, taken_at, emb.as_ref().map(|e| e.vec.as_slice()));
+    taste_edit(dir, |st| {
+        st.record(path, start, end, liked, f)?;
+        if emb.is_none() {
+            let file = dir.join("prefs.json");
+            let mut simple = selector::Prefs::load(&file);
+            simple.record(prefs::span_id(path, start, end), selector::features(&c, c.desc), liked);
+            simple.save(&file)?;
+        }
+        Ok(())
+    })
+}
+
+/// 👍/👎 on the span [start, end) of a video. Only this explicit answer is learned; the answer for the same range is replaced.
 #[tauri::command]
-fn feedback(app: tauri::AppHandle, chosen: analysis::Candidate, rejected: analysis::Candidate) -> Result<(), String> {
-    let p = data_dir(&app)?.join("prefs.json");
-    let mut prefs = selector::Prefs::load(&p);
-    prefs.record(selector::features(&chosen, chosen.desc), true);
-    prefs.record(selector::features(&rejected, rejected.desc), false);
-    prefs.save(&p);
-    Ok(())
+async fn taste_answer(app: tauri::AppHandle, path: String, taken_at: String, start: f64, end: f64, liked: bool) -> Result<prefs::Status, String> {
+    let dir = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || answer_in(&dir, &path, &taken_at, start, end, liked)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn taste_status(app: tauri::AppHandle) -> Result<prefs::Status, String> {
+    Ok(prefs::Store::load(&data_dir(&app)?.join("taste.json")).status())
+}
+
+/// Trains on some folders, tests on the others, and says whether the result may be approved.
+#[tauri::command]
+async fn taste_evaluate(app: tauri::AppHandle) -> Result<prefs::Status, String> {
+    let dir = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || taste_edit(&dir, |st| { st.evaluate(); Ok(()) })).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn taste_approve(app: tauri::AppHandle) -> Result<prefs::Status, String> {
+    taste_edit(&data_dir(&app)?, |st| st.approve())
+}
+
+#[tauri::command]
+fn taste_rollback(app: tauri::AppHandle) -> Result<prefs::Status, String> {
+    taste_edit(&data_dir(&app)?, |st| if st.rollback() { Ok(()) } else { Err("복원할 이전 모델이 없습니다".into()) })
+}
+
+/// Forgets the answers, the model, its evaluation and the previous model (also the 4-signal fallback).
+#[tauri::command]
+fn taste_reset(app: tauri::AppHandle) -> Result<prefs::Status, String> {
+    let dir = data_dir(&app)?;
+    taste_edit(&dir, |st| {
+        match std::fs::remove_file(dir.join("prefs.json")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        st.reset();
+        Ok(())
+    })
 }
 
 /// Speech segments of a video (from its proxy); empty list when whisper is unavailable.
@@ -184,7 +286,7 @@ async fn sync(what: String, day: String) -> Result<serde_json::Value, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, feedback, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
+        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

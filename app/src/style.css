@@ -60,3 +60,16 @@ footer .go { margin-left: auto; }
 .txt.danger { color: #c0392b; }
 .sync { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 16px; background: var(--card); border-top: 1px solid var(--line); color: var(--sub); }
 .sync b { color: var(--ink); }
+.taste { display: flex; align-items: center; gap: 8px; color: var(--sub); }
+.taste .icon { width: 30px; height: 30px; }
+.shaky { display: inline-flex; align-items: center; color: #b8741a; }
+.shaky svg { width: 16px; height: 16px; }
+.tastepanel { position: fixed; top: 64px; right: 16px; width: 360px; display: flex; flex-direction: column; gap: 10px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,.12); z-index: 5; }
+.tastepanel .row { display: flex; align-items: center; gap: 8px; }
+.tastepanel .row .icon { margin-left: auto; width: 28px; height: 28px; }
+.tastepanel .row b { margin-left: 8px; color: var(--sub); font-weight: 600; }
+.count { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.count svg { width: 16px; height: 16px; }
+.eval { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; background: var(--bg); color: var(--sub); font-size: 13px; }
+.eval.passed { color: #2e7d32; }
+.eval.failed { color: #c62828; }
