@@ -1,0 +1,353 @@
+import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { open, ask } from '@tauri-apps/plugin-dialog';
+import './style.css';
+
+type Cand = { start: number; end: number; score: number; audio: number; motion: number };
+type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
+type Analysis = { proxy: string; candidates: Cand[] };
+// One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
+type Seg = { start: number; end: number; text: string };
+type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[] };
+type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean };
+type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number };
+
+const PHOTO_SECS = 2;
+const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+const name = (p: string) => p.split(/[\\/]/).pop();
+
+function Icon({ d }: { d: string }) {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+}
+
+function PathInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="path">
+      <span>{label}</span>
+      <input value={value} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
+      <button className="icon" title="폴더 선택" onClick={async () => { const d = await open({ directory: true }); if (typeof d === 'string') onChange(d); }}>
+        <Icon d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      </button>
+    </label>
+  );
+}
+
+// Plays [start,end) of the proxy on loop; the range slider edits it.
+function Editor({ cut, onChange, others }: { cut: Cut; onChange: (c: Cut) => void; others: [number, number][] }) {
+  const v = useRef<HTMLVideoElement>(null);
+  const a = cut.analysis;
+  const max = cut.duration;
+  // hovering a recommendation previews it without touching the cut; clicking applies it
+  const [preview, setPreview] = useState<Cand | null>(null);
+  const span = preview ?? cut;
+  useEffect(() => { setPreview(null); }, [cut.id]);
+  useEffect(() => { if (v.current) { v.current.currentTime = span.start; v.current.play().catch(() => {}); } }, [cut.id, span.start, span.end]);
+  if (cut.kind === 'photo') {
+    return (
+      <div className="editor">
+        <img className="stage" src={convertFileSrc(cut.path)} />
+        <label className="range"><span>{(cut.end - cut.start).toFixed(1)}초</span>
+          <input type="range" min={1} max={6} step={0.5} value={cut.end - cut.start} onChange={(e) => onChange({ ...cut, end: cut.start + +e.target.value })} />
+        </label>
+      </div>
+    );
+  }
+  // pushing one handle past the other drags the other along, keeping the length
+  const len = cut.end - cut.start;
+  const setStart = (s: number) => onChange({ ...cut, start: s, end: s > cut.end - 0.5 ? Math.min(s + len, max) : cut.end });
+  const setEnd = (e: number) => onChange({ ...cut, end: e, start: e < cut.start + 0.5 ? Math.max(e - len, 0) : cut.start });
+  return (
+    <div className="editor">
+      {a ? <video ref={v} className="stage" src={convertFileSrc(a.proxy)} muted={false} onTimeUpdate={(e) => { const t = e.currentTarget; if (t.currentTime >= span.end || t.currentTime < span.start - 0.5) t.currentTime = span.start; }} controls />
+         : <div className="stage wait">분석 중</div>}
+      <div className="track">
+        {a?.candidates.map((c, i) => <i key={i} className="mark" style={{ left: `${(c.start / max) * 100}%`, width: `${((c.end - c.start) / max) * 100}%`, opacity: 0.25 + 0.5 * c.score }} />)}
+        <i className="sel" style={{ left: `${(span.start / max) * 100}%`, width: `${((span.end - span.start) / max) * 100}%` }} />
+        <input type="range" aria-label="시작" min={0} max={max} step={0.1} value={cut.start} onChange={(e) => setStart(+e.target.value)} />
+        <input type="range" aria-label="끝" min={0} max={max} step={0.1} value={cut.end} onChange={(e) => setEnd(+e.target.value)} />
+      </div>
+      <div className="times"><b>{fmt(cut.start)}</b><span>{(cut.end - cut.start).toFixed(1)}초</span><b>{fmt(cut.end)}</b></div>
+      <div className="chips">
+        <button className="chip" title="다음 추천 구간" disabled={!a} onClick={async () => {
+          const r = await invoke<Cand | null>('replacement', { cands: a!.candidates, taken: [[cut.start, cut.end], ...others] });
+          if (r) onChange({ ...cut, start: r.start, end: r.end });
+        }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
+        {a?.candidates.map((c, i) => {
+          const on = Math.abs(c.start - cut.start) < 0.05 && Math.abs(c.end - cut.end) < 0.05;
+          return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => { invoke('feedback', { chosen: c, rejected: { start: cut.start, end: cut.end, score: 0, audio: 0, motion: 0 } }).catch(() => {}); onChange({ ...cut, start: c.start, end: c.end }); }}
+            onMouseEnter={() => setPreview(c)} onMouseLeave={() => setPreview(null)} onFocus={() => setPreview(c)} onBlur={() => setPreview(null)}>
+            <b>{i + 1}</b><span>{fmt(c.start)}</span><em style={{ width: `${c.score * 100}%` }} />
+          </button>;
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Tap along to the music with Space; the taps replace the automatic beats.
+function TapPanel({ music, onDone, onClose }: { music: string; onDone: (b: Beats) => void; onClose: () => void }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [taps, setTaps] = useState<number[]>([]);
+  const tap = () => { const a = audio.current; if (a && !a.paused) setTaps((t) => [...t, a.currentTime]); };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) tap(); }
+      else if (e.code === 'Backspace') setTaps((t) => t.slice(0, -1));
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+  async function apply() {
+    const b = await invoke<Beats | null>('taps_to_beats', { taps, musicLen: audio.current?.duration || taps[taps.length - 1] + 30 });
+    if (b) onDone(b);
+  }
+  return (
+    <div className="tap">
+      <audio ref={audio} src={convertFileSrc(music)} controls autoPlay />
+      <button className="pad" onMouseDown={tap}>{taps.length}</button>
+      <div className="row">
+        <button className="icon" title="마지막 박 지우기 (Backspace)" disabled={!taps.length} onClick={() => setTaps((t) => t.slice(0, -1))}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
+        <button className="icon" title="다시 넣기" disabled={!taps.length} onClick={() => { setTaps([]); if (audio.current) audio.current.currentTime = 0; }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
+        <button className="go" disabled={taps.length < 4} onClick={apply}>적용</button>
+        <button className="icon" title="닫기" onClick={onClose}><Icon d="M6 6l12 12M18 6 6 18" /></button>
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [photos, setPhotos] = useState('');
+  const [videos, setVideos] = useState('');
+  const [cuts, setCuts] = useState<Cut[]>([]);
+  const [sel, setSel] = useState(0);
+  const [busy, setBusy] = useState('');
+  const [prog, setProg] = useState<[number, number] | null>(null);
+  const [report, setReport] = useState<Report | null>(null);
+  const [error, setError] = useState('');
+  const [subs, setSubs] = useState(true);
+  const [stab, setStab] = useState(false);
+  // 날짜 화면의 업로드/지우기: the day is the folder name (260725) of the video (cam) or photo folder
+  const day = name((videos || photos).replace(/[\/]+$/, '')) ?? '';
+  const [sync, setSync] = useState<Record<string, any> | null>(null);
+  async function runSync(what: 'photos' | 'videos' | 'cleanup') {
+    if (what === 'cleanup' && !(await ask(`${day}: 업로드가 확인된 영상과 export 사진을 휴지통으로 옮깁니다. 업로드 안 된 파일은 남깁니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
+    setError(''); setSync(null); setBusy({ photos: '구글포토 올리는 중', videos: '유튜브 올리는 중', cleanup: '정리 중' }[what]);
+    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
+  const [bgm, setBgmRaw] = useState('');
+  const [beats, setBeats] = useState<Beats | null>(null);
+  const [tapping, setTapping] = useState(false);
+  // 자동 편집: load -> (beats ready) snap -> render, each step after the previous state has landed
+  const [pending, setPending] = useState<'' | 'snap' | 'render'>('');
+  useEffect(() => {
+    if (!pending || busy) return;
+    (async () => {
+      if (pending === 'snap') { if (beats?.regular) await snapToBeats(); setPending('render'); }
+      else { setPending(''); await render(); }
+    })();
+  }, [pending, busy]);
+  async function setBgm(f: string) {
+    setBgmRaw(f); setBeats(null);
+    if (!f) return;
+    setBusy('박자 분석 중');
+    try { setBeats(await invoke<Beats>('analyze_beats', { music: f })); } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
+  // cut ends snap to the beats (downbeats preferred); undoable like any edit
+  async function snapToBeats() {
+    if (!beats) return;
+    const r = await invoke<[number, number][]>('beat_snap', { beats, cuts: cuts.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
+    edit(cuts.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] })));
+  }
+  // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
+  const past = useRef<Cut[][]>([]);
+  const future = useRef<Cut[][]>([]);
+  const last = useRef({ key: '', at: 0 });
+  const cutsRef = useRef<Cut[]>([]);
+  cutsRef.current = cuts;
+  const edit = (next: Cut[], key = '') => {
+    const now = Date.now();
+    if (!(key && last.current.key === key && now - last.current.at < 800)) past.current.push(cutsRef.current);
+    last.current = { key, at: now };
+    future.current = [];
+    setCuts(next);
+  };
+  const undo = () => { const p = past.current.pop(); if (p) { future.current.push(cutsRef.current); last.current.key = ''; setCuts(p); setSel((s) => Math.min(s, p.length - 1)); } };
+  const redo = () => { const f = future.current.pop(); if (f) { past.current.push(cutsRef.current); last.current.key = ''; setCuts(f); } };
+  const move = (d: number) => { const j = sel + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[sel], n[j]] = [n[j], n[sel]]; edit(n); setSel(j); };
+  const remove = () => { if (!cuts.length) return; edit(cuts.filter((_, i) => i !== sel)); setSel((s) => Math.max(0, Math.min(s, cuts.length - 2))); };
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+      e.preventDefault(); e.shiftKey ? redo() : undo();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  });
+
+  useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
+
+  async function load(p = photos, v = videos) {
+    setError(''); setReport(null); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
+    try {
+      const media = await invoke<Media[]>('scan', { photos: p, videos: v });
+      const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
+      setCuts(list);
+      const vids = list.filter((c) => c.kind === 'video');
+      let done = 0;
+      setBusy(`분석 0/${vids.length}`);
+      // two at a time: ffmpeg already uses several cores per job
+      const queue = [...vids];
+      await Promise.all([0, 1].map(async () => {
+        for (let c = queue.shift(); c; c = queue.shift()) {
+          const id = c.id;
+          try {
+            const analysis = await invoke<Analysis>('analyze', { path: c.path, duration: c.duration });
+            const best = analysis.candidates[0];
+            setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best ? { start: best.start, end: best.end } : {}) } : x));
+            // speech keeps the first pick from starting/ending mid-sentence; no whisper -> no speech info, cut stays
+            const speech = await invoke<Seg[]>('transcribe', { path: c.path, proxy: analysis.proxy }).catch(() => [] as Seg[]);
+            const [s, e] = best ? await invoke<[number, number]>('protect', { start: best.start, end: best.end, segs: speech, duration: c.duration }) : [0, 0];
+            const onsets = await invoke<number[]>('clip_onsets', { path: c.path, proxy: analysis.proxy }).catch(() => [] as number[]);
+            setCuts((all) => all.map((x) => x.id === id ? { ...x, speech, onsets, ...(best && x.start === best.start && x.end === best.end ? { start: s, end: e } : {}) } : x));
+          } catch (e) { setError(`${name(c.path)}: ${e}`); }
+          setBusy(`분석 ${++done}/${vids.length}`);
+        }
+      }));
+    } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
+
+  // distinct sources of the timeline, in the shape the exchange format wants
+  const sources = () => {
+    const seen = new Map<string, Cut>();
+    cuts.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
+    return [...seen.values()].map((c) => ({ path: c.path, kind: c.kind, taken_at: c.taken_at, duration: c.kind === 'video' ? c.duration : 0, reference: c.kind === 'photo' ? c.path : null, speech: c.speech ?? [], candidates: c.analysis?.candidates ?? [] }));
+  };
+  async function exportEdit() {
+    const d = await open({ directory: true });
+    if (typeof d !== 'string') return;
+    try {
+      const timeline = cuts.map((c) => ({ sourceId: c.path, start: c.start, dur: c.end - c.start, subtitle: null }));
+      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: sources(), timeline, target: total }));
+    } catch (e) { setError(String(e)); }
+  }
+  async function importEdit() {
+    const f = await open({ filters: [{ name: '편집안', extensions: ['json'] }] });
+    if (typeof f !== 'string') return;
+    try {
+      const clips = await invoke<{ sourceId: string; start: number; dur: number; subtitle: string | null }[]>('import_edit', { file: f, sources: sources() });
+      const byPath = new Map(cuts.map((c) => [c.path, c]));
+      // each clip becomes its own cut; the same source may appear several times
+      edit(clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, ...(k.subtitle === null ? {} : { speech: k.subtitle ? [{ start: k.start, end: k.start + k.dur, text: k.subtitle }] : [] }) })));
+      setSel(0); setError('');
+    } catch (e) { setError(String(e)); }
+  }
+
+  // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
+  useEffect(() => {
+    if (!cuts.length) return;
+    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ photos, videos, bgm, subs, stab, cuts }) }).catch(() => {}); }, 1000);
+    return () => clearTimeout(t);
+  }, [cuts, photos, videos, bgm, subs, stab]);
+  async function restore() {
+    const j = await invoke<string | null>('load_session');
+    if (!j) { setError('저장된 편집이 없습니다'); return; }
+    const d = JSON.parse(j);
+    setError(''); setReport(null); past.current = []; future.current = [];
+    setPhotos(d.photos ?? ''); setVideos(d.videos ?? ''); setSubs(d.subs ?? true); setStab(d.stab ?? false);
+    setCuts(d.cuts); setSel(0);
+    if (d.bgm) await setBgm(d.bgm);
+  }
+
+  async function auto(p = photos, v = videos) { await load(p, v); setPending('snap'); }
+  if (import.meta.env.DEV) (window as any).__av = { restore, setStab, setPhotos, setVideos, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+
+  async function render() {
+    setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
+    try {
+      setReport(await invoke<Report>('render', { bgm, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+    } catch (e) { setError(String(e)); }
+    setBusy(''); setProg(null);
+  }
+
+  const total = useMemo(() => cuts.reduce((s, c) => s + c.end - c.start, 0), [cuts]);
+  const cur = cuts[sel];
+  const update = (c: Cut) => edit(cuts.map((x, i) => (i === sel ? c : x)), c.id);
+
+  return (
+    <div className="app">
+      <header>
+        <PathInput label="사진" value={photos} onChange={setPhotos} />
+        <PathInput label="영상" value={videos} onChange={setVideos} />
+        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => load()}>불러오기</button>
+        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => auto()}>자동 편집</button>
+        <span className="status">{busy}</span>
+        {day && <span className="tools">
+          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('photos')}>구글포토 올리기</button>
+          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('videos')}>유튜브 업로드</button>
+          <button className="txt danger" disabled={!!busy || !day} onClick={() => runSync('cleanup')}>원본 지우기</button>
+        </span>}
+        <span className="tools">
+          <button className="icon" title="저장된 편집 이어서 하기" disabled={!!busy} onClick={() => restore().catch((e) => setError(String(e)))}><Icon d="M3 12a9 9 0 1 0 3-6.7M3 3v6h6M12 7v5l3 2" /></button>
+          <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
+          <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
+          <button className="icon" title="앞으로" disabled={sel < 1} onClick={() => move(-1)}><Icon d="m15 18-6-6 6-6" /></button>
+          <button className="icon" title="뒤로" disabled={sel >= cuts.length - 1} onClick={() => move(1)}><Icon d="m9 18 6-6-6-6" /></button>
+          <button className="icon" title="편집안 내보내기 (Codex/Claude)" disabled={!cuts.length} onClick={exportEdit}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" /></button>
+          <button className="icon" title="편집안 불러오기" disabled={!cuts.length} onClick={importEdit}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" /></button>
+          <button className="icon" title="삭제" disabled={!cuts.length} onClick={remove}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
+        </span>
+      </header>
+      <main>
+        <section className="strip">
+          {cuts.map((c, i) => (
+            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '')} onClick={() => setSel(i)}>
+              {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}</div>}
+              <span className="meta"><b>{i + 1}</b>{c.taken_at.slice(11, 16)}<em>{(c.end - c.start).toFixed(1)}s</em></span>
+            </div>
+          ))}
+        </section>
+        <section className="panel">{cur ? <Editor cut={cur} onChange={update} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
+      </main>
+      {sync && (
+        <div className="sync" onClick={() => setSync(null)}>
+          {sync.what === 'cleanup'
+            ? <><b>휴지통 {sync.trashed.length}</b>{sync.kept.length > 0 && <span>남긴 {sync.kept.length}개: {sync.kept.map(name).join(', ')}</span>}</>
+            : <><b>올림 {sync.uploaded.length}</b>{sync.quota && <span>오늘 할당량 끝 · 남은 영상 {sync.remaining}개</span>}</>}
+          {sync.failed?.map((f: string) => <span key={f} className="err">{f}</span>)}
+          {sync.notes?.map((f: string) => <span key={f}>{f}</span>)}
+        </div>
+      )}
+      <footer>
+        <span className="total">{cuts.length ? `${cuts.length}컷 · ${fmt(total)}` : ''}</span>
+        {prog && <progress value={prog[0]} max={prog[1]} />}
+        {report && (
+          <span className="report">
+            {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}{report.stabilized ? ` · 보정 ${report.stabilized}컷` : ''}
+            <code title={report.out}>{name(report.out)}</code>
+          </span>
+        )}
+        {error && <span className="err">{error}</span>}
+        {beats && <span className="bpm" title={beats.regular ? '' : '박이 불규칙해 맞춤 꺼짐'}>{beats.bpm.toFixed(0)}{beats.manual ? '·수동' : ''}{beats.regular ? '' : ' !'}</span>}
+        {bgm && <button className="icon" title="직접 박자 넣기" onClick={() => setTapping(true)}><Icon d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v4l3 2" /></button>}
+        <button className="icon" title="박자에 컷 맞추기" disabled={!beats?.regular || !cuts.length} onClick={snapToBeats}><Icon d="M3 12h4l3-8 4 16 3-8h4" /></button>
+        <button className={'icon' + (bgm ? ' on' : '')} title={bgm ? `BGM: ${name(bgm)} (다시 누르면 해제)` : 'BGM 선택'} onClick={async () => {
+          if (bgm) return setBgm('');
+          const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
+          if (typeof f === 'string') setBgm(f);
+        }}><Icon d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></button>
+        <label className="check" title="영상 컷의 손떨림을 줄입니다(렌더가 느려짐)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
+        <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
+        <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
+      </footer>
+      {tapping && bgm && <TapPanel music={bgm} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
