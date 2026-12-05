@@ -105,8 +105,48 @@ function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut
   );
 }
 
+function BgmStartPanel({ music, start, onApply, onClose }: { music: string; start: number; onApply: (start: number) => void; onClose: () => void }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [max, setMax] = useState(0);
+  const [at, setAt] = useState(start);
+  const [ready, setReady] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState('');
+  function seek(value: number) {
+    setAt(value);
+    if (audio.current) audio.current.currentTime = value;
+  }
+  return (
+    <div className="tap bgm-start">
+      <div className="row"><b>{name(music)}</b><button className="icon" title="닫기" onClick={onClose}><Icon d="M6 6l12 12M18 6 6 18" /></button></div>
+      <audio ref={audio} src={convertFileSrc(music)} preload="metadata"
+        onLoadedMetadata={(e) => {
+          const limit = Math.max(0, (Math.ceil(e.currentTarget.duration * 10) - 1) / 10);
+          if (!Number.isFinite(limit)) return;
+          setMax(limit);
+          seek(Math.min(start, limit));
+          setReady(true);
+        }}
+        onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+        onError={() => { setReady(false); setError('음악을 미리 들을 수 없습니다'); }} />
+      <label>시작점 <output>{at.toFixed(1)}초</output>
+        <input aria-label="BGM 시작점" type="range" min={0} max={max} step={0.1} value={at} disabled={!ready} onChange={(e) => seek(e.target.valueAsNumber)} />
+      </label>
+      <div className="row">
+        <button className="txt" disabled={!ready} onClick={() => {
+          const a = audio.current!;
+          if (playing) a.pause();
+          else { a.currentTime = at; void a.play().catch(() => setError('음악을 재생할 수 없습니다')); }
+        }}>{playing ? '일시정지' : '미리 듣기'}</button>
+        <button className="go" disabled={!ready} onClick={() => onApply(at)}>여기부터</button>
+      </div>
+      {error && <span className="err">{error}</span>}
+    </div>
+  );
+}
+
 // Tap along to the music with Space; the taps replace the automatic beats.
-function TapPanel({ music, onDone, onClose }: { music: string; onDone: (b: Beats) => void; onClose: () => void }) {
+function TapPanel({ music, start, onDone, onClose }: { music: string; start: number; onDone: (b: Beats) => void; onClose: () => void }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [taps, setTaps] = useState<number[]>([]);
   const tap = () => { const a = audio.current; if (a && !a.paused) setTaps((t) => [...t, a.currentTime]); };
@@ -124,11 +164,11 @@ function TapPanel({ music, onDone, onClose }: { music: string; onDone: (b: Beats
   }
   return (
     <div className="tap">
-      <audio ref={audio} src={convertFileSrc(music)} controls autoPlay />
+      <audio ref={audio} src={convertFileSrc(music) + `#t=${start}`} controls autoPlay />
       <button className="pad" onMouseDown={tap}>{taps.length}</button>
       <div className="row">
         <button className="icon" title="마지막 박 지우기 (Backspace)" disabled={!taps.length} onClick={() => setTaps((t) => t.slice(0, -1))}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
-        <button className="icon" title="다시 넣기" disabled={!taps.length} onClick={() => { setTaps([]); if (audio.current) audio.current.currentTime = 0; }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
+        <button className="icon" title="다시 넣기" disabled={!taps.length} onClick={() => { setTaps([]); if (audio.current) audio.current.currentTime = start; }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
         <button className="go" disabled={taps.length < 4} onClick={apply}>적용</button>
         <button className="icon" title="닫기" onClick={onClose}><Icon d="M6 6l12 12M18 6 6 18" /></button>
       </div>
@@ -201,6 +241,8 @@ function App() {
     setBusy('');
   }
   const [bgm, setBgmRaw] = useState('');
+  const [bgmStart, setBgmStart] = useState(0);
+  const [choosingStart, setChoosingStart] = useState(false);
   const [beats, setBeats] = useState<Beats | null>(null);
   const [tapping, setTapping] = useState(false);
   // 자동 편집: load -> (beats ready) snap -> render, each step after the previous state has landed
@@ -212,8 +254,9 @@ function App() {
       else { setPending(''); await render(); }
     })();
   }, [pending, busy]);
-  async function setBgm(f: string) {
-    setBgmRaw(f); setBeats(null);
+  async function setBgm(f: string, start = 0) {
+    setBgmRaw(f); setBgmStart(f && Number.isFinite(start) ? Math.max(0, Math.round(start * 10) / 10) : 0);
+    setBeats(null); setChoosingStart(false); setTapping(false);
     if (!f) return;
     setBusy('박자 분석 중');
     try { setBeats(await invoke<Beats>('analyze_beats', { music: f })); } catch (e) { setError(String(e)); }
@@ -222,8 +265,10 @@ function App() {
   // cut ends snap to the beats (downbeats preferred); undoable like any edit
   async function snapToBeats() {
     if (!beats) return;
-    const r = await invoke<[number, number][]>('beat_snap', { beats, cuts: cuts.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
-    edit(cuts.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] })));
+    try {
+      const r = await invoke<[number, number][]>('beat_snap', { beats, bgmStart, cuts: cuts.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
+      edit(cuts.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] })));
+    } catch (e) { setError(String(e)); }
   }
   // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
   const past = useRef<Cut[][]>([]);
@@ -321,9 +366,9 @@ function App() {
   // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
   useEffect(() => {
     if (!cuts.length) return;
-    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ photos, videos, bgm, subs, stab, cuts }) }).catch(() => {}); }, 1000);
+    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ photos, videos, bgm, bgmStart, subs, stab, cuts }) }).catch(() => {}); }, 1000);
     return () => clearTimeout(t);
-  }, [cuts, photos, videos, bgm, subs, stab]);
+  }, [cuts, photos, videos, bgm, bgmStart, subs, stab]);
   async function restore() {
     const j = await invoke<string | null>('load_session');
     if (!j) { setError('저장된 편집이 없습니다'); return; }
@@ -331,7 +376,7 @@ function App() {
     setError(''); setReport(null); past.current = []; future.current = [];
     setPhotos(d.photos ?? ''); setVideos(d.videos ?? ''); setSubs(d.subs ?? true); setStab(d.stab ?? false);
     setCuts(d.cuts); setSel(0);
-    if (d.bgm) await setBgm(d.bgm);
+    await setBgm(d.bgm ?? '', d.bgmStart ?? 0);
   }
 
   async function auto(p = photos, v = videos) { await load(p, v); setPending('snap'); }
@@ -340,7 +385,7 @@ function App() {
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { bgm, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { bgm, bgmStart, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { setError(String(e)); }
     setBusy(''); setProg(null);
   }
@@ -405,19 +450,21 @@ function App() {
         )}
         {error && <span className="err">{error}</span>}
         {beats && <span className="bpm" title={beats.regular ? '' : '박이 불규칙해 맞춤 꺼짐'}>{beats.bpm.toFixed(0)}{beats.manual ? '·수동' : ''}{beats.regular ? '' : ' !'}</span>}
-        {bgm && <button className="icon" title="직접 박자 넣기" onClick={() => setTapping(true)}><Icon d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v4l3 2" /></button>}
-        <button className="icon" title="박자에 컷 맞추기" disabled={!beats?.regular || !cuts.length} onClick={snapToBeats}><Icon d="M3 12h4l3-8 4 16 3-8h4" /></button>
-        <button className={'icon' + (bgm ? ' on' : '')} title={bgm ? `BGM: ${name(bgm)} (다시 누르면 해제)` : 'BGM 선택'} onClick={async () => {
+        {bgm && <button className="txt" disabled={!!busy} onClick={() => { setTapping(false); setChoosingStart(true); }}>BGM 시작 {bgmStart.toFixed(1)}초</button>}
+        {bgm && <button className="icon" title="직접 박자 넣기" disabled={!!busy} onClick={() => { setChoosingStart(false); setTapping(true); }}><Icon d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v4l3 2" /></button>}
+        <button className="icon" title="박자에 컷 맞추기" disabled={!!busy || !beats?.regular || !cuts.length} onClick={snapToBeats}><Icon d="M3 12h4l3-8 4 16 3-8h4" /></button>
+        <button className={'icon' + (bgm ? ' on' : '')} title={bgm ? `BGM: ${name(bgm)} (다시 누르면 해제)` : 'BGM 선택'} disabled={!!busy} onClick={async () => {
           if (bgm) return setBgm('');
           const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
-          if (typeof f === 'string') setBgm(f);
+          if (typeof f === 'string') { await setBgm(f); setChoosingStart(true); }
         }}><Icon d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></button>
         <label className="check" title="흔들린 컷만 보정합니다 (자이로가 있으면 Gyroflow, 없으면 vidstab)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
         <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
         <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
-      {tapping && bgm && <TapPanel music={bgm} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
+      {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} onClose={() => setChoosingStart(false)} onApply={(start) => { setBgmStart(start); setChoosingStart(false); }} />}
+      {tapping && bgm && <TapPanel music={bgm} start={bgmStart} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
     </div>
   );
 }

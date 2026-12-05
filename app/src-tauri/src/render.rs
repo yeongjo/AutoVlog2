@@ -58,6 +58,17 @@ pub fn quant(d: f64) -> f64 {
     ((d * 30.0).round() / 30.0).max(1.0 / 30.0)
 }
 
+/// Round each cumulative cut end so frame rounding does not move later cuts off the beat grid.
+fn quantize_cuts(cuts: &[Cut]) -> Vec<Cut> {
+    let (mut target, mut rendered) = (0.0, 0.0);
+    cuts.iter().map(|c| {
+        target += c.dur;
+        let dur = quant(target - rendered);
+        rendered += dur;
+        Cut { dur, ..c.clone() }
+    }).collect()
+}
+
 /// Video-only segment for one cut (audio is cut separately as exact PCM, see `audio_args`).
 pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>, stab: Option<&str>) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
@@ -104,13 +115,13 @@ pub fn audio_args(c: &Cut, out: &str, has_audio: bool) -> Vec<String> {
     a
 }
 
-pub fn render(cuts: &[Cut], bgm: Option<&str>, out: &Path, work: &Path, progress: impl Fn(usize, usize)) -> Result<Report, String> {
+pub fn render(cuts: &[Cut], bgm: Option<(&str, f64)>, out: &Path, work: &Path, progress: impl Fn(usize, usize)) -> Result<Report, String> {
     if cuts.is_empty() {
         return Err("타임라인이 비었습니다".into());
     }
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let cuts: Vec<Cut> = cuts.iter().map(|c| Cut { dur: quant(c.dur), ..c.clone() }).collect();
+    let cuts = quantize_cuts(cuts);
     let cuts = &cuts[..];
     let (mut list, mut alist) = (String::new(), String::new());
     let (mut stabilized, mut gyroflow) = (0, 0);
@@ -277,7 +288,7 @@ mod tests {
         let r = render(&cuts, None, &out, &dir.join("work"), |_, _| {}).unwrap();
         let j = ffprobe_json(&["-show_entries", "stream=codec_type,duration", out.to_str().unwrap()]).unwrap();
         let dur = |t: &str| j["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == t).unwrap()["duration"].as_str().unwrap().parse::<f64>().unwrap();
-        let plan: f64 = cuts.iter().map(|c| quant(c.dur)).sum();
+        let plan = quant(cuts.iter().map(|c| c.dur).sum());
         assert!(r.decode_ok);
         assert!((dur("video") - dur("audio")).abs() < 0.1, "video {} audio {}", dur("video"), dur("audio"));
         assert!((dur("video") - plan).abs() < 0.1, "video {} plan {plan}", dur("video"));
@@ -288,6 +299,16 @@ mod tests {
         for d in [1.98, 2.02, 5.36, 1.32] {
             let f = quant(d) * 30.0;
             assert!((f - f.round()).abs() < 1e-9 && (quant(d) - d).abs() <= 1.0 / 60.0 + 1e-9, "{d}");
+        }
+    }
+
+    #[test]
+    fn frame_rounding_keeps_later_cuts_on_time() {
+        let cut = Cut { kind: "photo".into(), path: "test.jpg".into(), start: 0.0, dur: 1.98, talk: vec![], subs: vec![], stabilize: false, shake: 0.0, gyro: false };
+        let mut actual = 0.0;
+        for (i, cut) in quantize_cuts(&vec![cut; 56]).iter().enumerate() {
+            actual += cut.dur;
+            assert!((actual - 1.98 * (i + 1) as f64).abs() <= 1.0 / 60.0 + 1e-9);
         }
     }
 

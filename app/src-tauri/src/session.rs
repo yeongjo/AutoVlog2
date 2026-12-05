@@ -27,12 +27,13 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let (file, here) = (d.join("session.json"), d.join("a.jpg"));
         std::fs::write(&here, "x").unwrap();
-        let doc = serde_json::json!({ "bgm": "m.wav", "cuts": [{ "path": here, "start": 1.5 }, { "path": d.join("gone.mp4"), "start": 0 }] });
+        let doc = serde_json::json!({ "bgm": "m.wav", "bgmStart": 3.2, "cuts": [{ "path": here, "start": 1.5 }, { "path": d.join("gone.mp4"), "start": 0 }] });
         save(&file, &doc.to_string()).unwrap();
         let back: Value = serde_json::from_str(&load(&file).unwrap()).unwrap();
         assert_eq!(back["cuts"].as_array().unwrap().len(), 1);
         assert_eq!(back["cuts"][0]["start"], 1.5);
         assert_eq!(back["bgm"], "m.wav");
+        assert_eq!(back["bgmStart"], 3.2);
         assert!(save(&file, "not json").is_err());
         assert_eq!(load(&file).is_some(), true); // the failed save left the old session intact
     }

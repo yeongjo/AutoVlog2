@@ -56,14 +56,21 @@ fn loudnorm_stats(log: &str) -> Result<serde_json::Value, String> {
 }
 
 /// `joined` = video, `joined_audio` = the cuts' original sound (exact-length PCM); writes `out` (video copied, audio remixed + normalized).
-pub fn finalize(joined: &Path, joined_audio: &Path, bgm: Option<&str>, spans: &[(f64, f64)], duration: f64, work: &Path, out: &str) -> Result<(), String> {
+pub fn finalize(joined: &Path, joined_audio: &Path, bgm: Option<(&str, f64)>, spans: &[(f64, f64)], duration: f64, work: &Path, out: &str) -> Result<(), String> {
     let (j, ja) = (joined.to_str().unwrap(), joined_audio.to_str().unwrap());
     let mixed = work.join("mix.wav");
     let m = mixed.to_str().unwrap();
     match bgm {
-        Some(b) => {
+        Some((b, start)) => {
+            if start != 0.0 {
+                let probe = crate::ff::ffprobe_json(&["-show_entries", "format=duration", b])?;
+                let length = probe["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or_default();
+                if !start.is_finite() || start < 0.0 || start >= length {
+                    return Err("곡 길이를 벗어난 BGM 시작점입니다".into());
+                }
+            }
             let graph = format!(
-                "[1:a]atrim=duration={duration:.3},asetpts=PTS-STARTPTS,volume='{}':eval=frame,afade=t=out:st={:.3}:d=1.5[b];[0:a][b]amix=inputs=2:normalize=0:duration=first[m]",
+                "[1:a]asetpts=PTS-STARTPTS,atrim=start={start}:duration={duration:.3},asetpts=PTS-STARTPTS,volume='{}':eval=frame,afade=t=out:st={:.3}:d=1.5[b];[0:a][b]amix=inputs=2:normalize=0:duration=first[m]",
                 gain_expr(spans),
                 (duration - 1.5).max(0.0)
             );
@@ -99,6 +106,23 @@ mod tests {
         assert!(gain_expr(&[(1.0, 2.0)]).contains("clip(min((t-(1.000-0.25))"));
     }
 
+    #[test]
+    fn bgm_starts_at_offset_then_loops_from_the_beginning() {
+        let d = std::env::temp_dir().join("autovlog_mix_offset_test");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "color=size=32x32:d=5", "-c:v", "libx264", &p("j.mp4")]).unwrap();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=5", &p("j.wav")]).unwrap();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=1.3", "-f", "lavfi", "-i", "sine=frequency=880:duration=1", "-filter_complex", "concat=n=2:v=0:a=1", &p("bgm.wav")]).unwrap();
+        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some((&p("bgm.wav"), 1.3)), &[], 5.0, &d, &p("o.mp4")).unwrap();
+        let crossings = |at: &str| {
+            let (_, log) = ffmpeg(&["-ss", at, "-i", &p("o.mp4"), "-t", "0.4", "-af", "astats", "-f", "null", "-"]).unwrap();
+            log.split("Zero crossings rate: ").nth(1).unwrap().lines().next().unwrap().trim().parse::<f64>().unwrap()
+        };
+        assert!((crossings("0.1") - 2.0 * 880.0 / 48000.0).abs() < 0.002);
+        assert!((crossings("1.1") - 2.0 * 330.0 / 48000.0).abs() < 0.002);
+    }
+
     /// Real run: tone video audio + shorter looping BGM, speech span 4..6 s. BGM must drop there, and the result must hit the loudness target.
     #[test]
     fn bgm_ducks_and_output_is_normalized() {
@@ -109,7 +133,7 @@ mod tests {
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=24:duration=10", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=10", "-c:v", "libx264", "-c:a", "aac", &p("j.mp4")]).unwrap();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=3", &p("bgm.wav")]).unwrap();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "10", &p("j.wav")]).unwrap();
-        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some(&p("bgm.wav")), &[(4.0, 6.0)], 10.0, &d, &p("o.mp4")).unwrap();
+        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some((&p("bgm.wav"), 0.0)), &[(4.0, 6.0)], 10.0, &d, &p("o.mp4")).unwrap();
         let level = |ss: &str| {
             let (_, l) = ffmpeg(&["-v", "info", "-ss", ss, "-t", "1", "-i", &p("o.mp4"), "-vn", "-af", "volumedetect", "-f", "null", "-"]).unwrap();
             l.split("mean_volume: ").nth(1).unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap()

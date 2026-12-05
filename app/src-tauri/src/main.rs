@@ -80,13 +80,13 @@ fn rank_in(dir: &std::path::Path, path: &str, taken_at: &str, a: &mut analysis::
 }
 
 #[tauri::command]
-async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<String>) -> Result<render::Report, String> {
+async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<String>, bgm_start: Option<f64>) -> Result<render::Report, String> {
     let dir = data_dir(&app)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let out = dir.join("out").join(format!("autovlog-{stamp}.mp4"));
     let work = dir.join("work");
     tauri::async_runtime::spawn_blocking(move || {
-        render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()), &out, &work, |done, total| {
+        render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()).map(|b| (b, bgm_start.unwrap_or_default())), &out, &work, |done, total| {
             let _ = app.emit("render-progress", (done, total));
         })
     })
@@ -258,8 +258,12 @@ async fn clip_onsets(app: tauri::AppHandle, path: String, proxy: String) -> Resu
 }
 
 #[tauri::command]
-fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats) -> Vec<(f64, f64)> {
-    beat::snap(&cuts, &beats)
+fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats, bgm_start: Option<f64>) -> Result<Vec<(f64, f64)>, String> {
+    let start = bgm_start.unwrap_or_default();
+    if !start.is_finite() || start < 0.0 || (start > 0.0 && start >= beats.length) {
+        return Err("박자 분석 범위를 벗어난 BGM 시작점입니다".into());
+    }
+    Ok(beat::snap(&cuts, &beats, start))
 }
 
 /// Google Photos / YouTube upload and cleanup for one day folder, through the original sync script (node).

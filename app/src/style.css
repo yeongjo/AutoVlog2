@@ -73,3 +73,9 @@ footer .go { margin-left: auto; }
 .eval { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; background: var(--bg); color: var(--sub); font-size: 13px; }
 .eval.passed { color: #2e7d32; }
 .eval.failed { color: #c62828; }
+
+.bgm-start { width: min(340px, calc(100vw - 32px)); align-items: stretch; }
+.bgm-start > .row:first-child { justify-content: space-between; overflow-wrap: anywhere; }
+.bgm-start label { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.bgm-start input { grid-column: 1 / -1; width: 100%; margin: 0; }
+.bgm-start > .row:last-of-type { justify-content: flex-end; }

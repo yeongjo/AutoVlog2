@@ -130,16 +130,16 @@ pub struct CutIn {
 }
 
 /// The grid as heard when the music loops up to `until` seconds (a short song under a long video).
-fn looped(b: &Beats, until: f64) -> Beats {
+fn looped(b: &Beats, until: f64, start: f64) -> Beats {
     let len = if b.length > 0.0 { b.length } else { b.beats.last().copied().unwrap_or(0.0) + 60.0 / b.bpm.max(1.0) };
-    let rep = |v: &[f64]| -> Vec<f64> { (0..).map(|k| k as f64 * len).take_while(|o| *o < until).flat_map(|o| v.iter().map(move |x| x + o)).collect() };
+    let rep = |v: &[f64]| -> Vec<f64> { (0..).map(|k| k as f64 * len).take_while(|o| *o < until + start).flat_map(|o| v.iter().map(move |x| x + o - start)).filter(|t| *t >= 0.0).collect() };
     Beats { beats: rep(&b.beats), downbeats: rep(&b.downbeats), ..b.clone() }
 }
 
 /// New (start, end) per cut so ends fall on the music's beats. Output time starts at 0 = music start.
-pub fn snap(cuts: &[CutIn], b: &Beats) -> Vec<(f64, f64)> {
+pub fn snap(cuts: &[CutIn], b: &Beats, start: f64) -> Vec<(f64, f64)> {
     let total: f64 = cuts.iter().map(|c| c.end - c.start).sum();
-    let b = &looped(b, total * 1.2 + 30.0);
+    let b = &looped(b, total * 1.2 + 30.0, start);
     let keep = || cuts.iter().map(|c| (c.start, c.end)).collect();
     if !b.regular || b.beats.len() < 2 {
         return keep();
@@ -194,11 +194,24 @@ mod tests {
     }
 
     #[test]
+    fn offset_shifts_beats_and_loops_from_the_song_start() {
+        let b = grid(0.5, 8);
+        let start = 1.2;
+        let shifted = looped(&b, 5.0, start);
+        assert_eq!(shifted.beats[0], 1.5 - start);
+        assert_eq!(shifted.downbeats[0], 2.0 - start);
+        assert_eq!(shifted.downbeats[1], 4.0 - start);
+        let cuts = [cut(false, 0.0, 2.0, vec![], vec![])];
+        let [(s, e)] = snap(&cuts, &b, start).try_into().unwrap();
+        assert!(shifted.beats.iter().any(|t| (t - (e - s)).abs() < 1e-9));
+    }
+
+    #[test]
     fn cut_ends_land_on_beats_and_onsets_on_beats() {
         let b = grid(0.5, 80); // 120 bpm, downbeat every 2 s
         assert!(b.regular && (b.bpm - 120.0).abs() < 0.01);
         let cuts = vec![cut(true, 10.0, 13.3, vec![], vec![]), cut(false, 0.0, 2.2, vec![], vec![]), cut(true, 20.0, 24.0, vec![21.9], vec![])];
-        let r = snap(&cuts, &b);
+        let r = snap(&cuts, &b, 0.0);
         let mut t = 0.0;
         for (s, e) in &r {
             t += e - s;
@@ -217,7 +230,7 @@ mod tests {
         let b = grid(0.5, 20); // 10 s of music, cuts run to ~40 s
         let cuts: Vec<CutIn> = (0..10).map(|i| cut(false, 0.0, 3.3 + i as f64 * 0.01, vec![], vec![])).collect();
         let mut t = 0.0;
-        for (s, e) in snap(&cuts, &b) {
+        for (s, e) in snap(&cuts, &b, 0.0) {
             t += e - s;
             assert!((t % 0.5).min(0.5 - t % 0.5) < 1e-6, "end {t} off the looped grid");
         }
@@ -229,11 +242,11 @@ mod tests {
         let b = grid(0.5, 80);
         let talk = vec![Seg { start: 12.0, end: 14.0, text: "x".into() }];
         // 10 -> 13.3 ends inside speech 12..14; snapping must not move the end to another point inside it
-        let r = snap(&[cut(true, 10.0, 13.3, vec![], talk)], &b);
+        let r = snap(&[cut(true, 10.0, 13.3, vec![], talk)], &b, 0.0);
         assert!(!(12.05..13.95).contains(&r[0].1) || (r[0].1 - 13.3).abs() < 1e-9, "{:?}", r);
         let wobbly = from_lists(vec![0.0, 0.4, 1.1, 1.3, 2.4, 2.5, 3.9], vec![0.0], false, 4.0);
         assert!(!wobbly.regular);
-        assert_eq!(snap(&[cut(true, 1.0, 4.0, vec![], vec![])], &wobbly), vec![(1.0, 4.0)]);
+        assert_eq!(snap(&[cut(true, 1.0, 4.0, vec![], vec![])], &wobbly, 0.0), vec![(1.0, 4.0)]);
     }
 
     #[test]
