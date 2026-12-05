@@ -32,12 +32,18 @@ pub fn from_lists(beats: Vec<f64>, downbeats: Vec<f64>, manual: bool, length: f6
     Beats { bpm: if med > 0.0 { 60.0 / med } else { 0.0 }, regular: beats.len() >= 4 && mad < 0.12 * med, beats, downbeats, manual, length }
 }
 
+/// Seconds a typical spacebar tap lags the beat it answers (reaction + key + audio output); tune here.
+pub const TAP_LATENCY: f64 = 0.12;
+
 /// Beats from the user's taps (seconds into the music): the interval is the median gap, the grid is fitted
 /// to the taps, and the first tap is taken as a downbeat (every 4th beat after it).
 pub fn from_taps(taps: &[f64], music_len: f64) -> Option<Beats> {
     if taps.len() < 4 {
         return None;
     }
+    // people press after the beat they heard: shift every tap earlier by a fixed reaction delay
+    let taps: Vec<f64> = taps.iter().map(|t| t - TAP_LATENCY).collect();
+    let taps = &taps[..];
     let mut gaps: Vec<f64> = taps.windows(2).map(|w| w[1] - w[0]).collect();
     let rough = median(&mut gaps);
     if rough < 0.2 {
@@ -233,12 +239,24 @@ mod tests {
     #[test]
     fn taps_give_bpm_and_first_beat() {
         // 100 bpm (0.6 s), first tap at 1.0 s with a little human jitter
-        let taps = [1.0, 1.61, 2.19, 2.8, 3.4, 4.01];
+        let taps = [1.0, 1.61, 2.19, 2.8, 3.4, 4.01].map(|t| t + TAP_LATENCY);
         let b = from_taps(&taps, 30.0).unwrap();
         assert!((b.bpm - 100.0).abs() < 1.5, "{}", b.bpm);
         assert!((b.beats[1] - 1.0).abs() < 0.05, "first beat near the first tap: {:?}", &b.beats[..3]);
         assert!((b.downbeats[0] - b.beats.iter().copied().find(|x| (x - 1.0).abs() < 0.05).unwrap()).abs() < 1e-9);
         assert!(from_taps(&[1.0, 1.5], 30.0).is_none());
+    }
+
+    /// Taps made 0.15 s late with jitter on a 100 bpm grid: the fitted grid must land closer to the true beats than without the correction.
+    #[test]
+    fn late_taps_are_pulled_back_onto_the_beat() {
+        let jitter = [0.02, -0.03, 0.01, 0.03, -0.02, 0.0, -0.01, 0.02];
+        let taps: Vec<f64> = jitter.iter().enumerate().map(|(i, j)| 1.0 + 0.6 * i as f64 + 0.15 + j).collect();
+        let err = |b: &Beats| { let d = (b.beats[1] - 1.0).rem_euclid(0.6); d.min(0.6 - d) };
+        let fixed = err(&from_taps(&taps, 30.0).unwrap());
+        let raw = err(&from_taps(&taps.iter().map(|t| t + TAP_LATENCY).collect::<Vec<_>>(), 30.0).unwrap()); // = no correction
+        eprintln!("beat error before {:.0} ms, after {:.0} ms", raw * 1000.0, fixed * 1000.0);
+        assert!(fixed < 0.04 && fixed < raw / 3.0, "before {raw:.3} after {fixed:.3}");
     }
 
     #[test]
