@@ -354,7 +354,7 @@ function App() {
             const analysis = await invoke<Analysis>('analyze', { path: c.path, duration: c.duration, takenAt: c.taken_at });
             const best = analysis.candidates[0];
             setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best ? { start: best.start, end: best.end } : {}) } : x));
-            // speech keeps the first pick from starting/ending mid-sentence; no whisper -> no speech info, cut stays
+            // speech keeps the first pick from starting/ending mid-sentence; no SenseVoice -> no speech info, cut stays
             const speech = await invoke<Seg[]>('transcribe', { path: c.path, proxy: analysis.proxy }).catch(() => [] as Seg[]);
             const [s, e] = best ? await invoke<[number, number]>('protect', { start: best.start, end: best.end, segs: speech, duration: c.duration }) : [0, 0];
             const onsets = await invoke<number[]>('clip_onsets', { path: c.path, proxy: analysis.proxy }).catch(() => [] as number[]);

@@ -216,7 +216,7 @@ fn taste_reset(app: tauri::AppHandle) -> Result<prefs::Status, String> {
     })
 }
 
-/// Speech segments of a video (from its proxy); empty list when whisper is unavailable.
+/// Speech segments of a video (from its proxy); Err when SenseVoice is unavailable.
 #[tauri::command]
 async fn transcribe(app: tauri::AppHandle, path: String, proxy: String) -> Result<Vec<speech::Seg>, String> {
     let cache = data_dir(&app)?.join("cache");

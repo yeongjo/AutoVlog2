@@ -7,7 +7,7 @@
 - 사진 + 영상 폴더 읽기(EXIF/MP4 시각 맞춤), 사진은 중복 그룹 대표 선별(PhotoPick) 또는 `export` 폴더 사용
 - 영상별 추천 구간 8개(음량·움직임·장면 전환, 선택한 것을 학습), 장면 설명 점수(Gemma, 선택 사항)
 - 타임라인 편집: 구간 교체·조절, 이동·삭제, 되돌리기, 편집 세션 자동 저장과 이어하기
-- 자막(faster-whisper), 발화 구간 보호, BGM(발화 중 덕킹, −14 LUFS), 박자 맞춤(beat_this) / 직접 박자 넣기
+- 자막(SenseVoiceSmall + Silero VAD), 발화 구간 보호, BGM(발화 중 덕킹, −14 LUFS), 박자 맞춤(beat_this) / 직접 박자 넣기
 - 손떨림 보정(vidstab, 컷 단위), 자동 편집 버튼
 - 편집안 내보내기/불러오기(Codex·Claude용 bundle/edit.json), 구글포토·유튜브 업로드, 원본 지우기
 
@@ -27,7 +27,7 @@ cd src-tauri; cargo test
 ```text
 app/src/         화면 (React + TypeScript)
 app/src-tauri/   처리 (Rust): 분석, 렌더, 박자, 자막, 세션, 편집안
-app/tools/       사이드카: beat_this, faster-whisper, 업로드/지우기(node), 편집안 SKILL
+app/tools/       사이드카: beat_this, SenseVoice, 업로드/지우기(node), 편집안 SKILL
 docs/            진행 상황, 확인 기록, 스크린샷
 ```
 

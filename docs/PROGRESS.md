@@ -26,7 +26,7 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 알려진 ffmpeg 현상: 소스의 오디오 시작이 영상보다 0.1초 이상 늦고 컷이 그보다 앞에서 시작하면 `apad`가 멈춘다는 관찰이 있었다(3차에서 지금 ffmpeg로 오디오 지연 0.1~5초 × 컷 시작 0~15초를 돌려 봤으나 재현 안 됨 → 원인 미확정, 시간 제한으로 방어).
 - 편집: 되돌리기/다시하기(Ctrl+Z / Ctrl+Shift+Z, 슬라이더 드래그는 한 단계), 컷 앞·뒤 이동, 삭제.
 - 추천: 장면 전환(scdet)을 후보에 반영(경계를 가로지르면 ×0.8), "다음 추천 구간" 대체 선택, 선호 점수(±0.15 한도, 로지스틱 학습, 앱 데이터 `prefs.json`). 원본의 CLIP 임베딩 858차원 선호는 이식하지 않음(로컬 신호 4개만 사용). 분석 캐시에 버전을 넣어 점수 방식이 바뀌면 프록시는 두고 분석만 다시 한다.
-- 자막/발화: 원본 `faster_whisper_cli.py`(+HF 캐시 `Systran/faster-whisper-base`)를 외부 명령으로 호출(whisper.cpp는 이 PC에 없음). 발화 구간으로 첫 자동 선택의 시작·끝이 문장 중간에서 잘리지 않게 보호(최대 1.5초 이동), 컷별 자막 번인(`subtitles` 필터, 맑은 고딕).
+- 자막/발화: (9차에서 SenseVoiceSmall로 교체, 아래) 원본 `faster_whisper_cli.py`(+HF 캐시 `Systran/faster-whisper-base`)를 외부 명령으로 호출(whisper.cpp는 이 PC에 없음). 발화 구간으로 첫 자동 선택의 시작·끝이 문장 중간에서 잘리지 않게 보호(최대 1.5초 이동), 컷별 자막 번인(`subtitles` 필터, 맑은 고딕).
 - BGM: 사용자가 고른 음악 파일, 발화 구간에서만 −75% 덕킹(0.25초 램프), 최종 믹스 2패스 loudnorm(−14 LUFS, TP ≤ −1.5), LUFS·true peak를 렌더 보고에 표시.
 - Gemma: `llama-cli --image` 외부 명령(아래 "외부 도구 위치") + 원본이 쓰던 `gemma-4-E2B-it-Q4_K_M.gguf`/`mmproj-BF16.gguf`를 앱 데이터 `autovlog_models`에서 찾음. 모델·실행 파일이 없으면 꺼짐(점수 0, 순서 영향 없음). 3차 작업에서 설치·실제 호출 확인함.
 - 사진 선별: PhotoPick(`C:\Users\syj24\projects\photopick\src-tauri`)을 path 의존성으로 사용(코드 복사 없음, PhotoPick 저장소 수정 없음; 그쪽 작업 트리의 미커밋 변경 상태로 빌드됨). `<루트>/export/<날짜>` 또는 `<사진폴더>/export`에 사진이 있으면 그것만 사용, 없으면 dHash 중복 그룹(해밍 ≤18)별 미적 점수 최고 한 장. PhotoPick 모델(`%APPDATA%\com.autovlog.photopick\models`)이 없으면 점수 없이 전부 표시. 사진 1장당 약 1.7초(260725의 JPG 72장 → 약 2분).
@@ -123,6 +123,17 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - `SKILL.md`와 `ai.rs` 프롬프트에 바둑판 읽는 법(칸 번호 ↔ `sheetCell`)을 넣었다. import 검증은 바뀌지 않음(`sourceId`는 여전히 `source.path`).
 - 검사 `exchange::tests::photos_share_numbered_sheets_and_import_still_validates`(사진 14장+영상 1개 → 시트 2장·매핑·크기·영상 유지·import, 사진 1장이면 개별 복사). `cargo test` 52개 통과(선택 5), `npm run build` 통과.
 - 실제: `cargo test real_photo_sheets -- --ignored`로 260725 사진 72장 → 시트 6장(15초). 직접 열어 번호·사진이 선명한지 확인(`docs/screens/photos-sheet.jpg`). 실제 구독 AI 호출은 이번에도 하지 않음.
+
+## 9차 작업 (2026-12-13): 자막 엔진 SenseVoiceSmall
+
+- faster-whisper base 대신 SenseVoiceSmall(int8) + Silero VAD를 `app/tools/sensevoice_cli.py`(sherpa-onnx)로 돌린다. VAD 구간마다 한 번 인식하므로 구간의 시작·끝이 그대로 자막 타임스탬프(최소 무음 0.4초, 최대 8초로 끊음). `faster_whisper_cli.py`는 삭제.
+- 파이썬은 `beat.rs`와 같은 `ff::venv_python`: `AUTOVLOG_SPEECH_PYTHON` → `%LOCALAPPDATA%\AutoVlog\beatenv\Scripts\python.exe` → `python`.
+- 태그(`<|ko|>`, `<|NEUTRAL|>`, `<|Speech|>`, `<|woitn|>` 등)는 Rust `speech::clean`에서 지우고, 글자·숫자가 없는 구간(VAD 잡음 ".")은 버린다(sherpa-onnx 2.0.4는 이미 태그를 빼고 주지만 방어). 캐시는 `<키>.sensevoice.speech.json`이라 예전 `<키>.speech.json`은 읽지 않는다(지우지도 않음).
+- 설치(총 약 230MB, `~/.cache/huggingface`의 faster-whisper-base는 건드리지 않음):
+  - `& $env:LOCALAPPDATA\AutoVlog\beatenv\Scripts\pip install sherpa-onnx` (2.0.4)
+  - `%LOCALAPPDATA%\AutoVlog\sensevoice\`에 `model.int8.onnx`(239MB)·`tokens.txt`(sherpa-onnx 릴리스 `asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2`에서 꺼냄) + `silero_vad.onnx`(0.6MB, 같은 릴리스). 없으면 자막만 꺼짐(오류 줄에 이유).
+- 검사 `speech::tests::sensevoice_tags_are_stripped`(태그 제거, 잡음 구간 버림, 보호 동작). `cargo test` 53개 통과(선택 6), `npm run build` 통과.
+- 실제(`cargo test real_sensevoice -- --ignored --nocapture`): 260725 `C2304.MP4`(3분 45초 대화) → 41구간, 오디오 추출 포함 13.2초(CPU). 첫 대사 19.75–21.36초 "곡 기록할 때.", "아 알아봤어요 우리 바다는 몸이 잘떼기라도 하지 계곡은 잘떼지도 않아 맞지?", "진짜 거미줄이죠." 등. 같은 구간을 faster-whisper base는 "계곡"을 "제국"으로 적었다(8초). 남은 오류: 겹친 글자("비슷한한가"), 빠른 말에서 띄어쓰기가 조각나는 구간("알 아 보고"), 고유명사.
 
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 결과 품질 확인.

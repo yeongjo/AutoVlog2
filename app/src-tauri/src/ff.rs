@@ -48,6 +48,11 @@ pub fn tools_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AutoVlog"))
 }
 
+/// Python for sidecars: `env` var, else the app venv %LOCALAPPDATA%/AutoVlog/beatenv (setup in docs/PROGRESS.md), else `python`.
+pub fn venv_python(env: &str) -> String {
+    std::env::var(env).ok().or_else(|| tools_dir().map(|d| d.join("beatenv/Scripts/python.exe")).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())).unwrap_or("python".into())
+}
+
 /// ffmpeg that is killed after `secs` (an `apad` chain was seen to stall on sources whose audio starts late); Err on timeout or failure.
 pub fn ffmpeg_timeout(args: &[&str], secs: u64) -> Result<(), String> {
     run_timeout("ffmpeg", args, secs)
