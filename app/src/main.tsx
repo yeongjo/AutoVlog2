@@ -55,6 +55,12 @@ function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut
   const span = preview ?? cut;
   const aes = a?.candidates.find((c) => Math.abs(c.start - cut.start) < 0.05)?.aesthetic ?? 0;
   useEffect(() => { setPreview(null); }, [cut.id]);
+  // thumbnail strip + waveform behind the track (made once per video, cached)
+  const [art, setArt] = useState(['', '']);
+  useEffect(() => {
+    setArt(['', '']);
+    if (a) invoke<[string, string]>('strip', { proxy: a.proxy, duration: max }).then(setArt).catch(() => {});
+  }, [a?.proxy]);
   useEffect(() => { if (v.current) { v.current.currentTime = span.start; v.current.play().catch(() => {}); } }, [cut.id, span.start, span.end]);
   if (cut.kind === 'photo') {
     return (
@@ -75,6 +81,8 @@ function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut
       {a ? <video ref={v} className="stage" src={convertFileSrc(a.proxy)} muted={false} onTimeUpdate={(e) => { const t = e.currentTarget; if (t.currentTime >= span.end || t.currentTime < span.start - 0.5) t.currentTime = span.start; }} controls />
          : <div className="stage wait">분석 중</div>}
       <div className="track">
+        {art[0] && <img className="thumbs" src={convertFileSrc(art[0])} alt="" />}
+        {art[1] && <img className="wave" src={convertFileSrc(art[1])} alt="" />}
         {a?.candidates.map((c, i) => <i key={i} className="mark" style={{ left: `${(c.start / max) * 100}%`, width: `${((c.end - c.start) / max) * 100}%`, opacity: 0.25 + 0.5 * c.score }} />)}
         <i className="sel" style={{ left: `${(span.start / max) * 100}%`, width: `${((span.end - span.start) / max) * 100}%` }} />
         <input type="range" aria-label="시작" min={0} max={max} step={0.1} value={cut.start} onChange={(e) => setStart(+e.target.value)} />
@@ -206,8 +214,7 @@ function TastePanel({ t, run, onClose }: { t: Taste; run: (cmd: string) => void;
 }
 
 function App() {
-  const [photos, setPhotos] = useState('');
-  const [videos, setVideos] = useState('');
+  const [folder, setFolder] = useState('');
   const [cuts, setCuts] = useState<Cut[]>([]);
   const [sel, setSel] = useState(0);
   const [busy, setBusy] = useState('');
@@ -231,8 +238,8 @@ function App() {
     if (cmd === 'taste_reset' && !(await ask('취향 응답, 모델, 이전 모델을 모두 지웁니다. 원본과 저장한 컷은 그대로입니다.', { title: '취향 초기화', kind: 'warning' }))) return;
     try { setError(''); setTaste(await invoke<Taste>(cmd)); if (cmd === 'taste_reset') setAnswers({}); } catch (e) { setError(String(e)); }
   }
-  // 날짜 화면의 업로드/지우기: the day is the folder name (260725) of the video (cam) or photo folder
-  const day = name((videos || photos).replace(/[\/]+$/, '')) ?? '';
+  // 날짜 화면의 업로드/지우기: the day is the folder name (260725)
+  const day = name(folder.replace(/[\\/]+$/, '')) ?? '';
   const [sync, setSync] = useState<Record<string, any> | null>(null);
   async function runSync(what: 'photos' | 'videos' | 'cleanup') {
     if (what === 'cleanup' && !(await ask(`${day}: 업로드가 확인된 영상과 export 사진을 휴지통으로 옮깁니다. 업로드 안 된 파일은 남깁니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
@@ -306,10 +313,10 @@ function App() {
 
   useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
 
-  async function load(p = photos, v = videos) {
+  async function load(f = folder) {
     setError(''); setReport(null); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
-      const media = await invoke<Media[]>('scan', { photos: p, videos: v });
+      const media = await invoke<Media[]>('scan', { folder: f });
       const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
       setCuts(list);
       const vids = list.filter((c) => c.kind === 'video');
@@ -366,21 +373,24 @@ function App() {
   // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
   useEffect(() => {
     if (!cuts.length) return;
-    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ photos, videos, bgm, bgmStart, subs, stab, cuts }) }).catch(() => {}); }, 1000);
+    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, subs, stab, cuts }) }).catch(() => {}); }, 1000);
     return () => clearTimeout(t);
-  }, [cuts, photos, videos, bgm, bgmStart, subs, stab]);
+  }, [cuts, folder, bgm, bgmStart, subs, stab]);
   async function restore() {
     const j = await invoke<string | null>('load_session');
     if (!j) { setError('저장된 편집이 없습니다'); return; }
     const d = JSON.parse(j);
     setError(''); setReport(null); past.current = []; future.current = [];
-    setPhotos(d.photos ?? ''); setVideos(d.videos ?? ''); setSubs(d.subs ?? true); setStab(d.stab ?? false);
+    // sessions saved before the single folder kept photos/videos apart; the video (cam) folder is the day's folder
+    const f = d.folder ?? d.videos ?? d.photos ?? '';
+    if (f) await invoke('allow_folder', { folder: f });
+    setFolder(f); setSubs(d.subs ?? true); setStab(d.stab ?? false);
     setCuts(d.cuts); setSel(0);
     await setBgm(d.bgm ?? '', d.bgmStart ?? 0);
   }
 
-  async function auto(p = photos, v = videos) { await load(p, v); setPending('snap'); }
-  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setPhotos, setVideos, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  async function auto(f = folder) { await load(f); setPending('snap'); }
+  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setFolder, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
@@ -397,10 +407,9 @@ function App() {
   return (
     <div className="app">
       <header>
-        <PathInput label="사진" value={photos} onChange={setPhotos} />
-        <PathInput label="영상" value={videos} onChange={setVideos} />
-        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => load()}>불러오기</button>
-        <button className="go" disabled={!!busy || (!photos && !videos)} onClick={() => auto()}>자동 편집</button>
+        <PathInput label="폴더" value={folder} onChange={setFolder} />
+        <button className="go" disabled={!!busy || !folder} onClick={() => load()}>불러오기</button>
+        <button className="go" disabled={!!busy || !folder} onClick={() => auto()}>자동 편집</button>
         <span className="status">{busy}</span>
         {day && <span className="tools">
           <button className="txt" disabled={!!busy || !day} onClick={() => runSync('photos')}>구글포토 올리기</button>

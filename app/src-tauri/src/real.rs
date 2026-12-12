@@ -18,7 +18,7 @@ fn data(tag: &str) -> PathBuf {
 
 fn analyzed(dir: &Path) -> Vec<(media::Media, analysis::Analysis)> {
     DAYS.iter()
-        .flat_map(|day| media::scan("", day))
+        .flat_map(|day| media::scan(day))
         .filter(|m| m.kind == "video")
         .map(|m| {
             let a = analysis::analyze(&m.path, m.duration, &dir.join("cache")).unwrap();

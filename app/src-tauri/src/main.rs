@@ -25,27 +25,42 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path().app_data_dir().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-async fn scan(app: tauri::AppHandle, photos: String, videos: String) -> Result<Vec<media::Media>, String> {
-    // the webview may only load files from folders the user chose
-    let export = photos::export_dir(std::path::Path::new(&photos)).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    for d in [&photos, &videos, &export] {
-        if !d.is_empty() {
-            app.asset_protocol_scope().allow_directory(d, true).map_err(|e| e.to_string())?;
-        }
+/// The webview may only load files from the folder the user chose, the day's export folder (which may sit outside it)
+/// and the proxy cache. The scope is not persisted, so a restored session asks again. Returns the export folder.
+fn allow(app: &tauri::AppHandle, folder: &str) -> Result<Option<PathBuf>, String> {
+    let export = photos::export_dir(std::path::Path::new(folder));
+    for d in [Some(PathBuf::from(folder)), export.clone(), Some(data_dir(app)?.join("cache"))].into_iter().flatten() {
+        app.asset_protocol_scope().allow_directory(d, true).map_err(|e| e.to_string())?;
     }
-    app.asset_protocol_scope().allow_directory(data_dir(&app)?.join("cache"), true).map_err(|e| e.to_string())?;
+    Ok(export)
+}
+
+#[tauri::command]
+fn allow_folder(app: tauri::AppHandle, folder: String) -> Result<(), String> {
+    allow(&app, &folder).map(|_| ())
+}
+
+#[tauri::command]
+async fn scan(app: tauri::AppHandle, folder: String) -> Result<Vec<media::Media>, String> {
+    if folder.trim().is_empty() {
+        return Err("폴더를 고르세요".into());
+    }
+    let export = allow(&app, &folder)?;
     tauri::async_runtime::spawn_blocking(move || {
         // an export folder for the day wins; otherwise keep the best photo of each duplicate group
-        let export = photos::export_dir(std::path::Path::new(&photos));
-        let mut list = media::scan(export.as_ref().map(|d| d.to_string_lossy().into_owned()).as_deref().unwrap_or(&photos), &videos);
-        if export.is_none() && !photos.is_empty() {
+        let mut list = media::scan(&folder);
+        if export.is_none() {
             let paths: Vec<String> = list.iter().filter(|m| m.kind == "photo").map(|m| m.path.clone()).collect();
-            let keep: std::collections::HashSet<String> = photos::select(&photos, &paths).into_iter().filter(|p| p.pick).map(|p| p.path).collect();
+            let keep: std::collections::HashSet<String> = photos::select(&folder, &paths).into_iter().filter(|p| p.pick).map(|p| p.path).collect();
             list.retain(|m| m.kind != "photo" || keep.contains(&m.path));
         }
         list
     }).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn strip(proxy: String, duration: f64) -> Result<(String, String), String> {
+    tauri::async_runtime::spawn_blocking(move || analysis::strip(&proxy, duration)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -290,7 +305,7 @@ async fn sync(what: String, day: String) -> Result<serde_json::Value, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
