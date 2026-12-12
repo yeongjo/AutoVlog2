@@ -31,6 +31,7 @@ const UP = 'M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4
 const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9z';
 const LENGTHS: [number, string][] = [[0, '길이 자동'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']];
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const name = (p: string) => p.split(/[\\/]/).pop();
 
 function Icon({ d }: { d: string }) {
@@ -501,8 +502,10 @@ function App() {
         <section className="strip">
           {cuts.map((c, i) => (
             <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '')} onClick={() => setSel(i)}>
-              {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}</div>}
-              <span className="meta"><b>{i + 1}</b>{c.taken_at.slice(11, 16)}{shakeOf(c) >= SHAKY && <i className="shaky" title="흔들림"><Icon d={WAVE} /></i>}<em>{(c.end - c.start).toFixed(1)}s</em></span>
+              {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
+                {/* where in the whole video this cut comes from; other cuts of the same video in a faint tone */}
+                <span className="span">{cuts.filter((x) => x.path === c.path).map((x) => <i key={x.id} className={x.id === c.id ? 'on' : ''} style={{ left: `${(x.start / c.duration) * 100}%`, width: `${((x.end - x.start) / c.duration) * 100}%` }} />)}</span></div>}
+              <span className="meta" title={`${c.taken_at.slice(11, 16)}${c.kind === 'video' ? ` · ${clock(c.start)}–${clock(c.end)} / ${clock(c.duration)}` : ''}`}><b>{i + 1}</b>{c.kind === 'video' ? `${clock(c.start)}–${clock(c.end)}` : c.taken_at.slice(11, 16)}{shakeOf(c) >= SHAKY && <i className="shaky" title="흔들림"><Icon d={WAVE} /></i>}<em>{(c.end - c.start).toFixed(1)}s</em></span>
             </div>
           ))}
         </section>

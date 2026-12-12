@@ -145,5 +145,11 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
   - 실제: `cargo test real_portrait -- --ignored --nocapture` — `cam/260706/DSC03063.JPG`(6000×4000, EXIF 회전 6 → 세로) 3초 컷 2개, 3.7초에 렌더, 6.00초, 디코드 오류 0. 왼쪽 300px 띠의 최소 밝기 YAVG 66(검은 여백 아님). 가운데 영역의 프레임 간 차이 1.37~2.97(멈춘 프레임 없음, 튐 없음). 첫/마지막 프레임 `docs/screens/portrait-photo-zoom.jpg`.
 - 검사: `ai::tests`(요청·길이·모델 인자, 다른 CLI 모델 거부, 단계 표시, 취소 시 손자 프로세스까지 멈춤), `exchange::tests`(bundle의 request·target), `render::tests::portrait_photo_fills_frame_and_zooms_smoothly`, `corrected_caption_wins_over_raw_subtitles`. `cargo test` 58개 통과(선택 7), `npm run build` 통과.
 
+## 11차 작업 (2026-12-13): 그리드 섬네일 구간 표시·추천 간격
+
+- **왼쪽 그리드 구간 표시**: 영상 컷 섬네일 아래쪽에 전체 영상 길이 대비 구간 바(어두운 바 위, 현재 컷은 파란색, 같은 영상의 다른 컷은 은은한 흰색). 메타 줄은 영상 컷이면 촬영 시각 대신 `0:21–0:25`(초 단위), 사진 컷은 그대로 촬영 시각. 툴팁에 촬영 시각 · 구간 / 영상 길이. 줄바꿈 없음(`white-space: nowrap`). 사진 카드에는 바 없음. 화면 `docs/screens/grid-clip-range.png`(260517 세션 + C2206에서 컷 3개: 0:21, 0:50, 1:12).
+- **추천 간격**: 추천 구간끼리 시작이 `4초 + GAP(3초)` 이상 떨어져야 한다(딱 붙은 두 구간은 점수 높은 쪽만). 첫 후보는 항상 남으므로 짧은 영상도 최소 1개. `analysis::VERSION` 5로 올림 → 프록시는 재사용, 분석만 다시. 검사 `analysis::tests::touching_spans_keep_only_the_better_one`.
+- `cargo test` 59개 통과(선택 7), `npm run build` 통과. 알려진 불안정: `ai::tests::fake_cli_edit_lands_and_failures_say_why`가 `cancel_stops_the_cli_and_its_children`와 같은 전역 `CANCEL`을 써서 병렬 실행 때 가끔 "취소했습니다"로 실패(다시 돌리면 통과, 이번 변경과 무관).
+
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 편집안·자막 교정 품질 확인.

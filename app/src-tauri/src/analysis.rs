@@ -48,7 +48,9 @@ pub struct Analysis {
     pub version: u32,
 }
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
+/// seconds of gap kept between recommended spans, so back-to-back picks collapse into the better one
+const GAP: f64 = 3.0;
 
 /// Per-second bins as a dense list.
 fn dense(m: &BTreeMap<usize, f64>, secs: usize) -> Vec<f64> {
@@ -140,7 +142,7 @@ fn normalize(mut b: BTreeMap<usize, f64>) -> BTreeMap<usize, f64> {
     b
 }
 
-/// Best non-overlapping WINDOW-second spans by 0.6 audio + 0.4 motion, best first.
+/// Best WINDOW-second spans at least GAP apart by 0.6 audio + 0.4 motion, best first.
 pub fn candidates(audio: &BTreeMap<usize, f64>, motion: &BTreeMap<usize, f64>, cuts: &[f64], duration: f64) -> Vec<Candidate> {
     let len = WINDOW.min(duration);
     let at = |m: &BTreeMap<usize, f64>, s: usize| m.get(&s).copied().unwrap_or(0.0);
@@ -158,7 +160,7 @@ pub fn candidates(audio: &BTreeMap<usize, f64>, motion: &BTreeMap<usize, f64>, c
     spans.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.start.total_cmp(&b.start)));
     let mut out: Vec<Candidate> = vec![];
     for c in spans {
-        if out.len() < MAX_CANDIDATES && out.iter().all(|o| (o.start - c.start).abs() >= len) {
+        if out.len() < MAX_CANDIDATES && out.iter().all(|o| (o.start - c.start).abs() >= len + GAP) {
             out.push(c);
         }
     }
@@ -254,6 +256,16 @@ mod tests {
         assert!(c.iter().enumerate().all(|(i, x)| c[i + 1..].iter().all(|y| (x.start - y.start).abs() >= 4.0)));
         let short = candidates(&BTreeMap::new(), &BTreeMap::new(), &[], 2.5);
         assert_eq!((short[0].start, short[0].end), (0.0, 2.5));
+    }
+
+    #[test]
+    fn touching_spans_keep_only_the_better_one() {
+        // loud at 10-13 s (best) and 14-17 s (second): touching windows, so only the 10 s one survives
+        let a: BTreeMap<usize, f64> = (0..30).map(|s| (s, match s { 10..=13 => 1.0, 14..=17 => 0.9, _ => 0.0 })).collect();
+        let c = candidates(&a, &BTreeMap::new(), &[], 30.0);
+        assert_eq!(c[0].start, 10.0);
+        assert!(c.iter().all(|x| x.start == 10.0 || (x.start - 10.0).abs() >= WINDOW + GAP));
+        assert!(c.iter().enumerate().all(|(i, x)| c[i + 1..].iter().all(|y| (x.start - y.start).abs() >= WINDOW + GAP)));
     }
 
     #[test]

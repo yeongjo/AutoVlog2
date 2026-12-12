@@ -94,3 +94,8 @@ footer .go { margin-left: auto; }
 .spin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--acc); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .caption { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); text-align: center; }
+.cut .vid { position: relative; }
+.span { position: absolute; left: 6px; right: 6px; bottom: 6px; height: 5px; border-radius: 3px; background: rgba(0,0,0,.55); overflow: hidden; }
+.span i { position: absolute; top: 0; bottom: 0; min-width: 2px; background: rgba(255,255,255,.4); }
+.span i.on { z-index: 1; background: #4d8bff; }
+.meta { white-space: nowrap; font-variant-numeric: tabular-nums; }
