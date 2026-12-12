@@ -1,0 +1,44 @@
+// npm test (node --test strips the TypeScript types of preview.ts)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt } from '../src/preview.ts';
+
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+
+test('timeline second maps to cut and offset', () => {
+  const durs = [2, 4, 1.5];
+  assert.deepEqual(starts(durs), [0, 2, 6, 7.5]);
+  assert.deepEqual(locate(durs, 0), [0, 0]);
+  assert.deepEqual(locate(durs, 1.99), [0, 1.99]);
+  assert.deepEqual(locate(durs, 2), [1, 0]); // a boundary belongs to the next cut
+  assert.deepEqual(locate(durs, 6.5), [2, 0.5]);
+  assert.deepEqual(locate(durs, 99), [2, 1.5]);
+  assert.deepEqual(locate(durs, -1), [0, 0]);
+});
+
+test('BGM follows the pin and loops', () => {
+  near(musicAt(10, musicStart(30, null, 60, 100), 100), 40);
+  // end pin 50 on a 60 s video of a 100 s song: starts at 90, wraps, ends exactly on 50
+  const s = musicStart(0, 50, 60, 100);
+  near(s, 90);
+  near(musicAt(60, s, 100), 50);
+  near(musicAt(5, s, 100), 95);
+});
+
+test('speech moves onto the timeline and ducks the BGM', () => {
+  const cuts = [{ start: 0, end: 2 }, { start: 10, end: 14, speech: [{ start: 9, end: 11, text: 'a' }, { start: 13, end: 20, text: 'b' }] }];
+  assert.deepEqual(talkSpans(cuts), [[2, 3], [5, 6]]);
+  const sp = talkSpans(cuts);
+  near(bgmGain(sp, 0.5, 100), 0.5);
+  near(bgmGain(sp, 2.5, 100), 0.125);
+  near(bgmGain(sp, 1.875, 100), 0.5 * (1 - 0.75 * 0.5)); // halfway down the ramp
+  near(bgmGain([], 100 - 0.75, 100), 0.25); // fade-out
+});
+
+test('caption wins over the raw lines', () => {
+  const c = { start: 10, end: 14, speech: [{ start: 11, end: 12, text: 'raw' }] };
+  assert.equal(subtitleAt(c, 1.5), 'raw');
+  assert.equal(subtitleAt(c, 0.5), '');
+  assert.equal(subtitleAt({ ...c, caption: 'fixed' }, 0.5), 'fixed');
+  assert.equal(subtitleAt({ ...c, caption: '' }, 1.5), '');
+});

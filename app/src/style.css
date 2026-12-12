@@ -104,3 +104,23 @@ footer .go { margin-left: auto; }
 .span i { position: absolute; top: 0; bottom: 0; min-width: 2px; background: rgba(255,255,255,.4); }
 .span i.on { z-index: 1; background: #4d8bff; }
 .meta { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.txt.on { border-color: var(--acc); color: var(--acc); }
+footer .preview { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+footer .preview svg { width: 14px; height: 14px; }
+footer .preview ~ .go { margin-left: 0; }
+.pv { position: relative; overflow: hidden; display: block; }
+.pv > video, .pv .photo, .pv .photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.pv > video { visibility: hidden; }
+.pv > video.on { visibility: visible; }
+.pv .photo img.blur { object-fit: cover; filter: blur(24px) brightness(.88); transform: scale(1.1); }
+.pv .wait { position: absolute; inset: 0; display: grid; place-items: center; }
+.pv-sub { position: absolute; left: 50%; bottom: 6%; transform: translateX(-50%); max-width: 86%; margin: 0; padding: 4px 12px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; font-size: 18px; text-align: center; }
+.pvbar { display: flex; align-items: center; gap: 12px; }
+.tl { position: relative; flex: 1; height: 28px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); overflow: hidden; cursor: pointer; touch-action: none; }
+.tl i { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.tl .cur { top: auto; height: 3px; z-index: 1; background: var(--acc); }
+.tl .fill { left: 0; background: rgba(47,111,237,.28); }
+.tl .tick { width: 1px; background: var(--line); }
+.tl .head { width: 2px; margin-left: -1px; background: var(--acc); }
+.pvbar .clock { color: var(--sub); font-variant-numeric: tabular-nums; }

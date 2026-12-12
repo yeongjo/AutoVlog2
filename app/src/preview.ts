@@ -1,0 +1,44 @@
+// Timeline math for the whole-video preview (and the BGM window). Plain functions so `npm test` can check them.
+// The preview uses the raw cut lengths; the render rounds each cut to 1/30 s, so the two can drift by a few frames.
+
+type Span = { start: number; end: number };
+type Talk = Span & { text: string };
+
+// music time at the video's first frame; an end pin wraps round the looping song (same as mix::Pin::start)
+export const musicStart = (start: number, end: number | null, dur: number, len: number) => end == null || !len ? start : (((end - dur) % len) + len) % len;
+
+// timeline start of each cut, plus the total at the end
+export const starts = (durs: number[]) => durs.reduce((a, d) => (a.push(a[a.length - 1] + d), a), [0]);
+
+// timeline second -> [cut index, seconds into that cut]; past the end stays on the last cut's end
+export function locate(durs: number[], t: number): [number, number] {
+  let at = 0;
+  for (let i = 0; i < durs.length; i++) {
+    if (t < at + durs[i] || i === durs.length - 1) return [i, Math.min(Math.max(0, t - at), durs[i])];
+    at += durs[i];
+  }
+  return [0, 0];
+}
+
+// music time heard at timeline second t (the song loops)
+export const musicAt = (t: number, start: number, len: number) => (len ? (start + t) % len : start + t);
+
+// spoken spans of every cut on the timeline (render::talk + the per-cut offsets of render.rs)
+export function talkSpans(cuts: (Span & { speech?: Talk[] })[]): [number, number][] {
+  let at = 0;
+  return cuts.flatMap((c) => {
+    const o = at - c.start;
+    at += c.end - c.start;
+    return (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) + o, Math.min(g.end, c.end) + o]);
+  });
+}
+
+// BGM volume at t like mix::gain_expr (0.5, −75% under speech with 0.25 s ramps) and its 1.5 s fade-out
+export function bgmGain(spans: [number, number][], t: number, total: number) {
+  const duck = Math.min(1, spans.reduce((s, [a, b]) => s + Math.min(Math.max(Math.min((t - (a - 0.25)) / 0.25, (b + 0.25 - t) / 0.25), 0), 1), 0));
+  return 0.5 * (1 - 0.75 * duck) * Math.min(Math.max((total - t) / 1.5, 0), 1);
+}
+
+// the subtitle shown at `off` seconds into a cut: the corrected caption wins ('' = none), else the raw line under it
+export const subtitleAt = (c: Span & { caption?: string; speech?: Talk[] }, off: number) =>
+  c.caption != null ? c.caption : c.speech?.find((g) => g.start <= c.start + off && c.start + off < g.end)?.text ?? '';

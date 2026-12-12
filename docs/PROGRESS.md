@@ -3,7 +3,7 @@
 ## 지금 상태
 Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에 있고 Flutter 코드는 삭제했다(옛 코드는 git 기록, 커밋 "Flutter 앱 삭제" 이전). 안드로이드 앱·모델 설치 화면은 오너 결정으로 옮기지 않음.
 
-실행: `cd app && npm install && npm run tauri dev` (ffmpeg/ffprobe가 PATH에 있어야 함). 검사: `cd app/src-tauri && cargo test`.
+실행: `cd app && npm install && npm run tauri dev` (ffmpeg/ffprobe가 PATH에 있어야 함). 검사: `cd app/src-tauri && cargo test`, `cd app && npm test`(미리보기 시간 계산).
 
 ## 완료
 - 폴더 하나(7차부터, 아래) → 촬영 시각순 읽기. EXIF(로컬)와 MP4 creation_time(UTC→로컬) 시간대 맞춤 (`media.rs`, 자정 넘기는 변환 검사 있음).
@@ -160,6 +160,19 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - **폴더별 편집 기록**: 자동 저장 때 `session.json`과 함께 앱 데이터 `sessions/<폴더 경로를 영숫자·_로 바꾼 이름>.json`에도 쓴다(대소문자·`\`/`/`·끝 슬래시 무시, 파일 안의 폴더로 다시 확인). 불러오기를 누르면 그 폴더 기록이 있으면 분석 없이 바로 복원(사라진 원본 제외, `allow_folder` 다시 허용)하고 푸터에 "이전 편집 기록을 불러왔어요 [처음부터 다시]". 예전 `session.json`만 있어도 그 폴더면 이어서 연다. "자동 편집"은 항상 처음부터 다시 분석한다. 헤더의 "저장된 편집 이어서 하기"는 그대로 최신 세션.
 - 검사: `mix::tests::end_pin_follows_the_video_length_and_wraps_around_the_song`, `end_pinned_bgm_finishes_exactly_on_the_end_point`(합성 곡 330→880Hz 경계를 끝점으로, 출력 마지막·반복 위치를 `atrim`으로 측정; 끝점을 50ms 어긋나게 바꾸면 실패 확인. `-ss` 입력 탐색은 수십 ms 틀려서 쓰지 않음), `beat::tests::end_pin_keeps_the_length_so_inner_cuts_sit_on_the_grid_it_implies`, `session::tests::each_folder_comes_back_with_its_own_edit`(A 저장→B 저장→A 다시 열기, 컷·끝점 복원, 예전 단일 세션 호환). `cargo test` 63개 통과(선택 7), `npm run build` 통과.
 - 실제 앱: 260517 세션(35컷 1:47.9) + `Becoming I Judah Earl…mp3`(3:04) 끝점 2:52.0을 창 한 번 띄워 캡처. 시험 전 `session.json`은 해시가 같은 백업으로 되돌리고 시험으로 생긴 `sessions/`는 지웠다. 귀로 들어 본 끝맺음 확인과 실제 렌더 파일 확인은 안 함.
+
+## 13차 작업 (2026-12-13): 렌더 전 전체 미리보기
+
+- **전체 미리보기**: 푸터 렌더 버튼 옆 `▷ 전체 미리보기`(누르면 1번 컷부터 재생, 한 번 더 누르거나 진행 막대 옆 `편집`으로 돌아감). 2열 그리드 + 오른쪽 스테이지는 그대로, 스테이지 자리에 플레이어(`FullPreview`, `main.tsx`)가 들어간다.
+  - 영상 컷: 프록시의 `[start, end)`를 재생. `<video>` 두 개를 번갈아 써서(영상 컷 순번 % 2) 다음 영상 컷은 미리 불러와 시작점에 멈춰 둔다. 재생 중인 영상이 시계 역할이라 버퍼링 중엔 시간이 멈춘다. 사진 컷은 벽시계, 렌더처럼 흐린 배경(cover + blur) 위 원본 + 1.0↔1.05 줌(짝수 컷 줌인, 홀수 줌아웃). 다음 사진은 숨긴 `<img>`로 미리 불러옴.
+  - 자막(체크 켜짐): 교정 자막 `caption`이 있으면 그것(`""`면 없음), 없으면 그 시각의 SenseVoice 줄을 화면 아래에.
+  - BGM: `musicStart`(시작점/끝점)로 정한 시각 + 경과 시간, 곡 끝에서 반복. 0.25초 넘게 어긋나면 다시 맞추고, 볼륨은 렌더와 같은 식(0.5, 발화 구간 −75%·0.25초 램프, 마지막 1.5초 페이드).
+  - 진행 막대: 전체 길이 기준, 컷 경계 눈금, 현재 컷은 막대 아래 파란 줄, `0:56 / 1:47`, 클릭·드래그로 아무 시점이나 이동. 재생/일시정지(끝에서 누르면 처음부터).
+  - 왼쪽 그리드: 재생 중인 컷이 선택(파란 테두리)되고 화면 밖이면 스크롤. 그리드 컷을 누르면 그 컷 시작으로 이동. 편집으로 돌아가면 마지막으로 보던 컷이 열려 있다.
+  - 한계: 컷 길이를 렌더처럼 1/30초로 맞추지 않아 컷이 많으면 렌더와 몇 프레임 다를 수 있다. 손떨림 보정·loudnorm은 미리보기에 없다.
+- 계산은 `app/src/preview.ts`(시각→컷·오프셋, BGM 시각, 발화 구간·덕킹 볼륨, 자막 선택; `musicStart`도 여기로 옮김). 검사 `app/tests/preview.test.mjs`(`npm test`, Node 24 타입 제거로 TS를 그대로 읽음): 경계 시각은 다음 컷, 끝을 넘으면 마지막 컷 끝, 끝점 BGM이 정확히 끝점에서 끝남, 램프 중간 볼륨, 교정 자막 우선.
+- 실제 앱(창 한 번, WebView2 CDP로 조작): 260517 세션(35컷 1:47.9, BGM 시작 0:00). 사진 컷 재생 → 그리드 19번(영상) → 20번 영상으로 넘어감(다른 슬롯이 재생, 자막 "아닌니까.", BGM 51.6초 / 볼륨 0.125 = 발화 중 덕킹) → 21번 눌러 이동(자막 표시, BGM 56.0초 = 타임라인과 일치) → 막대 끝 클릭 시 35번 컷 1:45. 화면 `docs/screens/full-preview.png`(캡처 뒤 현재 컷 표시를 막대 아래 파란 줄로 바꿈, 다시 띄워 보지는 않음). 시험 전 `session.json`은 해시 같은 백업으로 되돌리고 `sessions/`는 지웠다. 귀로 들어 본 컷 전환 끊김 확인은 안 함.
+- `cargo test` 63개 통과(선택 7), `npm test` 4개 통과, `npm run build` 통과.
 
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 편집안·자막 교정 품질 확인.

@@ -4,6 +4,7 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -26,14 +27,14 @@ const shakeOf = (c: { kind: string; start: number; end: number; analysis?: Analy
   return c.kind === 'video' && b.length ? b.reduce((x, y) => x + y, 0) / b.length : 0;
 };
 const LOOP = 'M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3';
+const PLAY = 'M7 4l13 8-13 8z';
+const PAUSE = 'M8 5v14M16 5v14';
 const WAVE = 'M2 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0';
 const UP = 'M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9z';
 const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9z';
 const LENGTHS: [number, string][] = [[0, '길이 자동'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']];
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-// music time at the video's first frame; an end pin wraps round the looping song (same as mix::Pin::start)
-const musicStart = (start: number, end: number | null, dur: number, len: number) => end == null || !len ? start : (((end - dur) % len) + len) % len;
 const name = (p: string) => p.split(/[\\/]/).pop();
 
 function Icon({ d }: { d: string }) {
@@ -129,6 +130,111 @@ function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { c
         <button className={'icon' + (answer === false ? ' on' : '')} title="취향에 안 맞음" disabled={!a} onClick={() => onAnswer(false)}><Icon d={DOWN} /></button>
         {aes > 0 && <span title="CLIP 미적 점수 (이 구간 가운데 프레임)">미적 {Math.round(aes * 100)}</span>}
         {shakeOf(cut) >= SHAKY && <span className="shaky" title={a?.gyro ? '흔들림 · Gyroflow로 보정' : '흔들림 · vidstab으로 보정'}><Icon d={WAVE} /></span>}
+      </div>
+    </div>
+  );
+}
+
+// Every cut in order on one timeline. Video cuts alternate between two <video> slots, so the next one is already
+// loaded and parked on its start when the cut changes; photos run on the wall clock with the render's blur + zoom.
+function FullPreview({ cuts, sel, onCut, subs, bgm, bgmStart, bgmEnd, onClose }: { cuts: Cut[]; sel: number; onCut: (i: number) => void; subs: boolean; bgm: string; bgmStart: number; bgmEnd: number | null; onClose: () => void }) {
+  const durs = useMemo(() => cuts.map((c) => c.end - c.start), [cuts]);
+  const at = useMemo(() => starts(durs), [durs]);
+  const total = at[at.length - 1];
+  const talk = useMemo(() => talkSpans(cuts), [cuts]);
+  const slotOf = useMemo(() => { let n = 0; return cuts.map((c) => (c.kind === 'video' ? n++ % 2 : -1)); }, [cuts]);
+  const slots = [useRef<HTMLVideoElement>(null), useRef<HTMLVideoElement>(null)];
+  const audio = useRef<HTMLAudioElement>(null);
+  const [len, setLen] = useState(0);
+  const ms = musicStart(bgmStart, bgmEnd, total, len);
+  const tRef = useRef(at[sel] ?? 0);
+  const [t, setT] = useState(tRef.current);
+  const [playing, setPlaying] = useState(true);
+  const [nonce, setNonce] = useState(0);
+  const [i, off] = locate(durs, Math.min(t, total));
+  const c = cuts[i];
+  // each slot holds the first video cut from here on that belongs to it: the current one and the next one
+  const holds = [0, 1].map((s) => cuts.findIndex((_, k) => k >= i && slotOf[k] === s));
+  const jump = (to: number) => { tRef.current = Math.max(0, Math.min(to, total)); setT(tRef.current); setNonce((n) => n + 1); };
+  useEffect(() => { if (i !== sel) onCut(i); }, [i]);
+  useEffect(() => { if (sel !== locate(durs, tRef.current)[0]) jump(at[sel] ?? 0); }, [sel]);
+  // park/seek/play the slots and the BGM whenever the cut, play state or position jumps
+  useEffect(() => {
+    [0, 1].forEach((s) => {
+      const el = slots[s].current, k = holds[s];
+      if (!el || k < 0 || !cuts[k].analysis) return;
+      const want = cuts[k].start + (k === i ? off : 0);
+      if (Math.abs(el.currentTime - want) > 0.05) el.currentTime = want;
+      if (k === i && playing) el.play().catch(() => {}); else el.pause();
+    });
+    const a = audio.current;
+    if (a && len) {
+      const want = musicAt(tRef.current, ms, len);
+      if (Math.abs(a.currentTime - want) > 0.1) a.currentTime = want;
+      a.volume = bgmGain(talk, tRef.current, total);
+      if (playing) a.play().catch(() => {}); else a.pause();
+    }
+  }, [i, holds[0], holds[1], playing, nonce, len, ms]);
+  // the clock: a playing video cut drives the time (so a stall waits), anything else runs on the wall clock
+  useEffect(() => {
+    if (!playing) return;
+    let last = performance.now(), id = 0;
+    const step = (now: number) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      const [k] = locate(durs, tRef.current);
+      const c = cuts[k], el = c?.kind === 'video' && c.analysis ? slots[slotOf[k]].current : null;
+      let nt = tRef.current;
+      if (!el) nt += dt;
+      else if (el.ended) nt = at[k + 1];
+      else if (!el.paused && !el.seeking && el.readyState >= 2) nt = Math.max(nt, at[k] + el.currentTime - c.start);
+      nt = Math.min(nt, at[k + 1]);
+      const a = audio.current;
+      if (a && len) {
+        const want = musicAt(nt, ms, len), d = Math.abs(a.currentTime - want);
+        if (d > 0.25 && d < len - 0.25) a.currentTime = want; // drifted (the loop's wrap is not drift)
+        a.volume = bgmGain(talk, nt, total);
+      }
+      tRef.current = nt;
+      setT(nt);
+      if (nt >= total) setPlaying(false);
+      else id = requestAnimationFrame(step);
+    };
+    id = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(id);
+  }, [playing, cuts, len, ms]);
+  const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    jump(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total);
+  };
+  const pct = (x: number) => `${(x / (total || 1)) * 100}%`;
+  const p = durs[i] ? off / durs[i] : 0;
+  const zoom = i % 2 === 0 ? 1 + 0.05 * p : 1.05 - 0.05 * p; // render.rs: even cuts zoom in, odd out
+  const next = cuts[i + 1];
+  const sub = subs && c ? subtitleAt(c, off) : '';
+  return (
+    <div className="editor">
+      <div className="stage pv">
+        {[0, 1].map((s) => {
+          const k = holds[s], a = k >= 0 ? cuts[k].analysis : undefined;
+          return <video key={s} ref={slots[s]} src={a ? convertFileSrc(a.proxy) : undefined} preload="auto" className={k === i ? 'on' : ''} />;
+        })}
+        {c?.kind === 'photo' && <div className="photo" style={{ transform: `scale(${zoom})` }}><img className="blur" src={convertFileSrc(c.path)} alt="" /><img src={convertFileSrc(c.path)} alt="" /></div>}
+        {c?.kind === 'video' && !c.analysis && <span className="wait">분석 중</span>}
+        {next?.kind === 'photo' && <img hidden src={convertFileSrc(next.path)} alt="" />}
+        {sub && <p className="pv-sub">{sub}</p>}
+      </div>
+      {bgm && <audio ref={audio} src={convertFileSrc(bgm)} loop preload="auto" onLoadedMetadata={(e) => setLen(e.currentTarget.duration || 0)} />}
+      <div className="pvbar">
+        <button className="icon" title={playing ? '일시정지' : '재생'} onClick={() => { if (!playing && t >= total) jump(0); setPlaying(!playing); }}><Icon d={playing ? PAUSE : PLAY} /></button>
+        <div className="tl" onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); scrub(e); }} onPointerMove={(e) => { if (e.buttons) scrub(e); }}>
+          <i className="cur" style={{ left: pct(at[i]), width: pct(durs[i] ?? 0) }} />
+          <i className="fill" style={{ width: pct(t) }} />
+          {at.slice(1, -1).map((x, k) => <i key={k} className="tick" style={{ left: pct(x) }} />)}
+          <i className="head" style={{ left: pct(t) }} />
+        </div>
+        <span className="clock">{clock(t)} / {clock(total)}</span>
+        <button className="txt" onClick={onClose}>편집</button>
       </div>
     </div>
   );
@@ -256,6 +362,9 @@ function App() {
   const [error, setError] = useState('');
   const [subs, setSubs] = useState(true);
   const [stab, setStab] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  // the cut playing in the whole preview stays in view in the grid
+  useEffect(() => { if (previewing) document.querySelector('.strip .cut.on')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [sel, previewing]);
   // 취향: 👍/👎로 응답한 구간(이 화면에서만 표시), 모델 상태, 패널
   const [answers, setAnswers] = useState<Record<string, boolean>>({});
   const [taste, setTaste] = useState<Taste | null>(null);
@@ -535,7 +644,7 @@ function App() {
             </div>
           ))}
         </section>
-        <section className="panel">{cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
+        <section className="panel">{cur && previewing ? <FullPreview cuts={cuts} sel={sel} onCut={setSel} subs={subs} bgm={bgm} bgmStart={bgmStart} bgmEnd={bgmEnd} onClose={() => setPreviewing(false)} /> : cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>
       {sync && (
         <div className="sync" onClick={() => setSync(null)}>
@@ -568,7 +677,8 @@ function App() {
         }}><Icon d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></button>
         <label className="check" title="흔들린 컷만 보정합니다 (자이로가 있으면 Gyroflow, 없으면 vidstab)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
         <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
-        <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
+        <button className={'txt preview' + (previewing ? ' on' : '')} disabled={!cuts.length} onClick={() => { if (!previewing) setSel(0); setPreviewing(!previewing); }}><Icon d={PLAY} />전체 미리보기</button>
+        <button className="go render" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
       {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} end={bgmEnd} total={total} onClose={() => setChoosingStart(false)} onApply={(start, end) => { setBgmStart(start); setBgmEnd(end); setChoosingStart(false); }} />}
