@@ -227,7 +227,8 @@ pub fn strip(proxy: &str, duration: f64) -> (String, String) {
     // keyframes only (the proxy has one every 12 frames, enough to fill the strip): decoding every frame is the slow part
     let vf = format!("fps={THUMBS}/{:.3},scale=-2:72,tile={THUMBS}x1,format=yuvj420p", duration.max(0.1));
     let thumbs = make(p.with_extension("strip.jpg"), &["-skip_frame", "nokey", "-i", proxy, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "4"]);
-    let wave = make(p.with_extension("wave.png"), &["-i", proxy, "-filter_complex", "aformat=channel_layouts=mono,showwavespic=s=1200x80:scale=sqrt:colors=0x55554f", "-frames:v", "1"]);
+    // dynaudnorm: quiet camera audio would otherwise draw as a flat line
+    let wave = make(p.with_extension("wave.png"), &["-i", proxy, "-filter_complex", "aformat=channel_layouts=mono,dynaudnorm,showwavespic=s=1200x80:scale=sqrt:colors=0x55554f", "-frames:v", "1"]);
     (thumbs, wave)
 }
 
