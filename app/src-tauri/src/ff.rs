@@ -56,6 +56,11 @@ pub fn ffmpeg_timeout(args: &[&str], secs: u64) -> Result<(), String> {
 /// Any external command, killed after `secs`; Err on timeout or non-zero exit.
 /// Output goes to a log file, not a pipe: Gyroflow (Qt) crashes on null handles and a pipe nobody reads would fill up.
 pub fn run_timeout(exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64) -> Result<(), String> {
+    run_timeout_in(None, exe, args, secs)
+}
+
+/// `run_timeout` with a working directory.
+pub fn run_timeout_in(dir: Option<&std::path::Path>, exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64) -> Result<(), String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let name = exe.as_ref().to_string_lossy().into_owned();
     let log = std::env::temp_dir().join(format!("autovlog-run-{}-{}.log", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -63,6 +68,9 @@ pub fn run_timeout(exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64) -
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let mut c = Command::new(exe);
     c.args(args).stdin(std::process::Stdio::null()).stdout(out).stderr(err);
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     let mut child = c.spawn().map_err(|e| format!("{name} 실행 실패: {e}"))?;

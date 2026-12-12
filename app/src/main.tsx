@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
 
+type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
 type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
 type Analysis = { proxy: string; candidates: Cand[]; shake?: number[]; gyro?: boolean };
@@ -23,6 +24,7 @@ const shakeOf = (c: { kind: string; start: number; end: number; analysis?: Analy
   const b = c.analysis?.shake?.slice(Math.floor(c.start), Math.ceil(c.end)) ?? [];
   return c.kind === 'video' && b.length ? b.reduce((x, y) => x + y, 0) / b.length : 0;
 };
+const LOOP = 'M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3';
 const WAVE = 'M2 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0';
 const UP = 'M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9z';
 const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9z';
@@ -46,7 +48,7 @@ function PathInput({ label, value, onChange }: { label: string; value: string; o
 }
 
 // Plays [start,end) of the proxy on loop; the range slider edits it.
-function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut; onChange: (c: Cut) => void; onSplit: (at: number) => void; others: [number, number][]; answer?: boolean; onAnswer: (liked: boolean) => void }) {
+function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { cut: Cut; onChange: (c: Cut) => void; onSplit: (at: number) => void; onAdd: (at: number) => void; others: [number, number][]; answer?: boolean; onAnswer: (liked: boolean) => void }) {
   const v = useRef<HTMLVideoElement>(null);
   const a = cut.analysis;
   const max = cut.duration;
@@ -55,13 +57,23 @@ function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut
   const span = preview ?? cut;
   const aes = a?.candidates.find((c) => Math.abs(c.start - cut.start) < 0.05)?.aesthetic ?? 0;
   useEffect(() => { setPreview(null); }, [cut.id]);
+  // free: the whole video plays (clicking the track jumps there); otherwise the cut's span loops
+  const [free, setFree] = useState(false);
+  const [pos, setPos] = useState(0);
   // thumbnail strip + waveform behind the track (made once per video, cached)
   const [art, setArt] = useState(['', '']);
   useEffect(() => {
     setArt(['', '']);
     if (a) invoke<[string, string]>('strip', { proxy: a.proxy, duration: max }).then(setArt).catch(() => {});
   }, [a?.proxy]);
-  useEffect(() => { if (v.current) { v.current.currentTime = span.start; v.current.play().catch(() => {}); } }, [cut.id, span.start, span.end]);
+  useEffect(() => { setFree(false); if (v.current) { v.current.currentTime = span.start; v.current.play().catch(() => {}); } }, [cut.id, span.start, span.end]);
+  const seek = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.target instanceof HTMLInputElement || !v.current) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    setFree(true);
+    v.current.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * max;
+    v.current.play().catch(() => {});
+  };
   if (cut.kind === 'photo') {
     return (
       <div className="editor">
@@ -78,13 +90,14 @@ function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut
   const setEnd = (e: number) => onChange({ ...cut, end: e, start: e < cut.start + 0.5 ? Math.max(e - len, 0) : cut.start });
   return (
     <div className="editor">
-      {a ? <video ref={v} className="stage" src={convertFileSrc(a.proxy)} muted={false} onTimeUpdate={(e) => { const t = e.currentTarget; if (t.currentTime >= span.end || t.currentTime < span.start - 0.5) t.currentTime = span.start; }} controls />
+      {a ? <video ref={v} className="stage" src={convertFileSrc(a.proxy)} muted={false} onTimeUpdate={(e) => { const t = e.currentTarget; setPos(t.currentTime); if (!free && (t.currentTime >= span.end || t.currentTime < span.start - 0.5)) t.currentTime = span.start; }} controls />
          : <div className="stage wait">분석 중</div>}
-      <div className="track">
+      <div className="track" onPointerDown={seek} title="눌러서 그 위치부터 보기">
         {art[0] && <img className="thumbs" src={convertFileSrc(art[0])} alt="" />}
         {art[1] && <img className="wave" src={convertFileSrc(art[1])} alt="" />}
         {a?.candidates.map((c, i) => <i key={i} className="mark" style={{ left: `${(c.start / max) * 100}%`, width: `${((c.end - c.start) / max) * 100}%`, opacity: 0.25 + 0.5 * c.score }} />)}
         <i className="sel" style={{ left: `${(span.start / max) * 100}%`, width: `${((span.end - span.start) / max) * 100}%` }} />
+        {a && <i className="head" style={{ left: `${(pos / max) * 100}%` }} />}
         <input type="range" aria-label="시작" min={0} max={max} step={0.1} value={cut.start} onChange={(e) => setStart(+e.target.value)} />
         <input type="range" aria-label="끝" min={0} max={max} step={0.1} value={cut.end} onChange={(e) => setEnd(+e.target.value)} />
       </div>
@@ -103,6 +116,8 @@ function Editor({ cut, onChange, onSplit, others, answer, onAnswer }: { cut: Cut
         })}
       </div>
       <div className="taste">
+        <button className={'icon' + (free ? '' : ' on')} title={free ? '이 구간만 반복' : '전체 보기 (막대를 눌러도 됩니다)'} disabled={!a} onClick={() => { if (free) { setFree(false); if (v.current) v.current.currentTime = span.start; } else setFree(true); }}><Icon d={LOOP} /></button>
+        <button className="icon" title="재생 위치에서 새 컷" disabled={!a} onClick={() => onAdd(pos)}><Icon d="M12 5v14M5 12h14" /></button>
         <button className="chip" title="재생 위치에서 나누기" disabled={!a} onClick={() => { if (v.current) onSplit(v.current.currentTime); }}>나누기</button>
         <button className={'icon' + (answer === true ? ' on' : '')} title="취향에 맞음" disabled={!a} onClick={() => onAnswer(true)}><Icon d={UP} /></button>
         <button className={'icon' + (answer === false ? ' on' : '')} title="취향에 안 맞음" disabled={!a} onClick={() => onAnswer(false)}><Icon d={DOWN} /></button>
@@ -294,6 +309,14 @@ function App() {
   const redo = () => { const f = future.current.pop(); if (f) { past.current.push(cutsRef.current); last.current.key = ''; setCuts(f); } };
   const move = (d: number) => { const j = sel + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[sel], n[j]] = [n[j], n[sel]]; edit(n); setSel(j); };
   const remove = () => { if (!cuts.length) return; edit(cuts.filter((_, i) => i !== sel)); setSel((s) => Math.max(0, Math.min(s, cuts.length - 2))); };
+  // a new cut of the same video from the play position (4 s, kept inside the video), right after the current one
+  const add = (at: number) => {
+    const c = cuts[sel];
+    if (!c) return;
+    const start = Math.max(0, Math.min(at, c.duration - 4));
+    edit([...cuts.slice(0, sel + 1), { ...c, id: crypto.randomUUID(), start, end: Math.min(start + 4, c.duration) }, ...cuts.slice(sel + 1)]);
+    setSel(sel + 1);
+  };
   const split = (at: number) => {
     const c = cuts[sel];
     if (!c || !(at - c.start >= 0.25 && c.end - at >= 0.25)) return;
@@ -344,30 +367,42 @@ function App() {
     setBusy('');
   }
 
-  // distinct sources of the timeline, in the shape the exchange format wants
-  const sources = () => {
+  // distinct sources of the timeline, in the shape the exchange format wants; a video's reference image is its thumbnail strip
+  const sources = (list = cutsRef.current) => {
     const seen = new Map<string, Cut>();
-    cuts.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
-    return [...seen.values()].map((c) => ({ path: c.path, kind: c.kind, taken_at: c.taken_at, duration: c.kind === 'video' ? c.duration : 0, reference: c.kind === 'photo' ? c.path : null, speech: c.speech ?? [], candidates: c.analysis?.candidates ?? [] }));
+    list.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
+    return Promise.all([...seen.values()].map(async (c) => ({ path: c.path, kind: c.kind, taken_at: c.taken_at, duration: c.kind === 'video' ? c.duration : 0, reference: c.kind === 'photo' ? c.path : c.analysis ? (await invoke<[string, string]>('strip', { proxy: c.analysis.proxy, duration: c.duration }).catch(() => ['']))[0] || null : null, speech: c.speech ?? [], candidates: c.analysis?.candidates ?? [] })));
   };
+  const timelineOf = (list: Cut[]) => list.map((c) => ({ sourceId: c.path, start: c.start, dur: c.end - c.start, subtitle: null }));
+  // each clip becomes its own cut; the same source may appear several times
+  function apply(clips: Clip[], list = cutsRef.current) {
+    const byPath = new Map(list.map((c) => [c.path, c]));
+    edit(clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, ...(k.subtitle === null ? {} : { speech: k.subtitle ? [{ start: k.start, end: k.start + k.dur, text: k.subtitle }] : [] }) })));
+    setSel(0); setError('');
+  }
   async function exportEdit() {
     const d = await open({ directory: true });
     if (typeof d !== 'string') return;
     try {
-      const timeline = cuts.map((c) => ({ sourceId: c.path, start: c.start, dur: c.end - c.start, subtitle: null }));
-      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: sources(), timeline, target: total }));
+      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: await sources(), timeline: timelineOf(cuts), target: total }));
     } catch (e) { setError(String(e)); }
   }
   async function importEdit() {
     const f = await open({ filters: [{ name: '편집안', extensions: ['json'] }] });
     if (typeof f !== 'string') return;
-    try {
-      const clips = await invoke<{ sourceId: string; start: number; dur: number; subtitle: string | null }[]>('import_edit', { file: f, sources: sources() });
-      const byPath = new Map(cuts.map((c) => [c.path, c]));
-      // each clip becomes its own cut; the same source may appear several times
-      edit(clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, ...(k.subtitle === null ? {} : { speech: k.subtitle ? [{ start: k.start, end: k.start + k.dur, text: k.subtitle }] : [] }) })));
-      setSel(0); setError('');
-    } catch (e) { setError(String(e)); }
+    try { apply(await invoke<Clip[]>('import_edit', { file: f, sources: await sources() })); } catch (e) { setError(String(e)); }
+  }
+  // 구독 AI (claude / codex / agy CLI already signed in on this PC) writes the edit plan; analysis stays local
+  const [engines, setEngines] = useState<[string, string][]>([]);
+  const [engine, setEngine] = useState('');
+  useEffect(() => { invoke<[string, string][]>('ai_engines').then(setEngines).catch(() => {}); }, []);
+  async function aiEdit() {
+    const list = cutsRef.current;
+    if (!list.length) return;
+    setError(''); setBusy(`${engines.find((e) => e[0] === engine)?.[1] ?? engine} 편집 중`);
+    try { apply(await invoke<Clip[]>('ai_edit', { engine, sources: await sources(list), timeline: timelineOf(list), target: list.reduce((t, c) => t + c.end - c.start, 0) }), list); }
+    catch (e) { setError(String(e)); }
+    setBusy('');
   }
 
   // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
@@ -389,8 +424,8 @@ function App() {
     await setBgm(d.bgm ?? '', d.bgmStart ?? 0);
   }
 
-  async function auto(f = folder) { await load(f); setPending('snap'); }
-  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setFolder, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  async function auto(f = folder) { await load(f); if (engine) await aiEdit(); else setPending('snap'); }
+  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setFolder, setEngine, aiEdit, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
@@ -409,6 +444,10 @@ function App() {
       <header>
         <PathInput label="폴더" value={folder} onChange={setFolder} />
         <button className="go" disabled={!!busy || !folder} onClick={() => load()}>불러오기</button>
+        {engines.length > 0 && <select className="engine" title="편집안을 만들 AI" value={engine} disabled={!!busy} onChange={(e) => setEngine(e.target.value)}>
+          <option value="">로컬 AI</option>
+          {engines.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>}
         <button className="go" disabled={!!busy || !folder} onClick={() => auto()}>자동 편집</button>
         <span className="status">{busy}</span>
         {day && <span className="tools">
@@ -437,7 +476,7 @@ function App() {
             </div>
           ))}
         </section>
-        <section className="panel">{cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
+        <section className="panel">{cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>
       {sync && (
         <div className="sync" onClick={() => setSync(null)}>

@@ -32,7 +32,10 @@ main { flex: 1; display: flex; min-height: 0; }
 .wave { bottom: 0; height: 20px; z-index: 1; }
 .track i { top: 0; bottom: 0; }
 .track .mark { top: 40px; background: var(--acc); }
+.track .head { z-index: 2; width: 2px; margin-left: -1px; background: #e5484d; pointer-events: none; }
 .sel { z-index: 2; background: transparent; border: 2px solid var(--ink); border-radius: 4px; box-shadow: 0 0 0 1px var(--card); }
+.track { cursor: pointer; }
+.engine { padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font: inherit; }
 .track input { position: absolute; inset: 0; z-index: 3; width: 100%; margin: 0; background: none; pointer-events: none; -webkit-appearance: none; appearance: none; }
 .track input::-webkit-slider-thumb { pointer-events: auto; -webkit-appearance: none; width: 8px; height: 60px; background: var(--ink); border-radius: 3px; cursor: ew-resize; }
 .times { display: flex; justify-content: space-between; color: var(--sub); font-variant-numeric: tabular-nums; }
