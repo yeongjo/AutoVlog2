@@ -15,7 +15,7 @@ type Taste = { liked: number; disliked: number; version: number; can_rollback: b
 type Seg = { start: number; end: number; text: string };
 // caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
 type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string };
-type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean };
+type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
 const PHOTO_SECS = 2;
@@ -32,6 +32,8 @@ const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H
 const LENGTHS: [number, string][] = [[0, '길이 자동'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']];
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+// music time at the video's first frame; an end pin wraps round the looping song (same as mix::Pin::start)
+const musicStart = (start: number, end: number | null, dur: number, len: number) => end == null || !len ? start : (((end - dur) % len) + len) % len;
 const name = (p: string) => p.split(/[\\/]/).pop();
 
 function Icon({ d }: { d: string }) {
@@ -132,10 +134,12 @@ function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { c
   );
 }
 
-function BgmStartPanel({ music, start, onApply, onClose }: { music: string; start: number; onApply: (start: number) => void; onClose: () => void }) {
+// Pick the music point heard at the video's first frame (시작) or its last (끝: the ending lands on the video's end).
+function BgmStartPanel({ music, start, end, total, onApply, onClose }: { music: string; start: number; end: number | null; total: number; onApply: (start: number, end: number | null) => void; onClose: () => void }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [max, setMax] = useState(0);
-  const [at, setAt] = useState(start);
+  const [toEnd, setToEnd] = useState(end != null);
+  const [at, setAt] = useState(end ?? start);
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState('');
@@ -143,29 +147,39 @@ function BgmStartPanel({ music, start, onApply, onClose }: { music: string; star
     setAt(value);
     if (audio.current) audio.current.currentTime = value;
   }
+  const len = audio.current?.duration || 0;
+  const from = musicStart(at, toEnd ? at : null, total, len);
+  const to = toEnd ? at : (at + total) % (len || Infinity);
   return (
     <div className="tap bgm-start">
       <div className="row"><b>{name(music)}</b><button className="icon" title="닫기" onClick={onClose}><Icon d="M6 6l12 12M18 6 6 18" /></button></div>
       <audio ref={audio} src={convertFileSrc(music)} preload="metadata"
         onLoadedMetadata={(e) => {
-          const limit = Math.max(0, (Math.ceil(e.currentTarget.duration * 10) - 1) / 10);
+          const limit = Math.max(0, Math.floor(e.currentTarget.duration * 10) / 10);
           if (!Number.isFinite(limit)) return;
           setMax(limit);
-          seek(Math.min(start, limit));
+          seek(Math.min(end ?? start, limit));
           setReady(true);
         }}
+        onTimeUpdate={(e) => { if (toEnd && e.currentTarget.currentTime >= at) e.currentTarget.pause(); }}
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
         onError={() => { setReady(false); setError('음악을 미리 들을 수 없습니다'); }} />
-      <label>시작점 <output>{at.toFixed(1)}초</output>
-        <input aria-label="BGM 시작점" type="range" min={0} max={max} step={0.1} value={at} disabled={!ready} onChange={(e) => seek(e.target.valueAsNumber)} />
+      <div className="seg" role="group" aria-label="BGM 기준">
+        <button className={toEnd ? '' : 'on'} onClick={() => { setToEnd(false); audio.current?.pause(); }}>시작점</button>
+        <button className={toEnd ? 'on' : ''} onClick={() => { setToEnd(true); audio.current?.pause(); }}>끝점</button>
+      </div>
+      <label>{toEnd ? '끝점' : '시작점'} <output>{fmt(at)}</output>
+        <input aria-label={toEnd ? 'BGM 끝점' : 'BGM 시작점'} type="range" min={toEnd ? 0.1 : 0} max={toEnd ? max : Math.max(0, max - 0.1)} step={0.1} value={at} disabled={!ready} onChange={(e) => seek(e.target.valueAsNumber)} />
       </label>
+      {ready && total > 0 && <span className="window">{fmt(from)} – {fmt(to)}{to < from ? ' · 반복' : ''}{toEnd ? ' · 영상 끝 맞춤' : ''}</span>}
       <div className="row">
         <button className="txt" disabled={!ready} onClick={() => {
           const a = audio.current!;
+          // the end pin is heard as its last 5 s, stopping on the point
           if (playing) a.pause();
-          else { a.currentTime = at; void a.play().catch(() => setError('음악을 재생할 수 없습니다')); }
+          else { a.currentTime = toEnd ? Math.max(0, at - 5) : at; void a.play().catch(() => setError('음악을 재생할 수 없습니다')); }
         }}>{playing ? '일시정지' : '미리 듣기'}</button>
-        <button className="go" disabled={!ready} onClick={() => onApply(at)}>여기부터</button>
+        <button className="go" disabled={!ready} onClick={() => onApply(toEnd ? start : at, toEnd ? at : null)}>{toEnd ? '여기서 끝내기' : '여기부터 시작'}</button>
       </div>
       {error && <span className="err">{error}</span>}
     </div>
@@ -268,6 +282,7 @@ function App() {
   }
   const [bgm, setBgmRaw] = useState('');
   const [bgmStart, setBgmStart] = useState(0);
+  const [bgmEnd, setBgmEnd] = useState<number | null>(null); // set = the music ends with the video
   const [choosingStart, setChoosingStart] = useState(false);
   const [beats, setBeats] = useState<Beats | null>(null);
   const [tapping, setTapping] = useState(false);
@@ -280,8 +295,9 @@ function App() {
       else { setPending(''); await render(); }
     })();
   }, [pending, busy]);
-  async function setBgm(f: string, start = 0) {
+  async function setBgm(f: string, start = 0, end: number | null = null) {
     setBgmRaw(f); setBgmStart(f && Number.isFinite(start) ? Math.max(0, Math.round(start * 10) / 10) : 0);
+    setBgmEnd(f && end != null && Number.isFinite(end) && end > 0 ? Math.round(end * 10) / 10 : null);
     setBeats(null); setChoosingStart(false); setTapping(false);
     if (!f) return;
     setBusy('박자 분석 중');
@@ -292,7 +308,7 @@ function App() {
   async function snapToBeats() {
     if (!beats) return;
     try {
-      const r = await invoke<[number, number][]>('beat_snap', { beats, bgmStart, cuts: cuts.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
+      const r = await invoke<[number, number][]>('beat_snap', { beats, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
       edit(cuts.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] })));
     } catch (e) { setError(String(e)); }
   }
@@ -340,8 +356,14 @@ function App() {
 
   useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
 
-  async function load(f = folder) {
-    setError(''); setReport(null); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
+  // a folder edited before comes back as it was left; `fresh` re-reads and re-analyzes it from scratch
+  async function load(f = folder, fresh = false) {
+    setError(''); setReport(null); setResumed(false);
+    if (!fresh) {
+      const j = await invoke<string | null>('load_session', { folder: f }).catch(() => null);
+      if (j) { await resume(j); setResumed(true); return; }
+    }
+    setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
       const media = await invoke<Media[]>('scan', { folder: f });
       const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
@@ -422,12 +444,16 @@ function App() {
   // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
   useEffect(() => {
     if (!cuts.length) return;
-    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, subs, stab, cuts }) }).catch(() => {}); }, 1000);
+    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts }) }).catch(() => {}); }, 1000);
     return () => clearTimeout(t);
-  }, [cuts, folder, bgm, bgmStart, subs, stab]);
+  }, [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab]);
+  const [resumed, setResumed] = useState(false);
   async function restore() {
     const j = await invoke<string | null>('load_session');
     if (!j) { setError('저장된 편집이 없습니다'); return; }
+    await resume(j);
+  }
+  async function resume(j: string) {
     const d = JSON.parse(j);
     setError(''); setReport(null); past.current = []; future.current = [];
     // sessions saved before the single folder kept photos/videos apart; the video (cam) folder is the day's folder
@@ -435,16 +461,16 @@ function App() {
     if (f) await invoke('allow_folder', { folder: f });
     setFolder(f); setSubs(d.subs ?? true); setStab(d.stab ?? false);
     setCuts(d.cuts); setSel(0);
-    await setBgm(d.bgm ?? '', d.bgmStart ?? 0);
+    await setBgm(d.bgm ?? '', d.bgmStart ?? 0, d.bgmEnd ?? null);
   }
 
-  async function auto(f = folder) { await load(f); if (engine) await aiEdit(); else setPending('snap'); }
-  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setFolder, setEngine, setModel, setRequest, setLength, aiEdit, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  async function auto(f = folder) { await load(f, true); if (engine) await aiEdit(); else setPending('snap'); }
+  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, load, setStab, setFolder, setEngine, setModel, setRequest, setLength, aiEdit, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { bgm, bgmStart, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { bgm, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { setError(String(e)); }
     setBusy(''); setProg(null);
   }
@@ -529,9 +555,10 @@ function App() {
             <code title={report.out}>{name(report.out)}</code>
           </span>
         )}
+        {resumed && !busy && <span className="resumed">이전 편집 기록을 불러왔어요<button className="txt" onClick={() => load(folder, true)}>처음부터 다시</button></span>}
         {error && <span className="err">{error}</span>}
         {beats && <span className="bpm" title={beats.regular ? '' : '박이 불규칙해 맞춤 꺼짐'}>{beats.bpm.toFixed(0)}{beats.manual ? '·수동' : ''}{beats.regular ? '' : ' !'}</span>}
-        {bgm && <button className="txt" disabled={!!busy} onClick={() => { setTapping(false); setChoosingStart(true); }}>BGM 시작 {bgmStart.toFixed(1)}초</button>}
+        {bgm && <button className="txt" disabled={!!busy} onClick={() => { setTapping(false); setChoosingStart(true); }}>{bgmEnd == null ? `BGM 시작 ${fmt(bgmStart)}` : `BGM 끝 ${fmt(bgmEnd)}`}</button>}
         {bgm && <button className="icon" title="직접 박자 넣기" disabled={!!busy} onClick={() => { setChoosingStart(false); setTapping(true); }}><Icon d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v4l3 2" /></button>}
         <button className="icon" title="박자에 컷 맞추기" disabled={!!busy || !beats?.regular || !cuts.length} onClick={snapToBeats}><Icon d="M3 12h4l3-8 4 16 3-8h4" /></button>
         <button className={'icon' + (bgm ? ' on' : '')} title={bgm ? `BGM: ${name(bgm)} (다시 누르면 해제)` : 'BGM 선택'} disabled={!!busy} onClick={async () => {
@@ -544,8 +571,8 @@ function App() {
         <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
-      {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} onClose={() => setChoosingStart(false)} onApply={(start) => { setBgmStart(start); setChoosingStart(false); }} />}
-      {tapping && bgm && <TapPanel music={bgm} start={bgmStart} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
+      {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} end={bgmEnd} total={total} onClose={() => setChoosingStart(false)} onApply={(start, end) => { setBgmStart(start); setBgmEnd(end); setChoosingStart(false); }} />}
+      {tapping && bgm && <TapPanel music={bgm} start={musicStart(bgmStart, bgmEnd, total, beats?.length ?? 0)} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
     </div>
   );
 }

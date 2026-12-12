@@ -151,5 +151,15 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - **추천 간격**: 추천 구간끼리 시작이 `4초 + GAP(3초)` 이상 떨어져야 한다(딱 붙은 두 구간은 점수 높은 쪽만). 첫 후보는 항상 남으므로 짧은 영상도 최소 1개. `analysis::VERSION` 5로 올림 → 프록시는 재사용, 분석만 다시. 검사 `analysis::tests::touching_spans_keep_only_the_better_one`.
 - `cargo test` 59개 통과(선택 7), `npm run build` 통과. 알려진 불안정: `ai::tests::fake_cli_edit_lands_and_failures_say_why`가 `cancel_stops_the_cli_and_its_children`와 같은 전역 `CANCEL`을 써서 병렬 실행 때 가끔 "취소했습니다"로 실패(다시 돌리면 통과, 이번 변경과 무관).
 
+## 12차 작업 (2026-12-13): BGM 끝점 기준·폴더별 편집 기록
+
+- **BGM 끝점 기준**: BGM 창 위쪽에서 시작점/끝점을 고른다. 끝점이면 슬라이더 위치가 영상 마지막 순간에 들리는 음악 시각이고, 아래에 실제로 쓰일 구간(`1:04.1 – 2:52.0 · 영상 끝 맞춤`, 곡이 반복되면 `· 반복`)이 보인다. 미리 듣기는 끝점 5초 전부터 끝점까지 재생하고 멈춘다. "여기서 끝내기"/"여기부터 시작"으로 적용, 푸터 버튼은 `BGM 끝 2:52.0`. 화면 `docs/screens/bgm-end.png`.
+  - 계산은 `mix::Pin` 하나: `Start(s)` 그대로, `End(e)`는 `(e − 영상길이) mod 곡길이`(영상이 끝점보다 길면 곡을 돌아 정확히 e에서 끝남). 렌더는 30fps로 맞춘 실제 전체 길이로 시작 시각을 다시 계산하므로 컷을 더하고 빼거나 길이를 바꿔도 항상 끝점에서 끝난다. 화면의 구간 표시와 직접 박자 넣기 미리 듣기는 같은 식(TS `musicStart`)을 쓴다.
+  - 박자 맞춤(끝점 기준): 전체 길이를 유지해 시작 시각이 변하지 않게 하고, 마지막 컷이 남는 길이를 받아 끝점에서 끝난다(나머지 컷 끝은 박에). 마지막 컷이 짧거나 원본이 모자라 길이를 못 받으면 박자 격자가 조금 어긋난다(끝점은 여전히 정확).
+  - 세션: `bgmEnd`(없으면 시작점 기준, 이전 세션 그대로 동작).
+- **폴더별 편집 기록**: 자동 저장 때 `session.json`과 함께 앱 데이터 `sessions/<폴더 경로를 영숫자·_로 바꾼 이름>.json`에도 쓴다(대소문자·`\`/`/`·끝 슬래시 무시, 파일 안의 폴더로 다시 확인). 불러오기를 누르면 그 폴더 기록이 있으면 분석 없이 바로 복원(사라진 원본 제외, `allow_folder` 다시 허용)하고 푸터에 "이전 편집 기록을 불러왔어요 [처음부터 다시]". 예전 `session.json`만 있어도 그 폴더면 이어서 연다. "자동 편집"은 항상 처음부터 다시 분석한다. 헤더의 "저장된 편집 이어서 하기"는 그대로 최신 세션.
+- 검사: `mix::tests::end_pin_follows_the_video_length_and_wraps_around_the_song`, `end_pinned_bgm_finishes_exactly_on_the_end_point`(합성 곡 330→880Hz 경계를 끝점으로, 출력 마지막·반복 위치를 `atrim`으로 측정; 끝점을 50ms 어긋나게 바꾸면 실패 확인. `-ss` 입력 탐색은 수십 ms 틀려서 쓰지 않음), `beat::tests::end_pin_keeps_the_length_so_inner_cuts_sit_on_the_grid_it_implies`, `session::tests::each_folder_comes_back_with_its_own_edit`(A 저장→B 저장→A 다시 열기, 컷·끝점 복원, 예전 단일 세션 호환). `cargo test` 63개 통과(선택 7), `npm run build` 통과.
+- 실제 앱: 260517 세션(35컷 1:47.9) + `Becoming I Judah Earl…mp3`(3:04) 끝점 2:52.0을 창 한 번 띄워 캡처. 시험 전 `session.json`은 해시가 같은 백업으로 되돌리고 시험으로 생긴 `sessions/`는 지웠다. 귀로 들어 본 끝맺음 확인과 실제 렌더 파일 확인은 안 함.
+
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 편집안·자막 교정 품질 확인.

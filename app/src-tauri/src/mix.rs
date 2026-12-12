@@ -7,6 +7,45 @@ const BGM_GAIN: f64 = 0.5;
 const DUCK: f64 = 0.75; // how much of the BGM is removed while speech plays
 const RAMP: f64 = 0.25; // seconds to fade down/up around a spoken span
 
+/// Where the BGM is pinned: the music time heard at the first frame, or at the last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pin {
+    Start(f64),
+    End(f64),
+}
+
+impl Pin {
+    pub fn from_args(start: Option<f64>, end: Option<f64>) -> Pin {
+        end.map_or(Pin::Start(start.unwrap_or_default()), Pin::End)
+    }
+
+    /// Music time at the first frame of a `dur`-second video, for a song of `len` seconds that loops.
+    /// End pins wrap around the song, so a video longer than the end point still stops exactly on it.
+    pub fn start(self, dur: f64, len: f64) -> f64 {
+        match self {
+            Pin::Start(s) => s,
+            Pin::End(e) => {
+                let s = (e - dur).rem_euclid(len);
+                if s < len { s } else { 0.0 } // rem_euclid of a tiny negative can round up to len
+            }
+        }
+    }
+
+    /// The pin must fall inside the song: start in [0, len), end in (0, len].
+    pub fn check(self, len: f64) -> Result<(), String> {
+        let ok = match self {
+            Pin::Start(s) => s.is_finite() && s >= 0.0 && (s == 0.0 || s < len),
+            Pin::End(e) => e.is_finite() && e > 0.0 && e <= len + 0.05, // the screen rounds to 0.1 s
+        };
+        if ok { Ok(()) } else { Err("곡 길이를 벗어난 BGM 기준점입니다".into()) }
+    }
+}
+
+pub fn song_length(path: &str) -> Result<f64, String> {
+    let probe = crate::ff::ffprobe_json(&["-show_entries", "format=duration", path])?;
+    probe["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()).filter(|l| *l > 0.0).ok_or_else(|| "곡 길이를 읽을 수 없습니다".into())
+}
+
 /// Merges overlapping spans so the gain expression never double-ducks.
 pub fn merge(mut v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     v.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -56,19 +95,17 @@ fn loudnorm_stats(log: &str) -> Result<serde_json::Value, String> {
 }
 
 /// `joined` = video, `joined_audio` = the cuts' original sound (exact-length PCM); writes `out` (video copied, audio remixed + normalized).
-pub fn finalize(joined: &Path, joined_audio: &Path, bgm: Option<(&str, f64)>, spans: &[(f64, f64)], duration: f64, work: &Path, out: &str) -> Result<(), String> {
+pub fn finalize(joined: &Path, joined_audio: &Path, bgm: Option<(&str, Pin)>, spans: &[(f64, f64)], duration: f64, work: &Path, out: &str) -> Result<(), String> {
     let (j, ja) = (joined.to_str().unwrap(), joined_audio.to_str().unwrap());
     let mixed = work.join("mix.wav");
     let m = mixed.to_str().unwrap();
     match bgm {
-        Some((b, start)) => {
-            if start != 0.0 {
-                let probe = crate::ff::ffprobe_json(&["-show_entries", "format=duration", b])?;
-                let length = probe["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or_default();
-                if !start.is_finite() || start < 0.0 || start >= length {
-                    return Err("곡 길이를 벗어난 BGM 시작점입니다".into());
-                }
-            }
+        Some((b, pin)) => {
+            let start = if pin == Pin::Start(0.0) { 0.0 } else {
+                let len = song_length(b)?;
+                pin.check(len)?;
+                pin.start(duration, len)
+            };
             let graph = format!(
                 "[1:a]asetpts=PTS-STARTPTS,atrim=start={start}:duration={duration:.3},asetpts=PTS-STARTPTS,volume='{}':eval=frame,afade=t=out:st={:.3}:d=1.5[b];[0:a][b]amix=inputs=2:normalize=0:duration=first[m]",
                 gain_expr(spans),
@@ -107,6 +144,44 @@ mod tests {
     }
 
     #[test]
+    fn end_pin_follows_the_video_length_and_wraps_around_the_song() {
+        let len = 200.0;
+        assert_eq!(Pin::End(165.0).start(70.0, len), 95.0); // 1:35.0 – 2:45.0
+        assert_eq!(Pin::End(165.0).start(82.5, len), 82.5); // cuts grew: earlier start, same end
+        let s = Pin::End(20.0).start(50.0, len); // video longer than the end point: loops once
+        assert_eq!(s, 170.0);
+        assert!(((s + 50.0) % len - 20.0).abs() < 1e-9);
+        assert_eq!(Pin::End(30.0).start(230.0, len), 0.0);
+        assert_eq!(Pin::Start(12.0).start(999.0, len), 12.0);
+        assert!(Pin::End(200.0).check(len).is_ok() && Pin::End(0.0).check(len).is_err() && Pin::End(201.0).check(len).is_err());
+        assert_eq!(Pin::from_args(Some(3.0), None), Pin::Start(3.0));
+        assert_eq!(Pin::from_args(Some(3.0), Some(9.0)), Pin::End(9.0));
+    }
+
+    /// 330 Hz for 1.3 s then 880 Hz for 1 s, pinned to end at 1.3 s in a 5 s video: the music starts at 0.9 s, loops once,
+    /// and the 330 Hz part plays right up to the video's end (a start off by 50 ms lets 880 Hz into the tail).
+    #[test]
+    fn end_pinned_bgm_finishes_exactly_on_the_end_point() {
+        let d = std::env::temp_dir().join("autovlog_mix_end_test");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "color=size=32x32:d=5", "-c:v", "libx264", &p("j.mp4")]).unwrap();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=5", &p("j.wav")]).unwrap();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=sin(2*PI*if(lt(t\\,1.3)\\,330\\,880)*t):s=48000:d=2.3", &p("bgm.wav")]).unwrap();
+        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some((&p("bgm.wav"), Pin::End(1.3))), &[], 5.0, &d, &p("o.mp4")).unwrap();
+        // atrim, not -ss: input seeking is tens of ms off, too coarse for the end point
+        let hz = |at: f64| {
+            let (_, log) = ffmpeg(&["-i", &p("o.mp4"), "-af", &format!("atrim=start={at}:duration=0.05,astats"), "-f", "null", "-"]).unwrap();
+            log.split("Zero crossings rate: ").nth(1).unwrap().lines().next().unwrap().trim().parse::<f64>().unwrap() * 24000.0
+        };
+        let near = |at: f64, f: f64| assert!((hz(at) - f).abs() < 30.0, "{at} s: {} Hz, want {f}", hz(at));
+        near(4.88, 330.0); // the tail is still 330 Hz right before the end (the fade's last 50 ms is too quiet to read)
+        near(0.33, 330.0); // starts at 0.9: 330 Hz until 0.4 s, then 880
+        near(0.41, 880.0);
+        near(1.42, 330.0); // looped back to the song start at 1.4 s
+    }
+
+    #[test]
     fn bgm_starts_at_offset_then_loops_from_the_beginning() {
         let d = std::env::temp_dir().join("autovlog_mix_offset_test");
         std::fs::create_dir_all(&d).unwrap();
@@ -114,7 +189,7 @@ mod tests {
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "color=size=32x32:d=5", "-c:v", "libx264", &p("j.mp4")]).unwrap();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=5", &p("j.wav")]).unwrap();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=1.3", "-f", "lavfi", "-i", "sine=frequency=880:duration=1", "-filter_complex", "concat=n=2:v=0:a=1", &p("bgm.wav")]).unwrap();
-        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some((&p("bgm.wav"), 1.3)), &[], 5.0, &d, &p("o.mp4")).unwrap();
+        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some((&p("bgm.wav"), Pin::Start(1.3))), &[], 5.0, &d, &p("o.mp4")).unwrap();
         let crossings = |at: &str| {
             let (_, log) = ffmpeg(&["-ss", at, "-i", &p("o.mp4"), "-t", "0.4", "-af", "astats", "-f", "null", "-"]).unwrap();
             log.split("Zero crossings rate: ").nth(1).unwrap().lines().next().unwrap().trim().parse::<f64>().unwrap()
@@ -133,7 +208,7 @@ mod tests {
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=24:duration=10", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=10", "-c:v", "libx264", "-c:a", "aac", &p("j.mp4")]).unwrap();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=3", &p("bgm.wav")]).unwrap();
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "10", &p("j.wav")]).unwrap();
-        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some((&p("bgm.wav"), 0.0)), &[(4.0, 6.0)], 10.0, &d, &p("o.mp4")).unwrap();
+        finalize(&d.join("j.mp4"), &d.join("j.wav"), Some((&p("bgm.wav"), Pin::Start(0.0))), &[(4.0, 6.0)], 10.0, &d, &p("o.mp4")).unwrap();
         let level = |ss: &str| {
             let (_, l) = ffmpeg(&["-v", "info", "-ss", ss, "-t", "1", "-i", &p("o.mp4"), "-vn", "-af", "volumedetect", "-f", "null", "-"]).unwrap();
             l.split("mean_volume: ").nth(1).unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap()

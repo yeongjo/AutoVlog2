@@ -127,16 +127,23 @@ pub struct CutIn {
     pub speech: Vec<Seg>,
 }
 
+pub fn music_len(b: &Beats) -> f64 {
+    if b.length > 0.0 { b.length } else { b.beats.last().copied().unwrap_or(0.0) + 60.0 / b.bpm.max(1.0) }
+}
+
 /// The grid as heard when the music loops up to `until` seconds (a short song under a long video).
 fn looped(b: &Beats, until: f64, start: f64) -> Beats {
-    let len = if b.length > 0.0 { b.length } else { b.beats.last().copied().unwrap_or(0.0) + 60.0 / b.bpm.max(1.0) };
+    let len = music_len(b);
     let rep = |v: &[f64]| -> Vec<f64> { (0..).map(|k| k as f64 * len).take_while(|o| *o < until + start).flat_map(|o| v.iter().map(move |x| x + o - start)).filter(|t| *t >= 0.0).collect() };
     Beats { beats: rep(&b.beats), downbeats: rep(&b.downbeats), ..b.clone() }
 }
 
 /// New (start, end) per cut so ends fall on the music's beats. Output time starts at 0 = music start.
-pub fn snap(cuts: &[CutIn], b: &Beats, start: f64) -> Vec<(f64, f64)> {
+/// An end pin keeps the total length, so the music start it implies (and the grid) stays put: the last cut
+/// takes up the remainder and ends on the chosen end point instead of a beat.
+pub fn snap(cuts: &[CutIn], b: &Beats, pin: crate::mix::Pin) -> Vec<(f64, f64)> {
     let total: f64 = cuts.iter().map(|c| c.end - c.start).sum();
+    let start = pin.start(total, music_len(b));
     let b = &looped(b, total * 1.2 + 30.0, start);
     let keep = || cuts.iter().map(|c| (c.start, c.end)).collect();
     if !b.regular || b.beats.len() < 2 {
@@ -144,7 +151,7 @@ pub fn snap(cuts: &[CutIn], b: &Beats, start: f64) -> Vec<(f64, f64)> {
     }
     let iv = 60.0 / b.bpm;
     let mut t = 0.0;
-    cuts.iter()
+    let mut out: Vec<(f64, f64)> = cuts.iter()
         .map(|c| {
             let (mut s, d0) = (c.start, c.end - c.start);
             if c.video {
@@ -174,12 +181,20 @@ pub fn snap(cuts: &[CutIn], b: &Beats, start: f64) -> Vec<(f64, f64)> {
             t = end_t.max(t + 0.1);
             (s, s + dur)
         })
-        .collect()
+        .collect();
+    if let (crate::mix::Pin::End(_), Some(c), Some(&(s, e))) = (pin, cuts.last(), out.last()) {
+        // ponytail: a last cut too short (or a source too short) to absorb the change shifts the grid a little; the end still lands exactly
+        let max = if c.video { c.source - s } else { f64::MAX };
+        let before: f64 = out.iter().map(|(a, b)| b - a).sum::<f64>() - (e - s);
+        *out.last_mut().unwrap() = (s, s + (total - before).clamp(0.1, max));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mix::Pin;
 
     fn grid(iv: f64, n: usize) -> Beats {
         let beats: Vec<f64> = (0..n).map(|i| i as f64 * iv).collect();
@@ -200,7 +215,7 @@ mod tests {
         assert_eq!(shifted.downbeats[0], 2.0 - start);
         assert_eq!(shifted.downbeats[1], 4.0 - start);
         let cuts = [cut(false, 0.0, 2.0, vec![], vec![])];
-        let [(s, e)] = snap(&cuts, &b, start).try_into().unwrap();
+        let [(s, e)] = snap(&cuts, &b, Pin::Start(start)).try_into().unwrap();
         assert!(shifted.beats.iter().any(|t| (t - (e - s)).abs() < 1e-9));
     }
 
@@ -209,7 +224,7 @@ mod tests {
         let b = grid(0.5, 80); // 120 bpm, downbeat every 2 s
         assert!(b.regular && (b.bpm - 120.0).abs() < 0.01);
         let cuts = vec![cut(true, 10.0, 13.3, vec![], vec![]), cut(false, 0.0, 2.2, vec![], vec![]), cut(true, 20.0, 24.0, vec![21.9], vec![])];
-        let r = snap(&cuts, &b, 0.0);
+        let r = snap(&cuts, &b, Pin::Start(0.0));
         let mut t = 0.0;
         for (s, e) in &r {
             t += e - s;
@@ -228,7 +243,7 @@ mod tests {
         let b = grid(0.5, 20); // 10 s of music, cuts run to ~40 s
         let cuts: Vec<CutIn> = (0..10).map(|i| cut(false, 0.0, 3.3 + i as f64 * 0.01, vec![], vec![])).collect();
         let mut t = 0.0;
-        for (s, e) in snap(&cuts, &b, 0.0) {
+        for (s, e) in snap(&cuts, &b, Pin::Start(0.0)) {
             t += e - s;
             assert!((t % 0.5).min(0.5 - t % 0.5) < 1e-6, "end {t} off the looped grid");
         }
@@ -236,15 +251,32 @@ mod tests {
     }
 
     #[test]
+    fn end_pin_keeps_the_length_so_inner_cuts_sit_on_the_grid_it_implies() {
+        let b = grid(0.5, 80); // 40 s of music
+        let cuts = vec![cut(false, 0.0, 2.2, vec![], vec![]), cut(true, 10.0, 13.3, vec![], vec![]), cut(true, 20.0, 24.1, vec![], vec![])];
+        let total: f64 = cuts.iter().map(|c| c.end - c.start).sum();
+        let r = snap(&cuts, &b, Pin::End(30.0));
+        let start = 30.0 - total;
+        let mut t = 0.0;
+        for (s, e) in &r[..2] {
+            t += e - s;
+            assert!(b.beats.iter().any(|x| (x - (start + t)).abs() < 1e-6), "inner end {t} off the grid");
+        }
+        let after: f64 = r.iter().map(|(s, e)| e - s).sum();
+        assert!((after - total).abs() < 1e-9, "length changed: {after} vs {total}");
+        assert_eq!(Pin::End(30.0).start(after, 40.0), start);
+    }
+
+    #[test]
     fn speech_is_never_cut_through_and_irregular_music_is_left_alone() {
         let b = grid(0.5, 80);
         let talk = vec![Seg { start: 12.0, end: 14.0, text: "x".into() }];
         // 10 -> 13.3 ends inside speech 12..14; snapping must not move the end to another point inside it
-        let r = snap(&[cut(true, 10.0, 13.3, vec![], talk)], &b, 0.0);
+        let r = snap(&[cut(true, 10.0, 13.3, vec![], talk)], &b, Pin::Start(0.0));
         assert!(!(12.05..13.95).contains(&r[0].1) || (r[0].1 - 13.3).abs() < 1e-9, "{:?}", r);
         let wobbly = from_lists(vec![0.0, 0.4, 1.1, 1.3, 2.4, 2.5, 3.9], vec![0.0], false, 4.0);
         assert!(!wobbly.regular);
-        assert_eq!(snap(&[cut(true, 1.0, 4.0, vec![], vec![])], &wobbly, 0.0), vec![(1.0, 4.0)]);
+        assert_eq!(snap(&[cut(true, 1.0, 4.0, vec![], vec![])], &wobbly, Pin::Start(0.0)), vec![(1.0, 4.0)]);
     }
 
     #[test]

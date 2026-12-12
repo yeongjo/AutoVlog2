@@ -131,7 +131,7 @@ pub fn audio_args(c: &Cut, out: &str, has_audio: bool) -> Vec<String> {
     a
 }
 
-pub fn render(cuts: &[Cut], bgm: Option<(&str, f64)>, out: &Path, work: &Path, progress: impl Fn(usize, usize)) -> Result<Report, String> {
+pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, work: &Path, progress: impl Fn(usize, usize)) -> Result<Report, String> {
     if cuts.is_empty() {
         return Err("타임라인이 비었습니다".into());
     }

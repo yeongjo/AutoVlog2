@@ -96,13 +96,13 @@ fn rank_in(dir: &std::path::Path, path: &str, taken_at: &str, a: &mut analysis::
 }
 
 #[tauri::command]
-async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<String>, bgm_start: Option<f64>) -> Result<render::Report, String> {
+async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<String>, bgm_start: Option<f64>, bgm_end: Option<f64>) -> Result<render::Report, String> {
     let dir = data_dir(&app)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let out = dir.join("out").join(format!("autovlog-{stamp}.mp4"));
     let work = dir.join("work");
     tauri::async_runtime::spawn_blocking(move || {
-        render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()).map(|b| (b, bgm_start.unwrap_or_default())), &out, &work, |done, total| {
+        render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()).map(|b| (b, mix::Pin::from_args(bgm_start, bgm_end))), &out, &work, |done, total| {
             let _ = app.emit("render-progress", (done, total));
         })
     })
@@ -264,13 +264,13 @@ fn import_edit(file: String, sources: Vec<exchange::Source>) -> Result<Vec<excha
 /// Edit session (folders, BGM, cuts with their analysis) as one JSON text, autosaved by the screen.
 #[tauri::command]
 fn save_session(app: tauri::AppHandle, json: String) -> Result<(), String> {
-    session::save(&data_dir(&app)?.join("session.json"), &json)
+    session::save(&data_dir(&app)?, &json)
 }
 
-/// The saved session, minus cuts whose source file is gone; None when there is none.
+/// The latest saved session, or the given folder's, minus cuts whose source file is gone; None when there is none.
 #[tauri::command]
-fn load_session(app: tauri::AppHandle) -> Option<String> {
-    session::load(&data_dir(&app).ok()?.join("session.json"))
+fn load_session(app: tauri::AppHandle, folder: Option<String>) -> Option<String> {
+    session::load(&data_dir(&app).ok()?, folder.as_deref())
 }
 
 /// Beats/downbeats of a music file (beat_this sidecar, cached).
@@ -295,12 +295,10 @@ async fn clip_onsets(app: tauri::AppHandle, path: String, proxy: String) -> Resu
 }
 
 #[tauri::command]
-fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats, bgm_start: Option<f64>) -> Result<Vec<(f64, f64)>, String> {
-    let start = bgm_start.unwrap_or_default();
-    if !start.is_finite() || start < 0.0 || (start > 0.0 && start >= beats.length) {
-        return Err("박자 분석 범위를 벗어난 BGM 시작점입니다".into());
-    }
-    Ok(beat::snap(&cuts, &beats, start))
+fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats, bgm_start: Option<f64>, bgm_end: Option<f64>) -> Result<Vec<(f64, f64)>, String> {
+    let pin = mix::Pin::from_args(bgm_start, bgm_end);
+    pin.check(beat::music_len(&beats))?;
+    Ok(beat::snap(&cuts, &beats, pin))
 }
 
 /// Google Photos / YouTube upload and cleanup for one day folder, through the original sync script (node).
