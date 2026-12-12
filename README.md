@@ -15,8 +15,8 @@
 
 ```powershell
 cd app
-npm install
-npm run tauri dev      # ffmpeg/ffprobe가 PATH에 있어야 함
+bun install
+bun run tauri dev      # ffmpeg/ffprobe가 PATH에 있어야 함
 cd src-tauri; cargo test
 ```
 
