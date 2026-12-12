@@ -125,3 +125,18 @@ fn real_only_shaky_cuts_are_stabilized_and_gyro_clips_use_gyroflow() {
     assert_eq!(r.gyroflow, cuts.iter().filter(|c| c.shake >= shake::THRESHOLD && c.gyro).count());
     let _ = selector::mid_key;
 }
+
+/// The real 260725 photos as contact sheets; open `%TEMP%/autovlog_real_sheet/e/photos_sheet_*.jpg` to check the labels.
+#[test]
+#[ignore]
+fn real_photo_sheets() {
+    let d = std::env::temp_dir().join("autovlog_real_sheet");
+    let _ = std::fs::remove_dir_all(&d);
+    let sources: Vec<crate::exchange::Source> = media::scan(DAYS[0]).into_iter().filter(|m| m.kind == "photo").map(|m| crate::exchange::Source {
+        reference: Some(m.path.clone()), path: m.path, kind: m.kind.into(), taken_at: String::new(), duration: 0.0, speech: vec![], candidates: vec![],
+    }).collect();
+    let dir = PathBuf::from(crate::exchange::export(&d, "e", &sources, &[], 60.0).unwrap());
+    let sheets = (0..).take_while(|n| dir.join(format!("photos_sheet_{n}.jpg")).exists()).count();
+    println!("{} photos -> {sheets} sheets in {}", sources.len(), dir.display());
+    assert_eq!(sheets, sources.len().div_ceil(12));
+}

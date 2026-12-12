@@ -116,5 +116,13 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
   - 한계: `.exe`만 찾는다(`.cmd` 전용 설치는 안 보임). 무드·길이 요청 입력칸은 없음(현재 컷 합계 길이를 목표로 넘김).
 - 화면: `docs/screens/one-folder-track.png`, `free-browse.png`, `add-cut.png`. `cargo test` 51개 통과(선택 4), `npm run build` 통과.
 
+## 8차 작업 (2026-12-13): 구독 AI 사진 바둑판
+
+- 편집안 교환 폴더에서 사진 참고 이미지를 한 장씩 복사하는 대신 12장씩(4열×3행, 칸 384×288, 칸 사이 6px 회색 줄, 1554×876 이하) `photos_sheet_N.jpg`로 묶는다(`exchange::contact_sheet`, ffmpeg `xstack`+`drawtext`, 각 칸 왼쪽 위에 노란 번호 1~12, 행 순서). 시트 폭이 비전 모델이 줄이지 않는 긴 변(~1568px) 안이라 사진 12장이 이미지 1장 값으로 간다.
+- `bundle.json`의 사진 항목: `referenceImage: "photos_sheet_N.jpg"`, `sheetCell: k`(1부터). 영상은 그대로 14프레임 띠 `reference_<i>.jpg`(`sheetCell: null`). 시트에 사진이 1장뿐이거나 ffmpeg가 실패하면(글꼴 `C:/Windows/Fonts/arialbd.ttf` 없음 등) 그 사진들은 예전처럼 `reference_<i>.jpg`로 복사된다.
+- `SKILL.md`와 `ai.rs` 프롬프트에 바둑판 읽는 법(칸 번호 ↔ `sheetCell`)을 넣었다. import 검증은 바뀌지 않음(`sourceId`는 여전히 `source.path`).
+- 검사 `exchange::tests::photos_share_numbered_sheets_and_import_still_validates`(사진 14장+영상 1개 → 시트 2장·매핑·크기·영상 유지·import, 사진 1장이면 개별 복사). `cargo test` 52개 통과(선택 5), `npm run build` 통과.
+- 실제: `cargo test real_photo_sheets -- --ignored`로 260725 사진 72장 → 시트 6장(15초). 직접 열어 번호·사진이 선명한지 확인(`docs/screens/photos-sheet.jpg`). 실제 구독 AI 호출은 이번에도 하지 않음.
+
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 결과 품질 확인.

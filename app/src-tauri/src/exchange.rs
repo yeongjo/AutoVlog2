@@ -47,19 +47,37 @@ pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], 
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let id = project_id(sources);
+    let refs: Vec<Option<&str>> = sources.iter().map(|s| s.reference.as_deref().filter(|r| Path::new(r).exists())).collect();
+    // photos go into numbered contact sheets (one image instead of up to 12); videos keep their own frame strip
+    let photos: Vec<usize> = (0..sources.len()).filter(|&i| sources[i].kind == "photo" && refs[i].is_some()).collect();
+    let mut cell = vec![None; sources.len()];
+    for (n, group) in photos.chunks(SHEET_COLS * SHEET_ROWS).enumerate() {
+        let f = format!("photos_sheet_{n}.jpg");
+        let paths: Vec<&str> = group.iter().map(|&i| refs[i].unwrap()).collect();
+        if group.len() > 1 && contact_sheet(&paths, &dir.join(&f)).is_ok() {
+            for (k, &i) in group.iter().enumerate() {
+                cell[i] = Some((f.clone(), k + 1));
+            }
+        }
+    }
     let mut media = vec![];
     for (i, s) in sources.iter().enumerate() {
-        let reference = s.reference.as_deref().filter(|r| Path::new(r).exists()).map(|r| {
-            let f = format!("reference_{i}.{}", Path::new(r).extension().and_then(|e| e.to_str()).unwrap_or("jpg"));
-            std::fs::copy(r, dir.join(&f)).map(|_| f)
-        });
+        let (reference, sheet_cell) = match &cell[i] {
+            Some((f, k)) => (Some(f.clone()), Some(*k)),
+            // one photo, a video, or a sheet ffmpeg could not make: the image is copied as is
+            None => (refs[i].map(|r| {
+                let f = format!("reference_{i}.{}", Path::new(r).extension().and_then(|e| e.to_str()).unwrap_or("jpg"));
+                std::fs::copy(r, dir.join(&f)).map(|_| f)
+            }).transpose().map_err(|e| e.to_string())?, None),
+        };
         media.push(json!({
             "source": {"path": s.path, "type": s.kind, "duration": ms(s.duration), "takenAt": s.taken_at},
             "analysis": {
                 "highlights": s.candidates.iter().map(|c| json!({"startMs": ms(c.start), "endMs": ms(c.end), "score": c.score})).collect::<Vec<_>>(),
                 "subtitles": s.speech.iter().map(|g| json!({"startMs": ms(g.start), "endMs": ms(g.end), "text": g.text})).collect::<Vec<_>>(),
             },
-            "referenceImage": reference.transpose().map_err(|e| e.to_string())?,
+            "referenceImage": reference,
+            "sheetCell": sheet_cell,
         }));
     }
     let clips = |with_sub: bool| -> Vec<Value> {
@@ -76,6 +94,31 @@ pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], 
     w("edit.json", json!({"version": 1, "projectId": id, "clips": clips(false)}))?;
     std::fs::write(dir.join("SKILL.md"), SKILL).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().into_owned())
+}
+
+const SHEET_COLS: usize = 4;
+const SHEET_ROWS: usize = 3;
+/// 4x384 + 3x6 gap = 1554px wide: under the ~1568px long side vision models keep without downscaling.
+const CELL: (usize, usize) = (384, 288);
+const GAP: usize = 6;
+
+/// Tiles photos (at most 12) into one JPEG, row by row, each cell labeled with its 1-based number in the top-left.
+pub fn contact_sheet(photos: &[&str], out: &Path) -> Result<(), String> {
+    let (w, h) = CELL;
+    let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
+    let mut graph = String::new();
+    for (k, p) in photos.iter().enumerate() {
+        a.extend(["-i".into(), p.to_string()]);
+        graph += &format!(
+            "[{k}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1,setsar=1,format=yuvj420p,\
+             drawtext=fontfile='C\\:/Windows/Fonts/arialbd.ttf':text='{}':x=6:y=6:fontsize=44:fontcolor=yellow:box=1:boxcolor=black@0.75:boxborderw=8[c{k}];",
+            k + 1
+        );
+    }
+    let layout: Vec<String> = (0..photos.len()).map(|k| format!("{}_{}", k % SHEET_COLS * (w + GAP), k / SHEET_COLS * (h + GAP))).collect();
+    graph += &format!("{}xstack=inputs={}:layout={}:fill=gray", (0..photos.len()).map(|k| format!("[c{k}]")).collect::<String>(), photos.len(), layout.join("|"));
+    a.extend(["-filter_complex".into(), graph, "-frames:v".into(), "1".into(), "-q:v".into(), "3".into(), out.to_string_lossy().into_owned()]);
+    crate::ff::ffmpeg(&a.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
 }
 
 /// Validates an edited `edit.json` against the known sources and returns the clips in play order.
@@ -103,6 +146,7 @@ pub fn import(text: &str, sources: &[Source]) -> Result<Vec<Clip>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn src(path: &str, kind: &str, dur: f64) -> Source {
         Source { path: path.into(), kind: kind.into(), taken_at: String::new(), duration: dur, reference: None, speech: vec![], candidates: vec![] }
@@ -130,5 +174,43 @@ mod tests {
         assert!(import(&edit(r#"{"sourceId":"a.mp4","startMs":0,"durationMs":1000,"subtitleText":"씬"}"#), &sources).unwrap()[0].subtitle.as_deref() == Some("씬"));
         assert!(import("not json", &sources).is_err());
         assert!(import(&format!(r#"{{"version":1,"projectId":"other","clips":[{{"sourceId":"a.mp4","startMs":0,"durationMs":1000}}]}}"#), &sources).is_err(), "other project");
+    }
+
+    #[test]
+    fn photos_share_numbered_sheets_and_import_still_validates() {
+        let d = std::env::temp_dir().join("autovlog_sheet_test");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut sources = vec![];
+        for k in 0..14 {
+            let p = d.join(format!("p{k}.jpg"));
+            let size = if k % 2 == 0 { "800x600" } else { "600x900" }; // landscape and portrait
+            crate::ff::ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", &format!("testsrc=s={size}"), "-frames:v", "1", p.to_str().unwrap()]).unwrap();
+            sources.push(Source { reference: Some(p.to_string_lossy().into()), ..src(&p.to_string_lossy(), "photo", 0.0) });
+        }
+        let vid = d.join("v.jpg");
+        std::fs::copy(d.join("p0.jpg"), &vid).unwrap();
+        sources.push(Source { reference: Some(vid.to_string_lossy().into()), ..src("v.mp4", "video", 10.0) });
+        let tl = vec![Clip { source_id: sources[13].path.clone(), start: 0.0, dur: 2.0, subtitle: None }];
+        let dir = PathBuf::from(export(&d, "e", &sources, &tl, 10.0).unwrap());
+        let b: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("bundle.json")).unwrap()).unwrap();
+        let m = |i: usize| (b["media"][i]["referenceImage"].as_str().unwrap().to_string(), b["media"][i]["sheetCell"].as_u64());
+        assert_eq!(m(0), ("photos_sheet_0.jpg".into(), Some(1)));
+        assert_eq!(m(11), ("photos_sheet_0.jpg".into(), Some(12)));
+        assert_eq!(m(13), ("photos_sheet_1.jpg".into(), Some(2)));
+        assert_eq!(m(14), ("reference_14.jpg".into(), None), "video keeps its own strip");
+        let dims = |f: &str| {
+            let v = crate::ff::ffprobe_json(&["-show_streams", dir.join(f).to_str().unwrap()]).unwrap();
+            (v["streams"][0]["width"].as_u64().unwrap(), v["streams"][0]["height"].as_u64().unwrap())
+        };
+        assert_eq!(dims("photos_sheet_0.jpg"), (1554, 876));
+        assert_eq!(dims("photos_sheet_1.jpg"), (774, 288));
+        assert!(!dir.join("reference_0.jpg").exists());
+        let got = import(&std::fs::read_to_string(dir.join("edit.json")).unwrap(), &sources).unwrap();
+        assert_eq!(got[0].source_id, sources[13].path);
+        // a single photo is sent as itself
+        let dir = PathBuf::from(export(&d, "one", &sources[..1], &tl[..0], 10.0).unwrap());
+        let b: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("bundle.json")).unwrap()).unwrap();
+        assert_eq!((b["media"][0]["referenceImage"].as_str(), b["media"][0]["sheetCell"].as_u64()), (Some("reference_0.jpg"), None));
     }
 }

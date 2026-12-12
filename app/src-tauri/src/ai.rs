@@ -24,7 +24,8 @@ fn prompt(target: f64) -> String {
     format!(
         "Follow SKILL.md in the current folder: read bundle.json and the reference images, then rewrite edit.json as the cut plan \
          for a vlog of about {:.0} seconds. For a video, its reference image is a strip of 14 frames evenly spaced over the whole \
-         video, left to right. Write only edit.json in this folder; do not ask questions, do not touch other files.",
+         video, left to right. Photos share contact sheets: a photo's referenceImage is a photos_sheet_N.jpg grid of up to 12 photos \
+         (4 per row, row by row) and its sheetCell is the yellow number in the top-left of its cell. Write only edit.json in this folder; do not ask questions, do not touch other files.",
         target.max(10.0)
     )
 }
@@ -81,7 +82,7 @@ mod tests {
         let d = Path::new("C:/x");
         let a = args("claude", d, 60.0).unwrap();
         assert_eq!((a[0].as_str(), &a[2..]), ("-p", &["--permission-mode".to_string(), "acceptEdits".into()][..]));
-        assert!(a[1].contains("SKILL.md") && a[1].contains("60 seconds"));
+        assert!(a[1].contains("SKILL.md") && a[1].contains("60 seconds") && a[1].contains("sheetCell"));
         let a = args("codex", d, 60.0).unwrap();
         assert!(a.windows(2).any(|w| w == ["-s", "workspace-write"]) && a.windows(2).any(|w| w == ["-C", "C:/x"]));
         assert!(!a.iter().any(|x| x.contains("dangerously")));
