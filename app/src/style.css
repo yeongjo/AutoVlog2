@@ -138,5 +138,5 @@ footer .preview ~ .go { margin-left: 0; }
 .strip img, .strip video { -webkit-user-drag: none; }
 .strip.dragging, .strip.dragging .cut { cursor: grabbing; }
 .cut.lift { opacity: .35; }
-.cut.ghost { position: fixed; z-index: 20; pointer-events: none; opacity: .9; box-shadow: 0 8px 24px rgba(0,0,0,.25); border-color: var(--acc); }
-.drop { position: absolute; width: 4px; border-radius: 2px; background: var(--acc); pointer-events: none; }
+.cut.ghost { position: fixed; z-index: 20; pointer-events: none; opacity: .6; transform: scale(.6); transform-origin: 0 0; box-shadow: 0 8px 24px rgba(0,0,0,.25); border-color: var(--acc); }
+.drop { position: absolute; z-index: 30; width: 6px; border-radius: 3px; background: var(--acc); pointer-events: none; }

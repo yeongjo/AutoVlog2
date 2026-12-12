@@ -191,5 +191,11 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 실제 앱(창 한 번, 별도 `CARGO_TARGET_DIR`의 디버그 exe + WebView2 CDP; 오너의 dev 앱은 켜 둔 채): 260517 세션 35컷(영상 19개 = 배지 19개). 3px 흔들린 클릭은 선택만, 1번을 5번 오른쪽으로 끌어 놓기 → 5번째 자리·선택, Ctrl+Z로 원래 순서, 아래 끝에 대고 있으면 스크롤, Esc 취소 시 순서 그대로. 화면 `docs/screens/grid-drag.png`(복사본이 놓일 선 일부를 가림). 시험 전 `session.json`·`sessions/`·`taste.json` 백업으로 되돌림(해시 같음).
 - `cargo test` 63개 통과(선택 7), `npm test` 6개 통과, `npm run build` 통과.
 
+## 16차 작업 (2026-12-13): 드래그 복사본이 놓일 선을 가리던 문제
+
+- 끄는 카드 복사본을 60% 크기·반투명(0.6)으로 줄이고 포인터 오른쪽 아래(+14px)에 띄운다. 놓일 자리 선은 6px로 굵게, `z-index: 30`으로 복사본(20) 위에 그린다(`style.css`, `main.tsx`에서 포인터 기준 오프셋 dx/dy 제거).
+- 실제 앱(별도 `CARGO_TARGET_DIR` 디버그 exe + 별도 WebView2 데이터 폴더 + CDP, 오너 앱은 켜 둔 채): 260517 세션 35컷, 1번을 5번 오른쪽 절반으로 끄는 중 캡처 `docs/screens/grid-drag.png` — 5·6번 사이 선이 끝까지 보이고 복사본은 그 오른쪽 아래. Esc로 취소해 35컷 그대로. `session.json`·`sessions/`·`taste.json` 해시 시험 전과 같음.
+- `npm test` 6개 통과, `npm run build` 통과.
+
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 편집안·자막 교정 품질 확인.

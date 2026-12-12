@@ -465,7 +465,7 @@ function App() {
   dropRef.current = drop;
   const stripRef = useRef<HTMLElement>(null);
   // pointer events, not HTML5 drag, so the window's folder drop is untouched; a press becomes a drag after 6 px
-  const press = useRef<{ i: number; x: number; y: number; dx: number; dy: number; ghost?: HTMLElement } | null>(null);
+  const press = useRef<{ i: number; x: number; y: number; ghost?: HTMLElement } | null>(null);
   const clickBlocked = useRef(false);
   const [drag, setDrag] = useState<{ from: number; slot: number; left: number; top: number; height: number } | null>(null);
   const dragRef = useRef(drag);
@@ -477,7 +477,7 @@ function App() {
       const p = press.current, all = cards();
       if (!p?.ghost || !all.length) return;
       const [k, after] = dropAt(all.map((c) => c.getBoundingClientRect()), px, py), el = all[k];
-      setDrag({ from: p.i, slot: k + (after ? 1 : 0), left: el.offsetLeft + (after ? el.offsetWidth + 3 : -7), top: el.offsetTop, height: el.offsetHeight });
+      setDrag({ from: p.i, slot: k + (after ? 1 : 0), left: el.offsetLeft + (after ? el.offsetWidth + 2 : -8), top: el.offsetTop, height: el.offsetHeight });
     };
     // near the grid's top or bottom edge it scrolls, faster the closer the pointer
     const scroll = () => {
@@ -507,7 +507,8 @@ function App() {
         document.body.append(p.ghost);
         raf = requestAnimationFrame(scroll);
       }
-      p.ghost.style.left = `${px - p.dx}px`; p.ghost.style.top = `${py - p.dy}px`;
+      // small copy beside the pointer (down-right), so it never hides the drop line under the pointer
+      p.ghost.style.left = `${px + 14}px`; p.ghost.style.top = `${py + 14}px`;
       aim();
     };
     const up = () => end(true), cancel = () => end(false);
@@ -720,7 +721,7 @@ function App() {
         <section className={'strip' + (drag ? ' dragging' : '')} ref={stripRef}>
           {cuts.map((c, i) => (
             <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '') + (drag?.from === i ? ' lift' : '')} onClick={() => { if (!clickBlocked.current) setSel(i); }}
-              onPointerDown={(e) => { if (e.button !== 0) return; const r = e.currentTarget.getBoundingClientRect(); press.current = { i, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top }; }} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, i }); }}>
+              onPointerDown={(e) => { if (e.button === 0) press.current = { i, x: e.clientX, y: e.clientY }; }} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, i }); }}>
               {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" draggable={false} /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
                 <span className="len"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><path d={PLAY} /></svg>{(c.end - c.start).toFixed(1)}초</span>
                 {/* where in the whole video this cut comes from; other cuts of the same video in a faint tone */}
