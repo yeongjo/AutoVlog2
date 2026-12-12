@@ -61,11 +61,23 @@ pub fn ffmpeg_timeout(args: &[&str], secs: u64) -> Result<(), String> {
 /// Any external command, killed after `secs`; Err on timeout or non-zero exit.
 /// Output goes to a log file, not a pipe: Gyroflow (Qt) crashes on null handles and a pipe nobody reads would fill up.
 pub fn run_timeout(exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64) -> Result<(), String> {
-    run_timeout_in(None, exe, args, secs)
+    run_watch(None, exe, args, secs, |_| true)
 }
 
-/// `run_timeout` with a working directory.
-pub fn run_timeout_in(dir: Option<&std::path::Path>, exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64) -> Result<(), String> {
+/// Kills a process and everything it started (a CLI's shell commands, node workers): `Child::kill` stops only the top one.
+fn kill_tree(child: &mut std::process::Child) {
+    let mut c = Command::new("taskkill");
+    c.args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    let _ = c.status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `run_timeout` with a working directory and a watcher: about twice a second `tick` gets the output so far
+/// and returning false stops the command (and its child processes) with an Err containing "취소".
+pub fn run_watch(dir: Option<&std::path::Path>, exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64, mut tick: impl FnMut(&str) -> bool) -> Result<(), String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let name = exe.as_ref().to_string_lossy().into_owned();
     let log = std::env::temp_dir().join(format!("autovlog-run-{}-{}.log", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -80,16 +92,23 @@ pub fn run_timeout_in(dir: Option<&std::path::Path>, exe: impl AsRef<std::ffi::O
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     let mut child = c.spawn().map_err(|e| format!("{name} 실행 실패: {e}"))?;
     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    let r = loop {
-        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
-            break if st.success() { Ok(()) } else { Err(format!("{name} 실패: {st} | {}", tail(&failure_lines(&std::fs::read_to_string(&log).unwrap_or_default())))) };
+    let read = || String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();
+    let r = 'run: {
+        for n in 0u64.. {
+            if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+                break 'run if st.success() { Ok(()) } else { Err(format!("{name} 실패: {st} | {}", tail(&failure_lines(&read())))) };
+            }
+            if std::time::Instant::now() >= end {
+                kill_tree(&mut child);
+                break 'run Err(format!("{name} {secs}초 초과로 중단"));
+            }
+            if n % 10 == 9 && !tick(&read()) {
+                kill_tree(&mut child);
+                break 'run Err(format!("{name} 취소됨"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        if std::time::Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
-            break Err(format!("{name} {secs}초 초과로 중단"));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        unreachable!()
     };
     let _ = std::fs::remove_file(&log);
     r

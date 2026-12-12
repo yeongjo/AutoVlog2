@@ -63,7 +63,7 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 현재 ffmpeg로는 재현 안 됨(위 참고). 원인 미확정이라 오디오 조각 ffmpeg에 60초 제한을 걸고(`ff::ffmpeg_timeout`), 시간이 넘으면 그 컷만 무음으로 대체. 검사 `ff::tests::stalled_ffmpeg_is_killed`(끝나지 않는 ffmpeg가 제한 시간에 죽는지).
 
 ## 한계 / 알아둘 것
-- 사진 컷은 2초 고정 기본값(슬라이더로 변경). 세로 사진은 검은 여백으로 맞춤.
+- 사진 컷은 2초 고정 기본값(슬라이더로 변경). 세로 사진은 흐린 배경으로 채움(10차).
 - 추천 칩은 마우스를 올리면 미리보기(컷은 그대로), 클릭하면 교체. 시작·끝 슬라이더는 한쪽이 다른 쪽을 넘으면 길이를 유지한 채 같이 움직인다.
 - 시간순 정렬이라 서로 다른 날짜 폴더를 같이 넣으면 날짜 순으로 이어진다.
 - 렌더 출력은 앱 데이터 `out/`에 저장(고정 위치, 저장 위치 선택 없음).
@@ -113,7 +113,7 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - **섬네일·파형**: 영상 컷 막대 위쪽에 섬네일 14장(프록시 키프레임만 디코드), 아래쪽에 소리 파형(dynaudnorm 후 showwavespic). 추천 구간은 파형 줄에 파란 띠, 선택 구간은 검은 테두리, 재생 위치는 빨간 선. 캐시 `cache/<키>.strip.jpg`, `<키>.wave.png`(영상마다 한 번, 처음 볼 때 생성). 검사 `analysis::tests::strip_makes_thumbnails_and_waveform_once`.
 - **전체 보기·새 컷**: 막대를 누르면 그 위치로 가서 전체 영상을 자유 재생(반복 버튼 꺼짐). 반복 버튼을 다시 누르면 구간 반복. "+" 버튼은 재생 위치부터 4초 새 컷을 현재 컷 뒤에 추가(되돌리기 가능). 실제: 막대 30% 클릭 → 2:05 재생(구간 3:45 밖), + → 2:10–2:14 새 컷.
 - **구독 AI 편집안**: 헤더의 선택(로컬 AI / Claude / Codex / Antigravity, 이 PC에 설치된 CLI만 보임) + "자동 편집". 구독 AI를 고르면 불러오기(분석은 로컬) 뒤 앱 데이터 `ai/<시각>/`에 기존 교환 형식(bundle.json·edit.json·SKILL.md·참고 이미지, 영상 참고 이미지는 섬네일 줄)을 쓰고 CLI를 그 폴더에서 비대화식으로 실행(`claude -p --permission-mode acceptEdits`, `codex exec -s workspace-write -C`, `agy -p --mode accept-edits --add-dir`), 15분 제한. 고쳐진 edit.json을 검증해 타임라인에 바로 반영(되돌리기 가능, 렌더는 안 함). 미설치·실패·시간 초과·edit.json 안 바뀜·잘못된 구간은 오류 줄에 이유를 보인다. API 키·과금 호출 코드는 없다. 검사 `ai::tests`(가짜 CLI로 성공·무변경·범위 오류·실패·시간 초과, 엔진별 인자, PATH 감지). 실제 구독 AI 호출은 하지 않았다(설치 감지는 3개 모두 확인).
-  - 한계: `.exe`만 찾는다(`.cmd` 전용 설치는 안 보임). 무드·길이 요청 입력칸은 없음(현재 컷 합계 길이를 목표로 넘김).
+  - 한계: `.exe`만 찾는다(`.cmd` 전용 설치는 안 보임). 요청·길이·모델 입력은 10차에서 추가.
 - 화면: `docs/screens/one-folder-track.png`, `free-browse.png`, `add-cut.png`. `cargo test` 51개 통과(선택 4), `npm run build` 통과.
 
 ## 8차 작업 (2026-12-13): 구독 AI 사진 바둑판
@@ -135,5 +135,15 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 검사 `speech::tests::sensevoice_tags_are_stripped`(태그 제거, 잡음 구간 버림, 보호 동작). `cargo test` 53개 통과(선택 6), `npm run build` 통과.
 - 실제(`cargo test real_sensevoice -- --ignored --nocapture`): 260725 `C2304.MP4`(3분 45초 대화) → 41구간, 오디오 추출 포함 13.2초(CPU). 첫 대사 19.75–21.36초 "곡 기록할 때.", "아 알아봤어요 우리 바다는 몸이 잘떼기라도 하지 계곡은 잘떼지도 않아 맞지?", "진짜 거미줄이죠." 등. 같은 구간을 faster-whisper base는 "계곡"을 "제국"으로 적었다(8초). 남은 오류: 겹친 글자("비슷한한가"), 빠른 말에서 띄어쓰기가 조각나는 구간("알 아 보고"), 고유명사.
 
+## 10차 작업 (2026-12-13): 구독 AI 지시·자막 교정·세로 사진·모델/취소
+
+- **요청·목표 길이**: 구독 AI를 고르면 헤더 아래 보조 줄에 요청 한 줄(예: 잔잔하게, 바다 장면 위주), 길이(자동/30초/1분/2분/3분/5분), 모델이 나온다. 자동 = 현재 컷 합계. `bundle.json`에 `request`·`targetDurationMs`, `ai.rs` 프롬프트에 길이와 요청(있을 때만)이 들어간다(`exchange::Brief`). 화면 `docs/screens/ai-settings.png`.
+- **모델**: 기본 = "기본 모델"(`--model` 없음, CLI 설정 그대로). 목록은 이 PC에서 확인한 값으로 고정(`ai::MODELS`): Claude `sonnet/opus/fable`(별칭), Codex `gpt-6.2-sol/gpt-6.2-astra/gpt-6.1-sol/gpt-6-luna`(`~/.codex/models_cache.json`의 보이는 모델), Antigravity `gemini-4-neon-high/gemini-4-carbon-high/claude-opus-5-5-high/claude-sonnet-5-5-medium`(`agy models`). 목록에 없는 모델은 거부. Codex는 `exec --model m`, 나머지는 맨 앞 `--model m`. CLI가 바뀌면 목록을 다시 확인할 것.
+- **실행 중·취소**: 보조 줄이 경과 시간 + 현재 단계로 바뀌고 취소 버튼이 생긴다. 단계는 CLI의 마지막 출력 줄(Claude는 `--verbose --output-format stream-json`이라 "Read bundle.json", "Write edit.json"처럼 도구·파일 이름). `ff::run_watch`가 0.5초마다 출력을 넘기고, 취소·시간 초과 때 `taskkill /T /F`로 자식 프로세스까지 끝낸다(시간 초과도 같은 경로라 Gyroflow 등도 하위 프로세스까지 정리). 오류 줄에 "취소했습니다". 화면 `ai-running.png`, `ai-cancelled.png`(가짜 `claude.exe`를 PATH 앞에 두고 실제 앱에서 실행→취소, 가짜 프로세스 0개 남음 확인).
+- **자막 교정**: `SKILL.md`·프롬프트에 SenseVoice 자막(`analysis.subtitles`)의 오타·겹친 글자·띄어쓰기를 문맥대로 고쳐 말이 있는 영상 컷마다 `subtitleText`에 넣으라고 지시. 빈틈 수정: 예전엔 `subtitleText`를 컷의 `speech`에 덮어써서 BGM 덕킹이 컷 전체로 퍼졌다. 이제 컷의 `caption`으로 따로 두고(세션에도 저장), 렌더(`render::Cut.caption`)에서 있으면 원시 구간 대신 컷 전체 한 줄로 번인, `""`면 자막 없음, 자막 체크를 끄면 둘 다 안 나간다. 편집기 영상 아래에 교정 자막을 보여 준다. 실제 구독 AI 호출은 이번에도 하지 않음(교정 품질 미확인).
+- **세로 사진**: 사진 컷은 같은 사진을 꽉 채워 흐리게(480×270에서 gblur, 밝기 −0.12) 깐 위에 원본을 얹고, 1.0↔1.05 줌을 컷마다 번갈아(짝수 컷 줌인, 홀수 줌아웃) 건다. 사진을 한 번만 합성해 4K로 키운 뒤 `zoompan`(d=프레임 수)으로 줄여 떨림이 없다. 사진을 반복 입력하지 않아 더 빠르다.
+  - 실제: `cargo test real_portrait -- --ignored --nocapture` — `cam/260706/DSC03063.JPG`(6000×4000, EXIF 회전 6 → 세로) 3초 컷 2개, 3.7초에 렌더, 6.00초, 디코드 오류 0. 왼쪽 300px 띠의 최소 밝기 YAVG 66(검은 여백 아님). 가운데 영역의 프레임 간 차이 1.37~2.97(멈춘 프레임 없음, 튐 없음). 첫/마지막 프레임 `docs/screens/portrait-photo-zoom.jpg`.
+- 검사: `ai::tests`(요청·길이·모델 인자, 다른 CLI 모델 거부, 단계 표시, 취소 시 손자 프로세스까지 멈춤), `exchange::tests`(bundle의 request·target), `render::tests::portrait_photo_fills_frame_and_zooms_smoothly`, `corrected_caption_wins_over_raw_subtitles`. `cargo test` 58개 통과(선택 7), `npm run build` 통과.
+
 ## 다음 할 일
-귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 결과 품질 확인.
+귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 편집안·자막 교정 품질 확인.

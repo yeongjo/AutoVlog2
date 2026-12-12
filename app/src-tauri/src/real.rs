@@ -112,7 +112,7 @@ fn real_only_shaky_cuts_are_stabilized_and_gyro_clips_use_gyroflow() {
     let steady = all.iter().min_by(|a, b| a.2.shake.total_cmp(&b.2.shake)).unwrap();
     let shaky_gyro = all.iter().filter(|x| x.1).max_by(|a, b| a.2.shake.total_cmp(&b.2.shake)).unwrap();
     let shaky_plain = all.iter().filter(|x| !x.1).max_by(|a, b| a.2.shake.total_cmp(&b.2.shake));
-    let mk = |x: &(String, bool, analysis::Candidate)| render::Cut { kind: "video".into(), path: x.0.clone(), start: x.2.start, dur: 3.0, subs: vec![], talk: vec![], stabilize: true, shake: x.2.shake, gyro: x.1 };
+    let mk = |x: &(String, bool, analysis::Candidate)| render::Cut { kind: "video".into(), path: x.0.clone(), start: x.2.start, dur: 3.0, subs: vec![], talk: vec![], stabilize: true, shake: x.2.shake, gyro: x.1, caption: None };
     let mut cuts = vec![mk(steady), mk(shaky_gyro)];
     if let Some(p) = shaky_plain { cuts.push(mk(p)); }
     for c in &cuts { eprintln!("cut {} @{} shake {:.3} gyro {}", name(&c.path), c.start, c.shake, c.gyro); }
@@ -135,8 +135,24 @@ fn real_photo_sheets() {
     let sources: Vec<crate::exchange::Source> = media::scan(DAYS[0]).into_iter().filter(|m| m.kind == "photo").map(|m| crate::exchange::Source {
         reference: Some(m.path.clone()), path: m.path, kind: m.kind.into(), taken_at: String::new(), duration: 0.0, speech: vec![], candidates: vec![],
     }).collect();
-    let dir = PathBuf::from(crate::exchange::export(&d, "e", &sources, &[], 60.0).unwrap());
+    let dir = PathBuf::from(crate::exchange::export(&d, "e", &sources, &[], &crate::exchange::Brief { target: 60.0, ..Default::default() }).unwrap());
     let sheets = (0..).take_while(|n| dir.join(format!("photos_sheet_{n}.jpg")).exists()).count();
     println!("{} photos -> {sheets} sheets in {}", sources.len(), dir.display());
     assert_eq!(sheets, sources.len().div_ceil(12));
+}
+
+/// A real portrait photo (Sony JPG stored 6000x4000 with EXIF Orientation 6; ffmpeg turns it upright) as two photo cuts
+/// (zoom in, zoom out). `AUTOVLOG_PORTRAIT` picks another photo. Output stays in `%TEMP%/autovlog_real_portrait/o.mp4`.
+#[test]
+#[ignore]
+fn real_portrait_photo() {
+    let p = std::env::var("AUTOVLOG_PORTRAIT").unwrap_or("C:/Users/syj24/Pictures/cam/260706/DSC03063.JPG".into());
+    let d = std::env::temp_dir().join("autovlog_real_portrait");
+    let _ = std::fs::remove_dir_all(&d);
+    let cut = render::Cut { kind: "photo".into(), path: p.clone(), start: 0.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
+    let out = d.join("o.mp4");
+    let t = std::time::Instant::now();
+    let r = render::render(&[cut.clone(), cut], None, &out, &d.join("work"), |_, _| {}).unwrap();
+    println!("{p} -> {} ({:.2}s, decode ok {}, {:.1}s to render)", out.display(), r.duration, r.decode_ok, t.elapsed().as_secs_f64());
+    assert!(r.decode_ok && r.decode_error.is_empty(), "{}", r.decode_error);
 }

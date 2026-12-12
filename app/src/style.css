@@ -85,3 +85,12 @@ footer .go { margin-left: auto; }
 .bgm-start label { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .bgm-start input { grid-column: 1 / -1; width: 100%; margin: 0; }
 .bgm-start > .row:last-of-type { justify-content: flex-end; }
+
+.aibar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.aibar .ask { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font: inherit; }
+.aibar select { padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font: inherit; }
+.aibar.run b { font-variant-numeric: tabular-nums; min-width: 40px; }
+.aibar .step { flex: 1; min-width: 0; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--acc); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.caption { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); text-align: center; }

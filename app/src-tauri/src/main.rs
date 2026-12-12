@@ -231,20 +231,28 @@ fn protect(start: f64, end: f64, segs: Vec<speech::Seg>, duration: f64) -> (f64,
 /// Writes the Codex/Claude edit bundle into `parent/autovlog_edit_<time>`; returns that folder.
 #[tauri::command]
 fn export_edit(parent: String, sources: Vec<exchange::Source>, timeline: Vec<exchange::Clip>, target: f64) -> Result<String, String> {
-    exchange::export(std::path::Path::new(&parent), &format!("autovlog_edit_{}", chrono::Local::now().format("%Y%m%d-%H%M%S")), &sources, &timeline, target)
+    exchange::export(std::path::Path::new(&parent), &format!("autovlog_edit_{}", chrono::Local::now().format("%Y%m%d-%H%M%S")), &sources, &timeline, &exchange::Brief { target, request: String::new() })
 }
 
-/// Installed subscription AI CLIs, as (id, label).
+/// Installed subscription AI CLIs, as (id, label, models).
 #[tauri::command]
-fn ai_engines() -> Vec<(&'static str, &'static str)> {
+fn ai_engines() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
     ai::installed()
 }
 
 /// Has a subscription AI CLI write the edit plan; returns its validated clips (the exchange folder stays in `ai/`).
+/// Emits `ai-progress` with the CLI's current step while it runs.
 #[tauri::command]
-async fn ai_edit(app: tauri::AppHandle, engine: String, sources: Vec<exchange::Source>, timeline: Vec<exchange::Clip>, target: f64) -> Result<Vec<exchange::Clip>, String> {
+async fn ai_edit(app: tauri::AppHandle, engine: String, model: String, sources: Vec<exchange::Source>, timeline: Vec<exchange::Clip>, brief: exchange::Brief) -> Result<Vec<exchange::Clip>, String> {
     let root = data_dir(&app)?.join("ai");
-    tauri::async_runtime::spawn_blocking(move || ai::edit(&engine, &root, &sources, &timeline, target)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || ai::edit(&engine, &model, &root, &sources, &timeline, &brief, |s| { let _ = app.emit("ai-progress", s); }))
+        .await.map_err(|e| e.to_string())?
+}
+
+/// Stops a running `ai_edit` (the CLI and the processes it started).
+#[tauri::command]
+fn ai_cancel() {
+    ai::cancel()
 }
 
 /// Reads an edited `edit.json` and returns its validated clips.
@@ -319,7 +327,7 @@ async fn sync(what: String, day: String) -> Result<serde_json::Value, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

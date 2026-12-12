@@ -27,6 +27,14 @@ pub struct Clip {
     pub subtitle: Option<String>,
 }
 
+/// What the owner asked for: target length (seconds) and a one-line request (mood, scenes to stress; may be empty).
+#[derive(Deserialize, Clone, Default)]
+pub struct Brief {
+    pub target: f64,
+    #[serde(default)]
+    pub request: String,
+}
+
 const SKILL: &str = include_str!("../../tools/autovlog-edit/SKILL.md");
 
 /// Stable id of a media set: an edit made for another set is rejected on import.
@@ -43,7 +51,7 @@ fn ms(s: f64) -> i64 {
     (s * 1000.0).round() as i64
 }
 
-pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], target: f64) -> Result<String, String> {
+pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], brief: &Brief) -> Result<String, String> {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let id = project_id(sources);
@@ -90,7 +98,7 @@ pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], 
         }).collect()
     };
     let w = |f: &str, v: Value| std::fs::write(dir.join(f), serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string());
-    w("bundle.json", json!({"version": 1, "projectId": id, "targetDurationMs": ms(target), "media": media, "timeline": {"clips": clips(true)}}))?;
+    w("bundle.json", json!({"version": 1, "projectId": id, "targetDurationMs": ms(brief.target), "request": brief.request.trim(), "media": media, "timeline": {"clips": clips(true)}}))?;
     w("edit.json", json!({"version": 1, "projectId": id, "clips": clips(false)}))?;
     std::fs::write(dir.join("SKILL.md"), SKILL).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().into_owned())
@@ -158,7 +166,9 @@ mod tests {
         let tl = vec![Clip { source_id: "b.jpg".into(), start: 0.0, dur: 2.0, subtitle: None }, Clip { source_id: "a.mp4".into(), start: 3.0, dur: 4.0, subtitle: Some("안녕".into()) }];
         let d = std::env::temp_dir().join("autovlog_exchange_test");
         let _ = std::fs::remove_dir_all(&d);
-        let dir = export(&d, "e", &sources, &tl, 6.0).unwrap();
+        let dir = export(&d, "e", &sources, &tl, &Brief { target: 6.0, request: " 밝게, 바다 위주 ".into() }).unwrap();
+        let b: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(&dir).join("bundle.json")).unwrap()).unwrap();
+        assert_eq!((b["targetDurationMs"].as_i64(), b["request"].as_str()), (Some(6000), Some("밝게, 바다 위주")));
         for f in ["bundle.json", "edit.json", "SKILL.md"] {
             assert!(Path::new(&dir).join(f).exists(), "{f}");
         }
@@ -192,7 +202,7 @@ mod tests {
         std::fs::copy(d.join("p0.jpg"), &vid).unwrap();
         sources.push(Source { reference: Some(vid.to_string_lossy().into()), ..src("v.mp4", "video", 10.0) });
         let tl = vec![Clip { source_id: sources[13].path.clone(), start: 0.0, dur: 2.0, subtitle: None }];
-        let dir = PathBuf::from(export(&d, "e", &sources, &tl, 10.0).unwrap());
+        let dir = PathBuf::from(export(&d, "e", &sources, &tl, &Brief { target: 10.0, ..Default::default() }).unwrap());
         let b: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("bundle.json")).unwrap()).unwrap();
         let m = |i: usize| (b["media"][i]["referenceImage"].as_str().unwrap().to_string(), b["media"][i]["sheetCell"].as_u64());
         assert_eq!(m(0), ("photos_sheet_0.jpg".into(), Some(1)));
@@ -209,7 +219,7 @@ mod tests {
         let got = import(&std::fs::read_to_string(dir.join("edit.json")).unwrap(), &sources).unwrap();
         assert_eq!(got[0].source_id, sources[13].path);
         // a single photo is sent as itself
-        let dir = PathBuf::from(export(&d, "one", &sources[..1], &tl[..0], 10.0).unwrap());
+        let dir = PathBuf::from(export(&d, "one", &sources[..1], &tl[..0], &Brief::default()).unwrap());
         let b: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("bundle.json")).unwrap()).unwrap();
         assert_eq!((b["media"][0]["referenceImage"].as_str(), b["media"][0]["sheetCell"].as_u64()), (Some("reference_0.jpg"), None));
     }

@@ -13,7 +13,8 @@ type Evaluation = { verdict: 'passed' | 'failed' | 'insufficient'; message: stri
 type Taste = { liked: number; disliked: number; version: number; can_rollback: boolean; evaluation: Evaluation | null };
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
 type Seg = { start: number; end: number; text: string };
-type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[] };
+// caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
+type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
@@ -28,6 +29,7 @@ const LOOP = 'M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 
 const WAVE = 'M2 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0';
 const UP = 'M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9z';
 const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9z';
+const LENGTHS: [number, string][] = [[0, '길이 자동'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']];
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const name = (p: string) => p.split(/[\\/]/).pop();
 
@@ -102,6 +104,7 @@ function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { c
         <input type="range" aria-label="끝" min={0} max={max} step={0.1} value={cut.end} onChange={(e) => setEnd(+e.target.value)} />
       </div>
       <div className="times"><b>{fmt(cut.start)}</b><span>{(cut.end - cut.start).toFixed(1)}초</span><b>{fmt(cut.end)}</b></div>
+      {cut.caption && <p className="caption" title="AI가 고친 자막">{cut.caption}</p>}
       <div className="chips">
         <button className="chip" title="다음 추천 구간" disabled={!a} onClick={async () => {
           const r = await invoke<Cand | null>('replacement', { path: cut.path, takenAt: cut.taken_at, cands: a!.candidates, taken: [[cut.start, cut.end], ...others] });
@@ -377,7 +380,7 @@ function App() {
   // each clip becomes its own cut; the same source may appear several times
   function apply(clips: Clip[], list = cutsRef.current) {
     const byPath = new Map(list.map((c) => [c.path, c]));
-    edit(clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, ...(k.subtitle === null ? {} : { speech: k.subtitle ? [{ start: k.start, end: k.start + k.dur, text: k.subtitle }] : [] }) })));
+    edit(clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined })));
     setSel(0); setError('');
   }
   async function exportEdit() {
@@ -393,16 +396,26 @@ function App() {
     try { apply(await invoke<Clip[]>('import_edit', { file: f, sources: await sources() })); } catch (e) { setError(String(e)); }
   }
   // 구독 AI (claude / codex / agy CLI already signed in on this PC) writes the edit plan; analysis stays local
-  const [engines, setEngines] = useState<[string, string][]>([]);
-  const [engine, setEngine] = useState('');
-  useEffect(() => { invoke<[string, string][]>('ai_engines').then(setEngines).catch(() => {}); }, []);
+  const [engines, setEngines] = useState<[string, string, string[]][]>([]);
+  const [engine, setEngineRaw] = useState('');
+  const [model, setModel] = useState('');
+  const [request, setRequest] = useState('');
+  const [length, setLength] = useState(0);
+  const setEngine = (e: string) => { setEngineRaw(e); setModel(''); };
+  // while the CLI runs: when it started and its latest step (ai-progress), for the elapsed time and the cancel bar
+  const [aiRun, setAiRun] = useState<{ at: number; step: string } | null>(null);
+  const [, tick] = useState(0);
+  useEffect(() => { invoke<[string, string, string[]][]>('ai_engines').then(setEngines).catch(() => {}); }, []);
+  useEffect(() => { const p = listen<string>('ai-progress', (e) => setAiRun((r) => r && { ...r, step: e.payload || r.step })); return () => { p.then((f) => f()); }; }, []);
+  useEffect(() => { if (!aiRun) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [!!aiRun]);
   async function aiEdit() {
     const list = cutsRef.current;
     if (!list.length) return;
-    setError(''); setBusy(`${engines.find((e) => e[0] === engine)?.[1] ?? engine} 편집 중`);
-    try { apply(await invoke<Clip[]>('ai_edit', { engine, sources: await sources(list), timeline: timelineOf(list), target: list.reduce((t, c) => t + c.end - c.start, 0) }), list); }
+    setError(''); setBusy(`${engines.find((e) => e[0] === engine)?.[1] ?? engine} 편집 중`); setAiRun({ at: Date.now(), step: '' });
+    const target = length || list.reduce((t, c) => t + c.end - c.start, 0);
+    try { apply(await invoke<Clip[]>('ai_edit', { engine, model, sources: await sources(list), timeline: timelineOf(list), brief: { target, request } }), list); }
     catch (e) { setError(String(e)); }
-    setBusy('');
+    setBusy(''); setAiRun(null);
   }
 
   // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
@@ -425,12 +438,12 @@ function App() {
   }
 
   async function auto(f = folder) { await load(f); if (engine) await aiEdit(); else setPending('snap'); }
-  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setFolder, setEngine, aiEdit, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, setStab, setFolder, setEngine, setModel, setRequest, setLength, aiEdit, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
     setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { bgm, bgmStart, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { bgm, bgmStart, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { setError(String(e)); }
     setBusy(''); setProg(null);
   }
@@ -467,6 +480,23 @@ function App() {
           <button className="icon" title="삭제" disabled={!cuts.length} onClick={remove}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
         </span>
       </header>
+      {engine && (aiRun
+        ? <div className="aibar run">
+            <span className="spin" />
+            <b>{fmt((Date.now() - aiRun.at) / 1000).slice(0, -2)}</b>
+            <span className="step">{aiRun.step || '준비 중'}</span>
+            <button className="txt danger" onClick={() => invoke('ai_cancel')}>취소</button>
+          </div>
+        : <div className="aibar">
+            <input className="ask" value={request} onChange={(e) => setRequest(e.target.value)} placeholder="요청 (예: 잔잔하게, 바다 장면 위주)" spellCheck={false} disabled={!!busy} />
+            <select title="목표 길이" value={length} disabled={!!busy} onChange={(e) => setLength(+e.target.value)}>
+              {LENGTHS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+            <select title="모델" value={model} disabled={!!busy} onChange={(e) => setModel(e.target.value)}>
+              <option value="">기본 모델</option>
+              {engines.find((e) => e[0] === engine)?.[2].map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </div>)}
       <main>
         <section className="strip">
           {cuts.map((c, i) => (

@@ -24,6 +24,9 @@ pub struct Cut {
     /// the source has a gyro track -> Gyroflow, otherwise vidstab
     #[serde(default)]
     pub gyro: bool,
+    /// a corrected caption (the AI's `subtitleText`) shown over the whole cut instead of `subs`; "" = no subtitles
+    #[serde(default)]
+    pub caption: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -44,6 +47,19 @@ pub struct Report {
     pub stabilized: usize,
     /// of those, done by Gyroflow
     pub gyroflow: usize,
+}
+
+/// Photo cut: the photo sharp in the middle over a blurred, darkened copy that fills 16:9 (no black bars for portrait shots),
+/// with a slow 1.0 <-> 1.05 zoom. The still is built once and upscaled to 4K before `zoompan` so the zoom moves in
+/// half-pixel steps and does not shake.
+fn photo_vf(dur: f64, zoom_in: bool) -> String {
+    let n = (dur * 30.0).round().max(1.0);
+    let z = if zoom_in { format!("1+0.05*on/{n}") } else { format!("1.05-0.05*on/{n}") };
+    format!(
+        "split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.12,scale=1920:1080[bg];\
+         [b]scale=1920:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,scale=3840:2160:flags=lanczos,\
+         zoompan=z='{z}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s=1920x1080:fps=30,setsar=1,format=yuv420p"
+    )
 }
 
 const VF: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p";
@@ -70,12 +86,12 @@ fn quantize_cuts(cuts: &[Cut]) -> Vec<Cut> {
 }
 
 /// Video-only segment for one cut (audio is cut separately as exact PCM, see `audio_args`).
-pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>, stab: Option<&str>) -> Vec<String> {
+pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>, stab: Option<&str>, zoom_in: bool) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
     if c.kind == "photo" {
-        put(&["-loop", "1", "-framerate", "30", "-t", &d, "-i", &c.path, "-vf", VF]);
+        put(&["-i", &c.path, "-vf", &photo_vf(c.dur, zoom_in)]);
     } else {
         let base = stab.map_or(VF.to_string(), |t| format!("{VF},{t}"));
         let vf = match srt {
@@ -130,9 +146,14 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, f64)>, out: &Path, work: &Path, p
         progress(i, cuts.len());
         let seg = work.join(format!("seg{i:03}.mp4"));
         let srt = work.join(format!("seg{i:03}.srt"));
-        let has_subs = c.kind == "video" && !c.subs.is_empty();
+        let subs = match &c.caption {
+            Some(t) if t.trim().is_empty() => vec![],
+            Some(t) => vec![crate::speech::Seg { start: 0.0, end: c.dur, text: t.trim().into() }],
+            None => c.subs.clone(),
+        };
+        let has_subs = c.kind == "video" && !subs.is_empty();
         if has_subs {
-            std::fs::write(&srt, to_srt(&c.subs)).map_err(|e| e.to_string())?;
+            std::fs::write(&srt, to_srt(&subs)).map_err(|e| e.to_string())?;
         }
         // only shaky cuts are stabilized: Gyroflow when the source has gyro data (falls back to vidstab if it fails)
         let shaky = c.stabilize && c.kind == "video" && c.shake >= crate::shake::THRESHOLD;
@@ -142,7 +163,7 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, f64)>, out: &Path, work: &Path, p
         gyroflow += gf.is_some() as usize;
         // the Gyroflow file holds just this cut, starting at its time 0; sound still comes from the original
         let vcut = gf.as_ref().map_or_else(|| c.clone(), |f| Cut { path: f.to_string_lossy().into_owned(), start: 0.0, ..c.clone() });
-        let args = cut_args(&vcut, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref());
+        let args = cut_args(&vcut, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref(), i % 2 == 0);
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
         let wav = work.join(format!("seg{i:03}.wav"));
         let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
@@ -246,7 +267,7 @@ mod tests {
         let dir = std::env::temp_dir().join("autovlog_render_test");
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (src_with_audio_offset(&dir, "0.03"), dir.join("cut.wav"));
-        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false };
+        let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
         let args = audio_args(&cut, out.to_str().unwrap(), true);
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
         let (_, log) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vn", "-af", "silencedetect=n=-40dB:d=0.2,volumedetect", "-f", "null", "-"]).unwrap();
@@ -260,7 +281,7 @@ mod tests {
     /// real run cannot catch a reversal; pin the order that the original Dart fix established instead.
     #[test]
     fn audio_filter_resets_pts_before_resample() {
-        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false };
+        let c = Cut { kind: "video".into(), path: "x.mp4".into(), start: 15.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
         let a = audio_args(&c, "o.wav", true);
         let af = &a[a.iter().position(|x| x == "-af").unwrap() + 1];
         assert!(af.find("asetpts").unwrap() < af.find("aresample").unwrap(), "{af}");
@@ -278,11 +299,11 @@ mod tests {
         let mute = dir.join("mute.mp4");
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6", "-c:v", "libx264", mute.to_str().unwrap()]).unwrap();
         assert!(!has_audio_stream(mute.to_str().unwrap()) && has_audio_stream(src.to_str().unwrap()));
-        let mut cuts = vec![Cut { kind: "video".into(), path: mute.to_str().unwrap().into(), start: 1.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false }];
+        let mut cuts = vec![Cut { kind: "video".into(), path: mute.to_str().unwrap().into(), start: 1.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None }];
         for i in 0..14 {
             let d = 1.98 + (i % 3) as f64 * 0.04;
-            cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false });
-            cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false });
+            cuts.push(Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: d, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None });
+            cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None });
         }
         let out = dir.join("o.mp4");
         let r = render(&cuts, None, &out, &dir.join("work"), |_, _| {}).unwrap();
@@ -304,7 +325,7 @@ mod tests {
 
     #[test]
     fn frame_rounding_keeps_later_cuts_on_time() {
-        let cut = Cut { kind: "photo".into(), path: "test.jpg".into(), start: 0.0, dur: 1.98, talk: vec![], subs: vec![], stabilize: false, shake: 0.0, gyro: false };
+        let cut = Cut { kind: "photo".into(), path: "test.jpg".into(), start: 0.0, dur: 1.98, talk: vec![], subs: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
         let mut actual = 0.0;
         for (i, cut) in quantize_cuts(&vec![cut; 56]).iter().enumerate() {
             actual += cut.dur;
@@ -328,7 +349,7 @@ mod tests {
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=1280x720:rate=30:duration=5", "-vf", "crop=1100:620:'90+60*sin(n*2.3)':'50+35*sin(n*3.1+1)'", "-c:v", "libx264", src.to_str().unwrap()]).unwrap();
         let motion = |stab: bool| {
             let out = dir.join(format!("o{stab}.mp4"));
-            let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.5, dur: 3.0, subs: vec![], talk: vec![], stabilize: stab, shake: 1.0, gyro: false };
+            let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.5, dur: 3.0, subs: vec![], talk: vec![], stabilize: stab, shake: 1.0, gyro: false, caption: None };
             let r = render(&[cut], None, &out, &dir.join(format!("work{stab}")), |_, _| {}).unwrap();
             assert_eq!(r.stabilized, stab as usize);
             let (log, _) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vf", "tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
@@ -347,8 +368,64 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("v.mp4");
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=640x360:rate=30:duration=4", "-c:v", "libx264", src.to_str().unwrap()]).unwrap();
-        let cut = |shake: f64| Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: true, shake, gyro: false };
+        let cut = |shake: f64| Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: true, shake, gyro: false, caption: None };
         let r = render(&[cut(0.1), cut(0.8), cut(crate::shake::THRESHOLD)], None, &dir.join("o.mp4"), &dir.join("work"), |_, _| {}).unwrap();
         assert_eq!((r.stabilized, r.gyroflow), (2, 0));
+    }
+
+    /// Average luma of a region of one output frame (`n`th frame, crop w:h:x:y).
+    fn luma(file: &Path, n: usize, crop: &str) -> f64 {
+        let vf = format!("select=eq(n\\,{n}),crop={crop},signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-");
+        let (log, _) = ffmpeg(&["-v", "error", "-i", file.to_str().unwrap(), "-vf", &vf, "-frames:v", "1", "-f", "null", "-"]).unwrap();
+        log.split("YAVG=").nth(1).unwrap().trim().parse().unwrap()
+    }
+
+    /// A portrait photo fills the 16:9 frame with its blurred copy (no black bars) and zooms smoothly, alternating direction.
+    #[test]
+    fn portrait_photo_fills_frame_and_zooms_smoothly() {
+        let dir = std::env::temp_dir().join("autovlog_photo_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("tall.png");
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=600x900", "-frames:v", "1", img.to_str().unwrap()]).unwrap();
+        let photo = Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
+        let out = dir.join("o.mp4");
+        let r = render(&[photo.clone(), photo], None, &out, &dir.join("work"), |_, _| {}).unwrap();
+        assert!(r.decode_ok, "{}", r.decode_error);
+        // the side bands (portrait photo leaves ~660px each side) are filled, not black
+        for n in [0, 59, 60, 119] {
+            assert!(luma(&out, n, "300:1080:0:0") > 25.0 && luma(&out, n, "300:1080:1620:0") > 25.0, "black side at frame {n}");
+        }
+        // zoom: every frame moves a little (no frozen frames, no jumps); cut 1 zooms in, cut 2 zooms out
+        let (log, _) = ffmpeg(&["-v", "error", "-i", out.to_str().unwrap(), "-vf", "crop=800:800:560:140,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
+        let d: Vec<f64> = log.lines().filter_map(|l| l.split("YAVG=").nth(1)?.trim().parse().ok()).collect();
+        let within: Vec<f64> = d[1..58].to_vec(); // inside cut 1, away from the cut boundary
+        let mean = within.iter().sum::<f64>() / within.len() as f64;
+        assert!(within.iter().all(|&x| x > 0.0 && x < mean * 3.0), "uneven zoom steps: {within:?}");
+        let edge = |n| luma(&out, n, "1920:40:0:0"); // top band: changes as the picture is magnified
+        assert!((edge(0) - edge(59)).abs() > 0.3 || (luma(&out, 0, "200:200:860:440") - luma(&out, 59, "200:200:860:440")).abs() > 0.3, "no zoom");
+    }
+
+    /// A corrected caption (`subtitleText`) is burned instead of the raw recognized lines; "" burns nothing.
+    #[test]
+    fn corrected_caption_wins_over_raw_subtitles() {
+        let dir = std::env::temp_dir().join("autovlog_caption_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("gray.mp4");
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:size=640x360:rate=30:duration=3", "-c:v", "libx264", src.to_str().unwrap()]).unwrap();
+        let raw = vec![crate::speech::Seg { start: 0.0, end: 2.0, text: "원 원본 자 막".into() }];
+        let bottom = |subs: Vec<crate::speech::Seg>, caption: Option<&str>, tag: &str| {
+            let out = dir.join(format!("{tag}.mp4"));
+            let c = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs, talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: caption.map(String::from) };
+            render(&[c], None, &out, &dir.join(format!("w{tag}")), |_, _| {}).unwrap();
+            luma(&out, 30, "1920:200:0:880")
+        };
+        let plain = bottom(vec![], None, "plain");
+        let fixed = bottom(raw.clone(), Some("원본 자막 고침"), "fixed");
+        let raw_only = bottom(raw.clone(), None, "raw");
+        assert!((fixed - plain).abs() > 0.5 && (raw_only - plain).abs() > 0.5, "subtitles burned: plain {plain} fixed {fixed} raw {raw_only}");
+        assert!((fixed - raw_only).abs() > 0.05, "caption replaced the raw text");
+        assert!((bottom(raw, Some(""), "none") - plain).abs() < 0.05, "\"\" removes subtitles");
     }
 }
