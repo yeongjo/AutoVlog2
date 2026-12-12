@@ -4,7 +4,7 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove } from './preview';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -456,6 +456,65 @@ function App() {
     edit([...cuts.slice(0, sel + 1), { ...c, id: crypto.randomUUID(), start, end: Math.min(start + 4, c.duration) }, ...cuts.slice(sel + 1)]);
     setSel(sel + 1);
   };
+  // drag a grid card to a new place (one undo step); the dragged card ends up selected
+  const drop = (from: number, slot: number) => {
+    const [n, to] = reorder(cutsRef.current, from, slot);
+    if (to !== from) { edit(n); setSel(to); }
+  };
+  const dropRef = useRef(drop);
+  dropRef.current = drop;
+  const stripRef = useRef<HTMLElement>(null);
+  // pointer events, not HTML5 drag, so the window's folder drop is untouched; a press becomes a drag after 6 px
+  const press = useRef<{ i: number; x: number; y: number; dx: number; dy: number; ghost?: HTMLElement } | null>(null);
+  const clickBlocked = useRef(false);
+  const [drag, setDrag] = useState<{ from: number; slot: number; left: number; top: number; height: number } | null>(null);
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  useEffect(() => {
+    let raf = 0, px = 0, py = 0;
+    const cards = () => [...stripRef.current!.querySelectorAll<HTMLElement>('.cut')];
+    const aim = () => {
+      const p = press.current, all = cards();
+      if (!p?.ghost || !all.length) return;
+      const [k, after] = dropAt(all.map((c) => c.getBoundingClientRect()), px, py), el = all[k];
+      setDrag({ from: p.i, slot: k + (after ? 1 : 0), left: el.offsetLeft + (after ? el.offsetWidth + 3 : -7), top: el.offsetTop, height: el.offsetHeight });
+    };
+    // near the grid's top or bottom edge it scrolls, faster the closer the pointer
+    const scroll = () => {
+      const s = stripRef.current!, r = s.getBoundingClientRect();
+      const v = py < r.top + 48 ? py - r.top - 48 : py > r.bottom - 48 ? py - r.bottom + 48 : 0;
+      if (v) { s.scrollTop += v / 4; aim(); }
+      raf = requestAnimationFrame(scroll);
+    };
+    const end = (apply: boolean) => {
+      const p = press.current, d = dragRef.current;
+      press.current = null;
+      if (!p?.ghost) return;
+      cancelAnimationFrame(raf); p.ghost.remove(); setDrag(null);
+      clickBlocked.current = true; setTimeout(() => { clickBlocked.current = false; });
+      if (apply && d) dropRef.current(d.from, d.slot);
+    };
+    const move = (e: PointerEvent) => {
+      const p = press.current;
+      if (!p) return;
+      px = e.clientX; py = e.clientY;
+      if (!p.ghost) {
+        if (Math.hypot(px - p.x, py - p.y) < 6) return;
+        const card = cards()[p.i];
+        p.ghost = card.cloneNode(true) as HTMLElement;
+        p.ghost.className = 'cut ghost';
+        p.ghost.style.width = `${card.offsetWidth}px`;
+        document.body.append(p.ghost);
+        raf = requestAnimationFrame(scroll);
+      }
+      p.ghost.style.left = `${px - p.dx}px`; p.ghost.style.top = `${py - p.dy}px`;
+      aim();
+    };
+    const up = () => end(true), cancel = () => end(false);
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', cancel); window.addEventListener('blur', cancel); window.addEventListener('keydown', esc);
+    return () => { end(false); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', cancel); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', esc); };
+  }, []);
   const split = (at: number) => {
     const c = cuts[sel];
     if (!c || !(at - c.start >= 0.25 && c.end - at >= 0.25)) return;
@@ -658,15 +717,18 @@ function App() {
             </select>
           </div>)}
       <main>
-        <section className="strip">
+        <section className={'strip' + (drag ? ' dragging' : '')} ref={stripRef}>
           {cuts.map((c, i) => (
-            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '')} onClick={() => setSel(i)} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, i }); }}>
-              {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
+            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '') + (drag?.from === i ? ' lift' : '')} onClick={() => { if (!clickBlocked.current) setSel(i); }}
+              onPointerDown={(e) => { if (e.button !== 0) return; const r = e.currentTarget.getBoundingClientRect(); press.current = { i, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top }; }} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, i }); }}>
+              {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" draggable={false} /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
+                <span className="len"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><path d={PLAY} /></svg>{(c.end - c.start).toFixed(1)}초</span>
                 {/* where in the whole video this cut comes from; other cuts of the same video in a faint tone */}
                 <span className="span">{cuts.filter((x) => x.path === c.path).map((x) => <i key={x.id} className={x.id === c.id ? 'on' : ''} style={{ left: `${(x.start / c.duration) * 100}%`, width: `${((x.end - x.start) / c.duration) * 100}%` }} />)}</span></div>}
-              <span className="meta" title={`${c.taken_at.slice(11, 16)}${c.kind === 'video' ? ` · ${clock(c.start)}–${clock(c.end)} / ${clock(c.duration)}` : ''}`}><b>{i + 1}</b>{c.kind === 'video' ? `${clock(c.start)}–${clock(c.end)}` : c.taken_at.slice(11, 16)}{shakeOf(c) >= SHAKY && <i className="shaky" title="흔들림"><Icon d={WAVE} /></i>}<em>{(c.end - c.start).toFixed(1)}s</em></span>
+              <span className="meta" title={`${c.taken_at.slice(11, 16)}${c.kind === 'video' ? ` · ${clock(c.start)}–${clock(c.end)} / ${clock(c.duration)}` : ''}`}><b>{i + 1}</b>{c.kind === 'video' ? `${clock(c.start)}–${clock(c.end)}` : c.taken_at.slice(11, 16)}{shakeOf(c) >= SHAKY && <i className="shaky" title="흔들림"><Icon d={WAVE} /></i>}{c.kind === 'photo' && <em>{(c.end - c.start).toFixed(1)}s</em>}</span>
             </div>
           ))}
+          {drag && <i className="drop" style={{ left: drag.left, top: drag.top, height: drag.height }} />}
         </section>
         <section className="panel">{cur && previewing ? <FullPreview cuts={cuts} sel={sel} onCut={setSel} subs={subs} bgm={bgm} bgmStart={bgmStart} bgmEnd={bgmEnd} onClose={() => setPreviewing(false)} /> : cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>

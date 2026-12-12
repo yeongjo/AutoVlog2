@@ -1,7 +1,7 @@
 // npm test (node --test strips the TypeScript types of preview.ts)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove } from '../src/preview.ts';
+import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder } from '../src/preview.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -47,4 +47,18 @@ test('deleting a cut selects the next one, or the one before at the end', () => 
   assert.equal(selAfterRemove(1, 4), 1); // the old #2 is now at index 1
   assert.equal(selAfterRemove(3, 4), 2);
   assert.equal(selAfterRemove(0, 1), 0);
+});
+
+test('a dragged card lands in the gap it was dropped at', () => {
+  const l = ['a', 'b', 'c', 'd'];
+  assert.deepEqual(reorder(l, 0, 3), [['b', 'c', 'a', 'd'], 2]); // before d
+  assert.deepEqual(reorder(l, 0, 4), [['b', 'c', 'd', 'a'], 3]); // after the last
+  assert.deepEqual(reorder(l, 3, 1), [['a', 'd', 'b', 'c'], 1]);
+  assert.deepEqual(reorder(l, 1, 1), [l, 1]); // its own gaps change nothing
+  assert.deepEqual(reorder(l, 1, 2), [l, 1]);
+  // 2-column grid of 100x80 cards: right half of the second card = after it, left half of the third = before it
+  const r = [[0, 0], [110, 0], [0, 90], [110, 90]].map(([left, top]) => ({ left, top, width: 100, height: 80 }));
+  assert.deepEqual(dropAt(r, 190, 40), [1, true]);
+  assert.deepEqual(dropAt(r, 20, 120), [2, false]);
+  assert.deepEqual(dropAt(r, 300, 500), [3, true]); // far below the last card
 });

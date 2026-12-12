@@ -45,3 +45,18 @@ export const subtitleAt = (c: Span & { caption?: string; speech?: Talk[] }, off:
 
 // selection after deleting cut i of n: the next cut slides into i, or the one before when i was the last
 export const selAfterRemove = (i: number, n: number) => Math.max(0, Math.min(i, n - 2));
+
+// grid drag: the card nearest the pointer and whether the drop goes after it (pointer on its right half)
+export function dropAt(rects: { left: number; top: number; width: number; height: number }[], x: number, y: number): [number, boolean] {
+  let best = 0, d = Infinity;
+  rects.forEach((r, i) => { const e = (x - r.left - r.width / 2) ** 2 + (y - r.top - r.height / 2) ** 2; if (e < d) { d = e; best = i; } });
+  return [best, !!rects.length && x >= rects[best].left + rects[best].width / 2];
+}
+
+// move item `from` into gap `slot` (0..n, the gap before item `slot`); returns the new list and where the item landed
+export function reorder<T>(list: T[], from: number, slot: number): [T[], number] {
+  const to = slot > from ? slot - 1 : slot;
+  const n = list.filter((_, i) => i !== from);
+  n.splice(to, 0, list[from]);
+  return [n, to];
+}
