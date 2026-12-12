@@ -42,3 +42,6 @@ export function bgmGain(spans: [number, number][], t: number, total: number) {
 // the subtitle shown at `off` seconds into a cut: the corrected caption wins ('' = none), else the raw line under it
 export const subtitleAt = (c: Span & { caption?: string; speech?: Talk[] }, off: number) =>
   c.caption != null ? c.caption : c.speech?.find((g) => g.start <= c.start + off && c.start + off < g.end)?.text ?? '';
+
+// selection after deleting cut i of n: the next cut slides into i, or the one before when i was the last
+export const selAfterRemove = (i: number, n: number) => Math.max(0, Math.min(i, n - 2));

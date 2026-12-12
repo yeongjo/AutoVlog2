@@ -124,3 +124,11 @@ footer .preview ~ .go { margin-left: 0; }
 .tl .tick { width: 1px; background: var(--line); }
 .tl .head { width: 2px; margin-left: -1px; background: var(--acc); }
 .pvbar .clock { color: var(--sub); font-variant-numeric: tabular-nums; }
+.menu { position: fixed; z-index: 10; min-width: 140px; display: flex; flex-direction: column; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,.12); }
+.menu button { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 0; border-radius: 6px; background: none; text-align: left; }
+.menu button svg { width: 16px; height: 16px; }
+.menu button:hover:not(:disabled) { background: var(--bg); }
+.menu button:disabled { opacity: .35; cursor: default; }
+.menu button.danger { color: #c0392b; }
+.menu kbd { margin-left: auto; color: var(--sub); font: inherit; font-size: 12px; }
+.menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }

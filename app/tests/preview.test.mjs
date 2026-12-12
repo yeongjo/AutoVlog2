@@ -1,7 +1,7 @@
 // npm test (node --test strips the TypeScript types of preview.ts)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt } from '../src/preview.ts';
+import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove } from '../src/preview.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -41,4 +41,10 @@ test('caption wins over the raw lines', () => {
   assert.equal(subtitleAt(c, 0.5), '');
   assert.equal(subtitleAt({ ...c, caption: 'fixed' }, 0.5), 'fixed');
   assert.equal(subtitleAt({ ...c, caption: '' }, 1.5), '');
+});
+
+test('deleting a cut selects the next one, or the one before at the end', () => {
+  assert.equal(selAfterRemove(1, 4), 1); // the old #2 is now at index 1
+  assert.equal(selAfterRemove(3, 4), 2);
+  assert.equal(selAfterRemove(0, 1), 0);
 });

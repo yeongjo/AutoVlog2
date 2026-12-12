@@ -4,7 +4,7 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt } from './preview';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -427,17 +427,27 @@ function App() {
   const last = useRef({ key: '', at: 0 });
   const cutsRef = useRef<Cut[]>([]);
   cutsRef.current = cuts;
+  // the cut just deleted (its index), shown as a short "삭제됨 [되돌리기]" note; any other edit or undo hides it
+  const [removed, setRemoved] = useState<number | null>(null);
+  useEffect(() => { if (removed == null) return; const t = setTimeout(() => setRemoved(null), 4000); return () => clearTimeout(t); }, [removed]);
+  // right-click menu of a grid card: where it opened and which cut
+  const [menu, setMenu] = useState<{ x: number; y: number; i: number } | null>(null);
   const edit = (next: Cut[], key = '') => {
     const now = Date.now();
+    setRemoved(null);
     if (!(key && last.current.key === key && now - last.current.at < 800)) past.current.push(cutsRef.current);
     last.current = { key, at: now };
     future.current = [];
     setCuts(next);
   };
-  const undo = () => { const p = past.current.pop(); if (p) { future.current.push(cutsRef.current); last.current.key = ''; setCuts(p); setSel((s) => Math.min(s, p.length - 1)); } };
+  const undo = () => { setRemoved(null); const p = past.current.pop(); if (p) { future.current.push(cutsRef.current); last.current.key = ''; setCuts(p); setSel((s) => Math.min(s, p.length - 1)); } };
   const redo = () => { const f = future.current.pop(); if (f) { past.current.push(cutsRef.current); last.current.key = ''; setCuts(f); } };
-  const move = (d: number) => { const j = sel + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[sel], n[j]] = [n[j], n[sel]]; edit(n); setSel(j); };
-  const remove = () => { if (!cuts.length) return; edit(cuts.filter((_, i) => i !== sel)); setSel((s) => Math.max(0, Math.min(s, cuts.length - 2))); };
+  const move = (d: number, from = sel) => { const j = from + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[from], n[j]] = [n[j], n[from]]; edit(n); setSel(j); };
+  const remove = (at = sel) => {
+    if (!cuts[at]) return;
+    edit(cuts.filter((_, i) => i !== at)); setSel(selAfterRemove(at, cuts.length)); setRemoved(at);
+    if (cuts.length === 1) setPreviewing(false);
+  };
   // a new cut of the same video from the play position (4 s, kept inside the video), right after the current one
   const add = (at: number) => {
     const c = cuts[sel];
@@ -455,6 +465,12 @@ function App() {
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenu(null);
+      // Delete/Backspace removes the selected cut, unless typing in a field or tapping beats (Backspace = drop a tap there)
+      const t = e.target as HTMLElement;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !tapping && !t.closest('input, textarea, select, [contenteditable="true"]')) {
+        e.preventDefault(); setMenu(null); remove(); return;
+      }
       const key = e.key.toLowerCase();
       if (!(e.ctrlKey || e.metaKey) || (key !== 'z' && key !== 'y')) return;
       e.preventDefault(); key === 'y' || e.shiftKey ? redo() : undo();
@@ -462,6 +478,14 @@ function App() {
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   });
+
+  // the menu closes on any press outside it (and on scroll / leaving the window)
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener('pointerdown', close); window.addEventListener('blur', close); window.addEventListener('wheel', close);
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('blur', close); window.removeEventListener('wheel', close); };
+  }, [!!menu]);
 
   useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
 
@@ -613,7 +637,7 @@ function App() {
           <button className={'icon' + (tasteOpen ? ' on' : '')} title="취향 학습" onClick={() => setTasteOpen((o) => !o)}><Icon d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z" /></button>
           <button className="icon" title="편집안 내보내기 (Codex/Claude)" disabled={!cuts.length} onClick={exportEdit}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" /></button>
           <button className="icon" title="편집안 불러오기" disabled={!cuts.length} onClick={importEdit}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" /></button>
-          <button className="icon" title="삭제" disabled={!cuts.length} onClick={remove}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
+          <button className="icon" title="삭제" disabled={!cuts.length} onClick={() => remove()}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
         </span>
       </header>
       {engine && (aiRun
@@ -636,7 +660,7 @@ function App() {
       <main>
         <section className="strip">
           {cuts.map((c, i) => (
-            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '')} onClick={() => setSel(i)}>
+            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '')} onClick={() => setSel(i)} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, i }); }}>
               {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
                 {/* where in the whole video this cut comes from; other cuts of the same video in a faint tone */}
                 <span className="span">{cuts.filter((x) => x.path === c.path).map((x) => <i key={x.id} className={x.id === c.id ? 'on' : ''} style={{ left: `${(x.start / c.duration) * 100}%`, width: `${((x.end - x.start) / c.duration) * 100}%` }} />)}</span></div>}
@@ -664,6 +688,7 @@ function App() {
             <code title={report.out}>{name(report.out)}</code>
           </span>
         )}
+        {removed != null && <span className="resumed">삭제됨<button className="txt" onClick={() => { const at = removed; undo(); setSel(at); }}>되돌리기</button></span>}
         {resumed && !busy && <span className="resumed">이전 편집 기록을 불러왔어요<button className="txt" onClick={() => load(folder, true)}>처음부터 다시</button></span>}
         {error && <span className="err">{error}</span>}
         {beats && <span className="bpm" title={beats.regular ? '' : '박이 불규칙해 맞춤 꺼짐'}>{beats.bpm.toFixed(0)}{beats.manual ? '·수동' : ''}{beats.regular ? '' : ' !'}</span>}
@@ -680,6 +705,16 @@ function App() {
         <button className={'txt preview' + (previewing ? ' on' : '')} disabled={!cuts.length} onClick={() => { if (!previewing) setSel(0); setPreviewing(!previewing); }}><Icon d={PLAY} />전체 미리보기</button>
         <button className="go render" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
+      {menu && (
+        // placed at the pointer, then pulled back inside the window if it would spill over an edge
+        <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}
+          ref={(el) => { if (el) { const r = el.getBoundingClientRect(); el.style.left = `${Math.max(4, Math.min(menu.x, innerWidth - r.width - 4))}px`; el.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - r.height - 4))}px`; } }}>
+          <button role="menuitem" disabled={menu.i < 1} onClick={() => { move(-1, menu.i); setMenu(null); }}><Icon d="m15 18-6-6 6-6" />앞으로</button>
+          <button role="menuitem" disabled={menu.i >= cuts.length - 1} onClick={() => { move(1, menu.i); setMenu(null); }}><Icon d="m9 18 6-6-6-6" />뒤로</button>
+          <hr />
+          <button role="menuitem" className="danger" onClick={() => { remove(menu.i); setMenu(null); }}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />삭제<kbd>Del</kbd></button>
+        </div>
+      )}
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
       {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} end={bgmEnd} total={total} onClose={() => setChoosingStart(false)} onApply={(start, end) => { setBgmStart(start); setBgmEnd(end); setChoosingStart(false); }} />}
       {tapping && bgm && <TapPanel music={bgm} start={musicStart(bgmStart, bgmEnd, total, beats?.length ?? 0)} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}
