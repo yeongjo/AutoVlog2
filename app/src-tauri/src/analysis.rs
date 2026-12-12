@@ -3,7 +3,7 @@
 //! which the editor also uses for preview (4K originals are too heavy for a webview).
 use crate::ff::ffmpeg;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 const WINDOW: f64 = 4.0;
 const MAX_CANDIDATES: usize = 8;
@@ -205,6 +205,33 @@ pub fn analyze(src: &str, duration: f64, cache: &Path) -> Result<Analysis, Strin
     Ok(a)
 }
 
+/// Frames in the track's thumbnail strip (about one per 64px of a 900px track).
+const THUMBS: usize = 14;
+
+/// Thumbnail strip and waveform pictures of a proxy for the editor track, made once and cached next to it.
+/// Either is "" when it can't be made (e.g. no audio track -> no waveform).
+pub fn strip(proxy: &str, duration: f64) -> (String, String) {
+    let p = Path::new(proxy);
+    let make = |out: PathBuf, args: &[&str]| -> String {
+        if !out.exists() {
+            let tmp = out.with_extension(format!("part.{}", out.extension().unwrap().to_string_lossy()));
+            let mut a = vec!["-y", "-v", "error"];
+            a.extend_from_slice(args);
+            a.push(tmp.to_str().unwrap());
+            if ffmpeg(&a).is_err() || std::fs::rename(&tmp, &out).is_err() {
+                return String::new();
+            }
+        }
+        out.to_string_lossy().into_owned()
+    };
+    // keyframes only (the proxy has one every 12 frames, enough to fill the strip): decoding every frame is the slow part
+    let vf = format!("fps={THUMBS}/{:.3},scale=-2:72,tile={THUMBS}x1,format=yuvj420p", duration.max(0.1));
+    let thumbs = make(p.with_extension("strip.jpg"), &["-skip_frame", "nokey", "-i", proxy, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "4"]);
+    // dynaudnorm: quiet camera audio would otherwise draw as a flat line
+    let wave = make(p.with_extension("wave.png"), &["-i", proxy, "-filter_complex", "aformat=channel_layouts=mono,dynaudnorm,showwavespic=s=1200x80:scale=sqrt:colors=0x55554f", "-frames:v", "1"]);
+    (thumbs, wave)
+}
+
 pub fn cache_key(src: &str) -> String {
     use std::hash::{Hash, Hasher};
     let m = Path::new(src).metadata().ok();
@@ -227,5 +254,26 @@ mod tests {
         assert!(c.iter().enumerate().all(|(i, x)| c[i + 1..].iter().all(|y| (x.start - y.start).abs() >= 4.0)));
         let short = candidates(&BTreeMap::new(), &BTreeMap::new(), &[], 2.5);
         assert_eq!((short[0].start, short[0].end), (0.0, 2.5));
+    }
+
+    #[test]
+    fn strip_makes_thumbnails_and_waveform_once() {
+        let dir = std::env::temp_dir().join("autovlog_strip_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, mute) = (dir.join("a.mp4"), dir.join("mute.mp4"));
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6", "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+            "-c:v", "libx264", "-g", "12", "-c:a", "aac", src.to_str().unwrap()]).unwrap();
+        let (t, w) = strip(src.to_str().unwrap(), 6.0);
+        let width = |f: &str| crate::ff::ffprobe_json(&["-show_entries", "stream=width", f]).unwrap()["streams"][0]["width"].as_i64().unwrap();
+        assert_eq!(width(&t), 128 * THUMBS as i64, "one 128x72 frame per tile");
+        assert_eq!(width(&w), 1200);
+        let made = std::fs::metadata(&t).unwrap().modified().unwrap();
+        assert_eq!(strip(src.to_str().unwrap(), 6.0).0, t);
+        assert_eq!(std::fs::metadata(&t).unwrap().modified().unwrap(), made, "cached, not made again");
+        // no audio track: thumbnails still, no waveform
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=3", "-c:v", "libx264", "-g", "12", mute.to_str().unwrap()]).unwrap();
+        let (t, w) = strip(mute.to_str().unwrap(), 3.0);
+        assert!(!t.is_empty() && w.is_empty(), "{t:?} {w:?}");
     }
 }

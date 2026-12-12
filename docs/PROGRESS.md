@@ -6,7 +6,7 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 실행: `cd app && npm install && npm run tauri dev` (ffmpeg/ffprobe가 PATH에 있어야 함). 검사: `cd app/src-tauri && cargo test`.
 
 ## 완료
-- 사진 폴더 + 영상 폴더 → 촬영 시각순 읽기. EXIF(로컬)와 MP4 creation_time(UTC→로컬) 시간대 맞춤 (`media.rs`, 자정 넘기는 변환 검사 있음).
+- 폴더 하나(7차부터, 아래) → 촬영 시각순 읽기. EXIF(로컬)와 MP4 creation_time(UTC→로컬) 시간대 맞춤 (`media.rs`, 자정 넘기는 변환 검사 있음).
 - 영상마다 4초 추천 구간 최대 8개(음량 0.6 + 움직임 0.4, 겹치지 않음). 원본 Dart 분석(astats RMS, signalstats+scdet 장면전환 제외 움직임)을 옮김 (`analysis.rs`).
 - 분석은 640px 저해상도 프록시(AAC) 위에서 하고, 같은 프록시를 미리보기로 쓴다. 결과는 앱 데이터 `cache/`에 저장.
 - 타임라인(촬영 순서 컷 목록) + 컷 편집: 추천 구간 칩 클릭으로 교체, 시작·끝 슬라이더로 조절/직접 지정, 사진 길이 조절.
@@ -96,9 +96,6 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 흔들림 기준 0.35는 260725 추천 구간 18개가 전부 넘고 전체 30개 중 27개가 넘어, 이 영상들에선 거의 걸러 내지 못한다(260725 안의 낮은 점수 구간은 따로 렌더해 보지 않음). 값은 `shake::THRESHOLD` 하나로 조절.
 - apad 정지: 이번 작업에서는 재시도하지 않음(3차 결론 그대로, 60초 제한 방어 유지). 후보: `apad` 대신 `apad=whole_dur` 같은 길이 제한 패딩.
 
-## 다음 할 일
-귀로 듣는 박자 확인(지연 상수 조정), apad 원인.
-
 ## 6차 작업 (2026-12-05): BGM 시작점
 
 - BGM 시작점 창에서 슬라이더로 0.1초씩 옮겨 미리 듣고 "여기부터"로 적용한다. 편집 세션에 곡과 시작점을 함께 저장하며, 이전 세션은 0초에서 재생한다. 화면은 `docs/screens/bgm-start.png`.
@@ -106,3 +103,18 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 자동 분석과 직접 넣은 박자는 원곡 시각으로 보관한다. 컷에 맞출 때 시작점을 빼므로 시작점 변경 후에도 같은 박자 데이터를 쓴다. 직접 박자 넣기의 미리 듣기는 선택한 시작점부터 재생한다.
 - `npm run build` 통과. `cargo test` 47개 통과, 선택 검사 4개. 합성 음원으로 시작점과 반복을, 박자 검사로 이동한 박·다운비트와 컷 끝을 확인했다. 30fps 변환은 누적 컷 끝을 반올림해 컷이 많아도 오차가 쌓이지 않게 했다.
 - 실제 260725 자동 편집 56컷을 `velvet_dreams_90s.wav`의 30.1초부터 렌더했다(`autovlog-20261205-212419.mp4`, 127.267초, 전체 디코드 통과, −14.0 LUFS). 출력 첫 1초와 원곡 30.1초 구간의 파형 상관계수는 0.9991, 반복 뒤 원곡 시작부와는 0.99999였다. 56개 컷 끝은 이동한 박자에서 최대 13.3ms 차이였다. 앱 재시작 후 30.1초가 복원되는 것을 확인하고, 시험 전 `session.json`을 해시가 같은 원본으로 되돌렸다.
+
+## 7차 작업 (2026-12-12): 폴더 하나·섬네일/파형·구독 AI·전체 보기
+
+- **폴더 하나**: 사진/영상 입력 두 칸을 "폴더" 한 칸으로 합쳤다. `media::scan(folder)`가 하위 폴더까지 JPG/JPEG/PNG와 MP4/MOV를 모두 읽는다(Sony `DCIM/…`, `PRIVATE/M4ROOT/CLIP` 포함). `export`와 `THMBNL`(Sony 영상 섬네일 JPG) 폴더는 사진으로 읽지 않는다. 날짜 export 폴더(`<루트>/export/<날짜>` 또는 `<폴더>/export`)가 있으면 사진은 그것만, 없으면 중복 그룹 대표만(기존 규칙). 이전 세션(`photos`/`videos`)은 복원할 때 영상 폴더→사진 폴더 순으로 `folder`로 옮긴다. 검사 `media::tests::one_folder_brings_in_photos_and_videos`.
+  - 복원한 세션은 썸네일·프록시가 안 보이던 문제(asset 범위가 저장되지 않음)를 고쳤다: 복원 때 `allow_folder`로 폴더·export·캐시를 다시 허용.
+  - 업로드·원본 지우기는 그대로(날짜 = 폴더 이름, 버튼으로만, 구글포토는 export JPG만, 유튜브는 cam MP4만 yenjo 일부공개). `check.mjs` 통과.
+  - 실제: `Pictures\cam\260725` 한 폴더 → 56컷(사진 53 + 영상 3), 이전 두 폴더 결과와 같음.
+- **섬네일·파형**: 영상 컷 막대 위쪽에 섬네일 14장(프록시 키프레임만 디코드), 아래쪽에 소리 파형(dynaudnorm 후 showwavespic). 추천 구간은 파형 줄에 파란 띠, 선택 구간은 검은 테두리, 재생 위치는 빨간 선. 캐시 `cache/<키>.strip.jpg`, `<키>.wave.png`(영상마다 한 번, 처음 볼 때 생성). 검사 `analysis::tests::strip_makes_thumbnails_and_waveform_once`.
+- **전체 보기·새 컷**: 막대를 누르면 그 위치로 가서 전체 영상을 자유 재생(반복 버튼 꺼짐). 반복 버튼을 다시 누르면 구간 반복. "+" 버튼은 재생 위치부터 4초 새 컷을 현재 컷 뒤에 추가(되돌리기 가능). 실제: 막대 30% 클릭 → 2:05 재생(구간 3:45 밖), + → 2:10–2:14 새 컷.
+- **구독 AI 편집안**: 헤더의 선택(로컬 AI / Claude / Codex / Antigravity, 이 PC에 설치된 CLI만 보임) + "자동 편집". 구독 AI를 고르면 불러오기(분석은 로컬) 뒤 앱 데이터 `ai/<시각>/`에 기존 교환 형식(bundle.json·edit.json·SKILL.md·참고 이미지, 영상 참고 이미지는 섬네일 줄)을 쓰고 CLI를 그 폴더에서 비대화식으로 실행(`claude -p --permission-mode acceptEdits`, `codex exec -s workspace-write -C`, `agy -p --mode accept-edits --add-dir`), 15분 제한. 고쳐진 edit.json을 검증해 타임라인에 바로 반영(되돌리기 가능, 렌더는 안 함). 미설치·실패·시간 초과·edit.json 안 바뀜·잘못된 구간은 오류 줄에 이유를 보인다. API 키·과금 호출 코드는 없다. 검사 `ai::tests`(가짜 CLI로 성공·무변경·범위 오류·실패·시간 초과, 엔진별 인자, PATH 감지). 실제 구독 AI 호출은 하지 않았다(설치 감지는 3개 모두 확인).
+  - 한계: `.exe`만 찾는다(`.cmd` 전용 설치는 안 보임). 무드·길이 요청 입력칸은 없음(현재 컷 합계 길이를 목표로 넘김).
+- 화면: `docs/screens/one-folder-track.png`, `free-browse.png`, `add-cut.png`. `cargo test` 51개 통과(선택 4), `npm run build` 통과.
+
+## 다음 할 일
+귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 결과 품질 확인.
