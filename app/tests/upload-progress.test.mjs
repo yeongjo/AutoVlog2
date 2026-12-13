@@ -18,20 +18,17 @@ function sync(args, env) {
 }
 
 test('chunked upload reports progress from 0 to the whole file', async () => {
-  const yt = await fakeYoutube(), dir = mkdtempSync(join(tmpdir(), 'upsync-')), cam = join(dir, 'cam', '260101');
+  const yt = await fakeYoutube(), dir = mkdtempSync(join(tmpdir(), 'upsync-')), cam = join(dir, 'out');
   mkdirSync(cam, { recursive: true });
   const size = 8 * 1024 * 1024 * 2 + 12345; // three chunks, the last one short
   writeFileSync(join(cam, 'a.mp4'), Buffer.alloc(size, 1));
-  writeFileSync(join(cam, 'b.mp4'), Buffer.alloc(1000, 2));
-  const env = { UPSYNC_YT_UPLOAD: yt.url, UPSYNC_HOME: join(dir, 'home'), UPSYNC_CAM: join(dir, 'cam'), UPSYNC_EXPORT: join(dir, 'export') };
+  const env = { UPSYNC_YT_UPLOAD: yt.url, UPSYNC_HOME: join(dir, 'home'), UPSYNC_EXPORT: join(dir, 'export') };
   try {
     const fin = await sync(['final', '260101', join(cam, 'a.mp4')], env);
     assert.equal(fin.result.videoId, 'fakes1');
     assert.deepEqual(fin.progress.map((p) => p[0]), [0, 8388608, 16777216, size]);
-    assert.ok(fin.progress.every((p) => p[1] === size && p[2] === 1 && p[3] === 1));
-    // the day's originals: a.mp4 is already up (same hash as the final), so only b.mp4 goes, as video 1 of 1
-    const day = await sync(['videos', '260101'], env);
-    assert.deepEqual(day.result.uploaded, [join(cam, 'b.mp4')]);
-    assert.deepEqual(day.progress, [[0, 1000, 1, 1], [1000, 1000, 1, 1]]);
+    assert.ok(fin.progress.every((p) => p.length === 2 && p[1] === size));
+    // the original-video backup is gone: the script refuses it instead of uploading
+    assert.ok(!(await sync(['videos', '260101'], env)).result.videoId);
   } finally { yt.close(); }
 });
