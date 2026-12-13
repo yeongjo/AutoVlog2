@@ -133,15 +133,6 @@ pub fn rank(c: &Candidate, t: &Taste, taken_at: &str, embs: &Embs) -> f64 {
     c.score + 0.3 * c.desc + 0.3 * c.aesthetic + taste(c, t, taken_at, embs)
 }
 
-/// Best candidate by rank that does not overlap `taken` spans of the same source.
-pub fn replacement(cands: &[Candidate], taken: &[(f64, f64)], t: &Taste, taken_at: &str, embs: &Embs) -> Option<Candidate> {
-    cands
-        .iter()
-        .filter(|c| taken.iter().all(|x| c.start >= x.1 || c.end <= x.0))
-        .max_by(|a, b| rank(a, t, taken_at, embs).total_cmp(&rank(b, t, taken_at, embs)).then(b.start.total_cmp(&a.start)))
-        .cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,10 +144,8 @@ mod tests {
     }
 
     #[test]
-    fn replacement_skips_taken_and_fallback_preference_is_bounded() {
+    fn fallback_preference_is_bounded() {
         let cs = [c(0.0, 0.9, 1.0), c(2.0, 0.8, 1.0), c(10.0, 0.5, 0.0)];
-        let none = Embs::new();
-        assert_eq!(replacement(&cs, &[(0.0, 4.0)], &taste_of(Prefs::default()), "", &none).unwrap().start, 10.0);
         // likes loud candidates, dislikes silent ones: preference flips a close call but stays within 0.15
         let mut p = Prefs::default();
         p.record("first".into(), features(&cs[0], 0.0), true);
@@ -202,10 +191,10 @@ mod tests {
         }
         let t0 = Taste { model: crate::prefs::Store::default(), simple: Prefs::default() };
         let embs: Embs = [(mid_key(&loud), el), (mid_key(&quiet), eq)].into();
-        assert_eq!(replacement(&[loud.clone(), quiet.clone()], &[], &t0, "", &embs).unwrap().start, 0.0);
+        assert!(rank(&loud, &t0, "", &embs) > rank(&quiet, &t0, "", &embs));
         st.evaluate();
         st.approve().unwrap();
         let t1 = Taste { model: st, simple: Prefs::default() };
-        assert_eq!(replacement(&[loud, quiet], &[], &t1, "", &embs).unwrap().start, 10.0);
+        assert!(rank(&quiet, &t1, "", &embs) > rank(&loud, &t1, "", &embs));
     }
 }

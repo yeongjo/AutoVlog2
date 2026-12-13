@@ -1,7 +1,7 @@
 // npm test (node --test strips the TypeScript types of preview.ts)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, uploadStatus } from '../src/preview.ts';
+import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, uploadStatus, trimAt, dragEdge, follow, MIN_CUT } from '../src/preview.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -79,4 +79,41 @@ test('upload progress: percent, megabytes, time left', () => {
   assert.deepEqual(uploadStatus([120 * MB, 350 * MB], 48), { label: '유튜브 올리는 중 34%', frac: 120 / 350, mb: '120/350MB', left: 48 * 230 / 120 });
   assert.equal(uploadStatus([0, 0], 0).label, '유튜브 올리는 중 0%'); // before the first line (hashing)
   assert.equal(uploadStatus([0, 10 * MB], 3).left, null);
+});
+
+test('Q/W trim the playing cut; a photo only changes length', () => {
+  const v = { kind: 'video', start: 10, end: 14, duration: 30 }, p = { kind: 'photo', start: 0, end: 2, duration: 0 };
+  assert.deepEqual(trimAt(v, 1.5, 'in'), { start: 11.5, end: 14 });
+  assert.deepEqual(trimAt(v, 1.5, 'out'), { start: 10, end: 11.5 });
+  assert.deepEqual(trimAt(p, 0.5, 'in'), { start: 0, end: 1.5 });
+  assert.deepEqual(trimAt(p, 0.8, 'out'), { start: 0, end: 0.8 });
+  assert.equal(trimAt(v, 3.8, 'in'), null); // under MIN_CUT
+  assert.equal(trimAt(v, 0.2, 'out'), null);
+});
+
+test('boundary drag rolls two cuts, edges trim one, video stays inside its source', () => {
+  const l = [{ kind: 'video', start: 2, end: 5, duration: 6 }, { kind: 'video', start: 1, end: 4, duration: 10 }, { kind: 'photo', start: 0, end: 2, duration: 0 }];
+  let [n, d] = dragEdge(l, 1, 0.5);
+  assert.deepEqual([n[0].end, n[1].start, d], [5.5, 1.5, 0.5]);
+  [n, d] = dragEdge(l, 1, 3); // cut 0 can only grow to its source end (6)
+  assert.deepEqual([n[0].end, n[1].start, d], [6, 2, 1]);
+  [n, d] = dragEdge(l, 1, -5); // cut 1 cannot start before 0
+  assert.deepEqual([n[0].end, n[1].start, d], [4, 0, -1]);
+  [n] = dragEdge(l, 2, 1); // video end grows, the photo after it shortens from its end
+  assert.deepEqual([n[1].end, n[2].start, n[2].end], [5, 0, 1]);
+  [n, d] = dragEdge(l, 3, -9); // last edge: the photo keeps MIN_CUT
+  assert.deepEqual([n[2].end, d], [MIN_CUT, MIN_CUT - 2]);
+  [n, d] = dragEdge(l, 0, -9); // first edge: back to the source's 0
+  assert.deepEqual([n[0].start, d], [0, -2]);
+});
+
+test('preview keeps its frame across edits', () => {
+  const a = { id: 'a', kind: 'video', start: 0, end: 2 }, b = { id: 'b', kind: 'video', start: 10, end: 14 }, c = { id: 'c', kind: 'photo', start: 0, end: 1 };
+  near(follow([a, b, c], [a, b, c], 3), 3);
+  near(follow([a, b, c], [b, a, c], 3), 1); // b moved first: same frame, 1 s in
+  near(follow([a, b, c], [a, { ...b, start: 11 }, c], 3), 2); // Q at 11 s: the cut's new start
+  near(follow([a, b, c], [a, { ...b, end: 11 }, c], 3.5), 3); // W before the frame: held at the cut's end
+  near(follow([a, b, c], [a, c], 3), 2); // b deleted: c slid in
+  near(follow([a, b, c], [a, b], 6.5), 2); // the last deleted: the one before
+  near(follow([a, b, c], [], 3), 0);
 });

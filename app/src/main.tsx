@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, trimAt, dragEdge, follow, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -76,7 +76,7 @@ function Home({ projects, hover, error, onOpen, onPick, onMenu }: { projects: Pr
 }
 
 // Plays [start,end) of the proxy on loop; the range slider edits it.
-function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { cut: Cut; onChange: (c: Cut) => void; onSplit: (at: number) => void; onAdd: (at: number) => void; others: [number, number][]; answer?: boolean; onAnswer: (liked: boolean) => void }) {
+function Editor({ cut, onChange, onSplit, onAdd, answer, pending, onAnswer }: { cut: Cut; onChange: (c: Cut) => void; onSplit: (at: number) => void; onAdd: (at: number) => void; answer?: boolean; pending: boolean; onAnswer: (liked: boolean) => void }) {
   const v = useRef<HTMLVideoElement>(null);
   const a = cut.analysis;
   const max = cut.duration;
@@ -133,10 +133,6 @@ function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { c
       {cut.caption && <p className="caption" title="AI가 고친 자막">{cut.caption}</p>}
       {cut.reason && <p className="reason" title="AI가 이 구간을 고른 이유">{cut.reason}</p>}
       <div className="chips">
-        <button className="chip" title="다음 추천 구간" disabled={!a} onClick={async () => {
-          const r = await invoke<Cand | null>('replacement', { path: cut.path, takenAt: cut.taken_at, cands: a!.candidates, taken: [[cut.start, cut.end], ...others] });
-          if (r) onChange({ ...cut, start: r.start, end: r.end });
-        }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" /></button>
         {a?.candidates.map((c, i) => {
           const on = Math.abs(c.start - cut.start) < 0.05 && Math.abs(c.end - cut.end) < 0.05;
           return <button key={i} className={'chip' + (on ? ' on' : '')} onClick={() => onChange({ ...cut, start: c.start, end: c.end })}
@@ -151,6 +147,7 @@ function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { c
         <button className="chip" title="재생 위치에서 나누기" disabled={!a} onClick={() => { if (v.current) onSplit(v.current.currentTime); }}>나누기</button>
         <button className={'icon' + (answer === true ? ' on' : '')} title="취향에 맞음" disabled={!a} onClick={() => onAnswer(true)}><Icon d={UP} /></button>
         <button className={'icon' + (answer === false ? ' on' : '')} title="취향에 안 맞음" disabled={!a} onClick={() => onAnswer(false)}><Icon d={DOWN} /></button>
+        {pending && <span className="dots" role="status" aria-label="반영 중" title="반영 중"><i /><i /><i /></span>}
         {aes > 0 && <span title="CLIP 미적 점수 (이 구간 가운데 프레임)">미적 {Math.round(aes * 100)}</span>}
         {shakeOf(cut) >= SHAKY && <span className="shaky" title={a?.gyro ? '흔들림 · Gyroflow로 보정' : '흔들림 · vidstab으로 보정'}><Icon d={WAVE} /></span>}
       </div>
@@ -160,7 +157,8 @@ function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { c
 
 // Every cut in order on one timeline. Video cuts alternate between two <video> slots, so the next one is already
 // loaded and parked on its start when the cut changes; photos run on the wall clock with the render's blur + zoom.
-function FullPreview({ cuts, sel, onCut, subs, bgm, bgmStart, bgmEnd, onClose }: { cuts: Cut[]; sel: number; onCut: (i: number) => void; subs: boolean; bgm: string; bgmStart: number; bgmEnd: number | null; onClose: () => void }) {
+// Editing goes on while it plays: Q/W trim the playing cut, the bar's cut boundaries drag, and any edit keeps the frame (follow).
+function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bgmEnd, onClose }: { cuts: Cut[]; sel: number; onCut: (i: number) => void; onEdit: (next: Cut[], key?: string) => void; onMenu: (e: React.MouseEvent, i: number) => void; subs: boolean; bgm: string; bgmStart: number; bgmEnd: number | null; onClose: () => void }) {
   const durs = useMemo(() => cuts.map((c) => c.end - c.start), [cuts]);
   const at = useMemo(() => starts(durs), [durs]);
   const total = at[at.length - 1];
@@ -171,7 +169,11 @@ function FullPreview({ cuts, sel, onCut, subs, bgm, bgmStart, bgmEnd, onClose }:
   const [len, setLen] = useState(0);
   const ms = musicStart(bgmStart, bgmEnd, total, len);
   const tRef = useRef(at[sel] ?? 0);
-  const [t, setT] = useState(tRef.current);
+  const [, setT] = useState(tRef.current);
+  // an edit (here, in the grid, undo) moves the time to where the frame on screen now sits
+  const prevCuts = useRef(cuts);
+  if (prevCuts.current !== cuts) { tRef.current = follow(prevCuts.current, cuts, tRef.current); prevCuts.current = cuts; }
+  const t = tRef.current;
   const [playing, setPlaying] = useState(true);
   const [nonce, setNonce] = useState(0);
   const [i, off] = locate(durs, Math.min(t, total));
@@ -197,7 +199,7 @@ function FullPreview({ cuts, sel, onCut, subs, bgm, bgmStart, bgmEnd, onClose }:
       a.volume = bgmGain(talk, tRef.current, total);
       if (playing) a.play().catch(() => {}); else a.pause();
     }
-  }, [i, holds[0], holds[1], playing, nonce, len, ms]);
+  }, [i, holds[0], holds[1], playing, nonce, len, ms, cuts]);
   // the clock: a playing video cut drives the time (so a stall waits), anything else runs on the wall clock
   useEffect(() => {
     if (!playing) return;
@@ -226,9 +228,45 @@ function FullPreview({ cuts, sel, onCut, subs, bgm, bgmStart, bgmEnd, onClose }:
     id = requestAnimationFrame(step);
     return () => cancelAnimationFrame(id);
   }, [playing, cuts, len, ms]);
+  // Q: the play position becomes the cut's start, W: its end (by key position, so a Korean layout works too)
+  const live = useRef({ cuts, i, off });
+  live.current = { cuts, i, off };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.code !== 'KeyQ' && e.code !== 'KeyW') || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, select')) return;
+      const { cuts, i, off } = live.current, span = cuts[i] && trimAt(cuts[i], off, e.code === 'KeyQ' ? 'in' : 'out');
+      e.preventDefault();
+      if (span) onEdit(cuts.map((c, k) => (k === i ? { ...c, ...span } : c)));
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
   const scrub = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     jump(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total);
+  };
+  // the cut boundary within 6 px of the pointer (0..n, see dragEdge), or -1
+  const edgeAt = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect(), x = e.clientX - r.left;
+    let b = -1, best = 6;
+    at.forEach((s, k) => { const d = Math.abs((s / (total || 1)) * r.width - x); if (d <= best) { best = d; b = k; } });
+    return b;
+  };
+  // a boundary drag: measured against the bar as it was at the press (one undo step per drag)
+  const grab = useRef<{ b: number; x: number; w: number; total: number; base: Cut[]; key: string } | null>(null);
+  const [edge, setEdge] = useState(-1);
+  const barDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const b = edgeAt(e);
+    if (b < 0) return scrub(e);
+    setEdge(b);
+    grab.current = { b, x: e.clientX, w: e.currentTarget.getBoundingClientRect().width, total, base: cuts, key: `edge${Date.now()}` };
+  };
+  const barMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = grab.current;
+    if (g && e.buttons) { const [n, d] = dragEdge(g.base, g.b, ((e.clientX - g.x) / g.w) * g.total); if (d) onEdit(n, g.key); }
+    else if (e.buttons) scrub(e);
+    else if (!g) setEdge(edgeAt(e));
   };
   const pct = (x: number) => `${(x / (total || 1)) * 100}%`;
   const p = durs[i] ? off / durs[i] : 0;
@@ -237,7 +275,7 @@ function FullPreview({ cuts, sel, onCut, subs, bgm, bgmStart, bgmEnd, onClose }:
   const sub = subs && c ? subtitleAt(c, off) : '';
   return (
     <div className="editor">
-      <div className="stage pv">
+      <div className="stage pv" onContextMenu={(e) => { e.preventDefault(); onMenu(e, i); }}>
         {[0, 1].map((s) => {
           const k = holds[s], a = k >= 0 ? cuts[k].analysis : undefined;
           return <video key={s} ref={slots[s]} src={a ? convertFileSrc(a.proxy) : undefined} preload="auto" className={k === i ? 'on' : ''} />;
@@ -250,10 +288,10 @@ function FullPreview({ cuts, sel, onCut, subs, bgm, bgmStart, bgmEnd, onClose }:
       {bgm && <audio ref={audio} src={convertFileSrc(bgm)} loop preload="auto" onLoadedMetadata={(e) => setLen(e.currentTarget.duration || 0)} />}
       <div className="pvbar">
         <button className="icon" title={playing ? '일시정지' : '재생'} onClick={() => { if (!playing && t >= total) jump(0); setPlaying(!playing); }}><Icon d={playing ? PAUSE : PLAY} /></button>
-        <div className="tl" onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); scrub(e); }} onPointerMove={(e) => { if (e.buttons) scrub(e); }}>
+        <div className={'tl' + (edge >= 0 || grab.current ? ' edge' : '')} onPointerDown={barDown} onPointerMove={barMove} onPointerUp={(e) => { grab.current = null; setEdge(edgeAt(e)); }} onPointerLeave={() => setEdge(-1)}>
           <i className="cur" style={{ left: pct(at[i]), width: pct(durs[i] ?? 0) }} />
           <i className="fill" style={{ width: pct(t) }} />
-          {at.slice(1, -1).map((x, k) => <i key={k} className="tick" style={{ left: pct(x) }} />)}
+          {at.slice(1, -1).map((x, k) => <i key={k} className={'tick' + (edge === k + 1 ? ' hot' : '')} style={{ left: pct(x) }} />)}
           <i className="head" style={{ left: pct(t) }} />
         </div>
         <span className="clock">{clock(t)} / {clock(total)}</span>
@@ -397,14 +435,37 @@ function App() {
   const [tasteOpen, setTasteOpen] = useState(false);
   const spanKey = (c: Cut) => `${c.path}|${c.start.toFixed(3)}|${c.end.toFixed(3)}`;
   useEffect(() => { invoke<Taste>('taste_status').then(setTaste).catch(() => {}); }, []);
+  // a press shows at once; the backend (taste.json + learning) catches up behind it, one answer at a time so the file is never
+  // written twice at once, and only the latest press per span is sent. A failure puts back what the backend last took.
+  const [pending, setPending] = useState<Record<string, true>>({});
+  const saved = useRef<Record<string, boolean>>({});
+  const queue = useRef(new Map<string, [Cut, boolean]>());
+  const sending = useRef(false);
   async function answer(liked: boolean) {
-    const c = cuts[sel];
-    try { setTaste(await invoke<Taste>('taste_answer', { path: c.path, takenAt: c.taken_at, start: c.start, end: c.end, liked })); setAnswers((a) => ({ ...a, [spanKey(c)]: liked })); }
-    catch (e) { setError(String(e)); }
+    const c = cuts[sel], key = spanKey(c);
+    setAnswers((a) => ({ ...a, [key]: liked }));
+    setPending((p) => ({ ...p, [key]: true }));
+    queue.current.set(key, [c, liked]);
+    if (sending.current) return;
+    sending.current = true;
+    for (let next = queue.current.entries().next(); !next.done; next = queue.current.entries().next()) {
+      const [key, [c, liked]] = next.value;
+      queue.current.delete(key);
+      if (saved.current[key] !== liked) {
+        try { setTaste(await invoke<Taste>('taste_answer', { path: c.path, takenAt: c.taken_at, start: c.start, end: c.end, liked })); saved.current[key] = liked; }
+        catch (e) {
+          if (!queue.current.has(key)) setAnswers((a) => ({ ...a, [key]: saved.current[key] }));
+          const msg = `취향 반영 실패: ${e}`;
+          setError(msg); setTimeout(() => setError((x) => (x === msg ? '' : x)), 4000);
+        }
+      }
+      if (!queue.current.has(key)) setPending((p) => { const { [key]: _, ...rest } = p; return rest; });
+    }
+    sending.current = false;
   }
   async function runTaste(cmd: string) {
     if (cmd === 'taste_reset' && !(await ask('취향 응답, 모델, 이전 모델을 모두 지웁니다. 원본과 저장한 컷은 그대로입니다.', { title: '취향 초기화', kind: 'warning' }))) return;
-    try { setError(''); setTaste(await invoke<Taste>(cmd)); if (cmd === 'taste_reset') setAnswers({}); } catch (e) { setError(String(e)); }
+    try { setError(''); setTaste(await invoke<Taste>(cmd)); if (cmd === 'taste_reset') { setAnswers({}); saved.current = {}; } } catch (e) { setError(String(e)); }
   }
   // 날짜 화면의 업로드/지우기: the day is the folder name (260725)
   const day = name(folder.replace(/[\\/]+$/, '')) ?? '';
@@ -464,7 +525,8 @@ function App() {
   const edit = (next: Cut[], key = '') => {
     const now = Date.now();
     setNote(null);
-    if (!(key && last.current.key === key && now - last.current.at < 800)) past.current.push(cutsRef.current);
+    // a boundary drag in the whole preview is one step however long it pauses
+    if (!(key && last.current.key === key && (now - last.current.at < 800 || key.startsWith('edge')))) past.current.push(cutsRef.current);
     last.current = { key, at: now };
     future.current = [];
     setCuts(next);
@@ -488,7 +550,7 @@ function App() {
   // drag a grid card to a new place (one undo step); the dragged card ends up selected
   const drop = (from: number, slot: number) => {
     const [n, to] = reorder(cutsRef.current, from, slot);
-    if (to !== from) { edit(n); setSel(to); }
+    if (to !== from) { edit(n); setSel(previewing ? n.indexOf(cutsRef.current[sel]) : to); }
   };
   const dropRef = useRef(drop);
   dropRef.current = drop;
@@ -787,7 +849,7 @@ function App() {
           ))}
           {drag && <i className="drop" style={{ left: drag.left, top: drag.top, height: drag.height }} />}
         </section>
-        <section className="panel">{cur && previewing ? <FullPreview cuts={cuts} sel={sel} onCut={setSel} subs={subs} bgm={bgm} bgmStart={bgmStart} bgmEnd={bgmEnd} onClose={() => setPreviewing(false)} /> : cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} others={cuts.filter((c, i) => i !== sel && c.path === cur.path).map((c) => [c.start, c.end] as [number, number])} /> : <p className="empty">폴더를 고르세요</p>}</section>
+        <section className="panel">{cur && previewing ? <FullPreview cuts={cuts} sel={sel} onCut={setSel} onEdit={edit} onMenu={(e, i) => setMenu({ x: e.clientX, y: e.clientY, kind: 'cut', i })} subs={subs} bgm={bgm} bgmStart={bgmStart} bgmEnd={bgmEnd} onClose={() => setPreviewing(false)} /> : cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} pending={!!pending[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>
       {sync && (
         <div className="sync" onClick={() => setSync(null)}>

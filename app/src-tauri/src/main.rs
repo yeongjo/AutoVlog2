@@ -135,16 +135,6 @@ fn out_file(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
     if p.parent() == Some(out.as_path()) && p.extension().is_some_and(|e| e == "mp4") { Ok(p) } else { Err("렌더한 파일이 아닙니다".into()) }
 }
 
-/// Next-best recommended span of one video that avoids the spans other cuts of it already use.
-#[tauri::command]
-fn replacement(app: tauri::AppHandle, path: String, taken_at: String, cands: Vec<analysis::Candidate>, taken: Vec<(f64, f64)>) -> Result<Option<analysis::Candidate>, String> {
-    let dir = data_dir(&app)?;
-    let taste = selector::Taste::load(&dir);
-    let proxy = analysis::cached(&path, &dir.join("cache")).map(|a| a.proxy).unwrap_or_default();
-    let embs = selector::embeddings(&dir.join("cache"), &analysis::cache_key(&path), &proxy, &cands);
-    Ok(selector::replacement(&cands, &taken, &taste, &taken_at, &embs))
-}
-
 static TASTE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Runs a change of the taste model and saves it; the lock keeps two quick clicks from overwriting each other.
@@ -411,7 +401,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

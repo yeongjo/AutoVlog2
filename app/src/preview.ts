@@ -85,3 +85,42 @@ export function uploadStatus([sent, size]: UploadStep, elapsed: number): { label
     left: sent > 0 && elapsed >= 1 ? (elapsed * (size - sent)) / sent : null,
   };
 }
+
+// ---- trimming in the whole preview ----
+type Piece = { id?: string; kind: string; start: number; end: number; duration: number };
+// shortest cut a trim leaves (the editor's handles keep the same gap)
+export const MIN_CUT = 0.5;
+
+// Q ('in': the play position becomes the cut's start) / W ('out': it becomes the end), `off` seconds into the cut.
+// A photo keeps start 0 and only its length changes. null when the cut would get shorter than MIN_CUT.
+export function trimAt(c: Piece, off: number, side: 'in' | 'out'): { start: number; end: number } | null {
+  const len = c.end - c.start, keep = side === 'in' ? len - off : off;
+  if (keep < MIN_CUT) return null;
+  if (c.kind === 'photo') return { start: c.start, end: c.start + keep };
+  return side === 'in' ? { start: c.start + off, end: c.end } : { start: c.start, end: c.start + off };
+}
+
+// Drag the bar's boundary `b` (0 = the first cut's start, n = the last cut's end, else between cuts b-1 and b) by `d` seconds.
+// Between two cuts both move (left end and right start, the total stays); the outer edges trim one cut.
+// A video never leaves its source (0..duration), every cut keeps MIN_CUT. Returns the new list and the d actually applied.
+export function dragEdge<T extends Piece>(cuts: T[], b: number, d: number): [T[], number] {
+  const L = cuts[b - 1], R = cuts[b];
+  let lo = -Infinity, hi = Infinity;
+  if (L) { lo = Math.max(lo, -(L.end - L.start - MIN_CUT)); if (L.kind === 'video') hi = Math.min(hi, L.duration - L.end); }
+  if (R) { hi = Math.min(hi, R.end - R.start - MIN_CUT); if (R.kind === 'video') lo = Math.max(lo, -R.start); }
+  d = Math.min(hi, Math.max(lo, d));
+  // a photo's start stays 0: its length shrinks from the end instead
+  return [cuts.map((c, k) => k === b - 1 ? { ...c, end: c.end + d } : k === b ? (c.kind === 'photo' ? { ...c, end: c.end - d } : { ...c, start: c.start + d }) : c), d];
+}
+
+// After an edit, keep the preview on the frame it was showing: the same cut (by id) at the same source second,
+// held inside the cut if it was trimmed. A deleted cut hands over to the start of the cut that slid into its place.
+export function follow(prev: Piece[], next: Piece[], t: number): number {
+  if (!next.length) return 0;
+  const at = starts(next.map((c) => c.end - c.start));
+  const [k, off] = locate(prev.map((c) => c.end - c.start), t), c = prev[k];
+  const j = c ? next.findIndex((x) => x.id === c.id) : -1;
+  if (j < 0) return at[Math.min(k, next.length - 1)];
+  const n = next[j];
+  return at[j] + Math.min(Math.max(c.start + off - n.start, 0), n.end - n.start);
+}
