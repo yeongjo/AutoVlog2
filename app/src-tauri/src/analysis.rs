@@ -5,7 +5,8 @@ use crate::ff::ffmpeg;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
-const WINDOW: f64 = 4.0;
+/// Default span length: short cuts keep the vlog moving; speech stretches a pick to its sentence end (`speech::protect`).
+pub const WINDOW: f64 = 2.5;
 const MAX_CANDIDATES: usize = 8;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -48,7 +49,7 @@ pub struct Analysis {
     pub version: u32,
 }
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// seconds of gap kept between recommended spans, so back-to-back picks collapse into the better one
 const GAP: f64 = 3.0;
 

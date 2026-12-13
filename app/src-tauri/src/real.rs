@@ -156,3 +156,38 @@ fn real_portrait_photo() {
     println!("{p} -> {} ({:.2}s, decode ok {}, {:.1}s to render)", out.display(), r.duration, r.decode_ok, t.elapsed().as_secs_f64());
     assert!(r.decode_ok && r.decode_error.is_empty(), "{}", r.decode_error);
 }
+
+/// A real day (260517 by default, `AUTOVLOG_DAY`) as a subscription-AI exchange folder: photo sheets, one scene sheet per video,
+/// subtitles in seconds. Open `%TEMP%/autovlog_real_ai/e/scenes_*.jpg` to check the labels. With `AUTOVLOG_REAL_AI=claude`
+/// it also runs Claude (sonnet) once and prints the spans it picked with their reasons.
+#[test]
+#[ignore]
+fn real_ai_exchange() {
+    let day = std::env::var("AUTOVLOG_DAY").unwrap_or("C:/Users/syj24/Pictures/cam/260517".into());
+    let d = data("ai");
+    let cache = d.join("cache");
+    let sources: Vec<crate::exchange::Source> = media::scan(&day).into_iter().map(|m| {
+        let (reference, speech, candidates) = if m.kind == "video" {
+            let a = analysis::analyze(&m.path, m.duration, &cache).unwrap();
+            let speech = crate::speech::transcribe(&a.proxy, &analysis::cache_key(&m.path), &cache).unwrap_or_default();
+            (Some(a.proxy.clone()), speech, a.candidates)
+        } else { (Some(m.path.clone()), vec![], vec![]) };
+        crate::exchange::Source { path: m.path, kind: m.kind.into(), taken_at: m.taken_at, duration: if m.kind == "video" { m.duration } else { 0.0 }, reference, speech, candidates }
+    }).collect();
+    let timeline: Vec<crate::exchange::Clip> = sources.iter().map(|s| {
+        let (a, b) = if s.kind == "video" { crate::exchange::local_pick(s) } else { (0.0, 1.3) };
+        crate::exchange::Clip { source_id: s.path.clone(), start: a, dur: b - a, subtitle: None, reason: None }
+    }).collect();
+    let brief = crate::exchange::Brief { target: 60.0, ..Default::default() };
+    let root = d.join("ai");
+    if std::env::var("AUTOVLOG_REAL_AI").as_deref() == Ok("claude") {
+        let t = std::time::Instant::now();
+        let clips = crate::ai::edit("claude", "sonnet", &root, &sources, &timeline, &brief, |s| if !s.is_empty() { println!("  .. {s}") }).unwrap();
+        println!("claude sonnet: {} clips in {:.0}s", clips.len(), t.elapsed().as_secs_f64());
+        for c in &clips { println!("{:<20} {:6.1}-{:6.1} ({:.1}s) {}", name(&c.source_id), c.start, c.start + c.dur, c.dur, c.reason.as_deref().unwrap_or("")); }
+    } else {
+        let dir = PathBuf::from(crate::exchange::export(&root, "e", &sources, &timeline, &brief).unwrap());
+        println!("{} sources -> {}", sources.len(), dir.display());
+    }
+    println!("{}", std::fs::read_to_string(root.join("exchange.log")).unwrap());
+}

@@ -39,8 +39,13 @@ fn prompt(brief: &Brief) -> String {
     let req = brief.request.trim();
     format!(
         "Follow SKILL.md in the current folder: read bundle.json and the reference images, then rewrite edit.json as the cut plan \
-         for a vlog of about {:.0} seconds. {}For a video, its reference image is a strip of 14 frames evenly spaced over the whole \
-         video, left to right. Photos share contact sheets: a photo's referenceImage is a photos_sheet_N.jpg grid of up to 12 photos \
+         for a vlog of about {:.0} seconds. {}A video's referenceImage is its scene sheet: one frame every sceneStepSec seconds, \
+         row by row, each cell's yellow number is the second it shows; its analysis.subtitles are in seconds (startSec/endSec) on the same clock. \
+         For each video pick its most fun span (a person's reaction or laugh, a line said to its end, the peak of a movement, \
+         an action that starts and finishes in one shot) and give a one-line reason in the clip's \"reason\". \
+         Spans are 2-3 s; use 4-8 s only for a sentence or more of speech, laughter or a reaction, an action followed from start to finish, \
+         or scenery revealed slowly. Never end a span mid-sentence. Photos stay about 1.3 s. \
+         Photos share contact sheets: a photo's referenceImage is a photos_sheet_N.jpg grid of up to 12 photos \
          (4 per row, row by row) and its sheetCell is the yellow number in the top-left of its cell. \
          For every video clip that has speech, put the bundle's subtitles inside its range into subtitleText, corrected into natural Korean: \
          fix typos, doubled syllables and broken spacing from context, keep the meaning, do not invent lines. \
@@ -104,7 +109,7 @@ pub fn edit_with(exe: &Path, args: impl Fn(&Path) -> Vec<String>, root: &Path, s
     if after == before {
         return Err(format!("{name}가 편집안을 만들지 않았습니다 ({})", dir.display()));
     }
-    exchange::import(&after, sources).map_err(|e| format!("{name} 편집안 오류: {e}"))
+    exchange::import_ai(&after, sources).map_err(|e| format!("{name} 편집안 오류: {e}"))
 }
 
 pub fn edit(engine: &str, model: &str, root: &Path, sources: &[Source], timeline: &[Clip], brief: &Brief, progress: impl FnMut(&str)) -> Result<Vec<Clip>, String> {
@@ -136,7 +141,7 @@ mod tests {
         let a = args("claude", "", d, &b).unwrap();
         assert_eq!(a[0], "-p");
         assert!(a.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]) && a.windows(2).any(|w| w == ["--output-format", "stream-json"]));
-        assert!(a[1].contains("SKILL.md") && a[1].contains("60 seconds") && a[1].contains("sheetCell") && a[1].contains("subtitleText"));
+        assert!(a[1].contains("SKILL.md") && a[1].contains("60 seconds") && a[1].contains("sheetCell") && a[1].contains("subtitleText") && a[1].contains("sceneStepSec") && a[1].contains("reason"));
         assert!(!a[1].contains("request"), "no request, no mention");
         assert!(!a.contains(&"--model".to_string()), "default model: no --model");
         let a = args("codex", "", d, &b).unwrap();
@@ -189,14 +194,15 @@ mod tests {
             std::fs::write(&f, j.to_string()).unwrap();
             format!("@copy /y \"{}\" edit.json", f.display())
         };
-        let timeline = [Clip { source_id: src[0].path.clone(), start: 0.0, dur: 2.0, subtitle: None }];
+        let timeline = [Clip { source_id: src[0].path.clone(), start: 0.0, dur: 2.0, subtitle: None, reason: None }];
         let b = brief(30.0, "");
         let clips = edit_with(&cmd, script(answer(5000)), &root, &src, &timeline, &b, 30, |_| {}).unwrap();
-        assert_eq!(clips, vec![Clip { source_id: src[1].path.clone(), start: 5.0, dur: 3.0, subtitle: Some("맞춤법 고친 자막".into()) }]);
+        assert_eq!(clips, vec![Clip { source_id: src[1].path.clone(), start: 5.0, dur: 3.0, subtitle: Some("맞춤법 고친 자막".into()), reason: None }]);
         // the CLI ran but left edit.json alone
         assert!(edit_with(&cmd, script("@echo done".into()), &root, &src, &timeline, &b, 30, |_| {}).unwrap_err().contains("만들지 않았습니다"));
-        // a range past the video's end is refused by the importer
-        assert!(edit_with(&cmd, script(answer(29000)), &root, &src, &timeline, &b, 30, |_| {}).unwrap_err().contains("편집안 오류"));
+        // a range past the video's end becomes the local pick (no candidates here: the first 2.5 s)
+        let fixed = edit_with(&cmd, script(answer(29000)), &root, &src, &timeline, &b, 30, |_| {}).unwrap();
+        assert_eq!((fixed[0].start, fixed[0].dur, fixed[0].reason.as_deref()), (0.0, 2.5, Some("로컬 후보")));
         // a failing and a hanging CLI
         assert!(edit_with(&cmd, script("@exit /b 3".into()), &root, &src, &timeline, &b, 30, |_| {}).is_err());
         let t = std::time::Instant::now();

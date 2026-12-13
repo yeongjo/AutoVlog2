@@ -7,7 +7,7 @@ import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
-type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null };
+type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
 type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
 type Analysis = { proxy: string; candidates: Cand[]; shake?: number[]; gyro?: boolean };
@@ -15,14 +15,17 @@ type Evaluation = { verdict: 'passed' | 'failed' | 'insufficient'; message: stri
 type Taste = { liked: number; disliked: number; version: number; can_rollback: boolean; evaluation: Evaluation | null };
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
 type Seg = { start: number; end: number; text: string };
+// reason: the subscription AI's one line on why it picked this span
 // caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
-type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string };
+type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
 // a folder edited before, as the start screen lists it (session::Project)
 type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
-const PHOTO_SECS = 2;
+// default cut lengths: short cuts keep the vlog moving (speech stretches a video pick to its sentence end)
+const PHOTO_SECS = 1.3;
+const VIDEO_SECS = 2.5;
 // hand-shake at or above this gets stabilized (same threshold as the backend's shake::THRESHOLD)
 const SHAKY = 0.35;
 const shakeOf = (c: { kind: string; start: number; end: number; analysis?: Analysis }) => {
@@ -128,6 +131,7 @@ function Editor({ cut, onChange, onSplit, onAdd, others, answer, onAnswer }: { c
       </div>
       <div className="times"><b>{fmt(cut.start)}</b><span>{(cut.end - cut.start).toFixed(1)}초</span><b>{fmt(cut.end)}</b></div>
       {cut.caption && <p className="caption" title="AI가 고친 자막">{cut.caption}</p>}
+      {cut.reason && <p className="reason" title="AI가 이 구간을 고른 이유">{cut.reason}</p>}
       <div className="chips">
         <button className="chip" title="다음 추천 구간" disabled={!a} onClick={async () => {
           const r = await invoke<Cand | null>('replacement', { path: cut.path, takenAt: cut.taken_at, cands: a!.candidates, taken: [[cut.start, cut.end], ...others] });
@@ -478,8 +482,8 @@ function App() {
   const add = (at: number) => {
     const c = cuts[sel];
     if (!c) return;
-    const start = Math.max(0, Math.min(at, c.duration - 4));
-    edit([...cuts.slice(0, sel + 1), { ...c, id: crypto.randomUUID(), start, end: Math.min(start + 4, c.duration) }, ...cuts.slice(sel + 1)]);
+    const start = Math.max(0, Math.min(at, c.duration - VIDEO_SECS));
+    edit([...cuts.slice(0, sel + 1), { ...c, id: crypto.randomUUID(), start, end: Math.min(start + VIDEO_SECS, c.duration) }, ...cuts.slice(sel + 1)]);
     setSel(sel + 1);
   };
   // drag a grid card to a new place (one undo step); the dragged card ends up selected
@@ -585,7 +589,7 @@ function App() {
     setFolder(f); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
       const media = await invoke<Media[]>('scan', { folder: f });
-      const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
+      const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(VIDEO_SECS, m.duration) }));
       setCuts(list);
       const vids = list.filter((c) => c.kind === 'video');
       let done = 0;
@@ -612,17 +616,17 @@ function App() {
     setBusy('');
   }
 
-  // distinct sources of the timeline, in the shape the exchange format wants; a video's reference image is its thumbnail strip
+  // distinct sources of the timeline, in the shape the exchange format wants; a video's reference is its proxy (the backend makes a scene sheet)
   const sources = (list = cutsRef.current) => {
     const seen = new Map<string, Cut>();
     list.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
-    return Promise.all([...seen.values()].map(async (c) => ({ path: c.path, kind: c.kind, taken_at: c.taken_at, duration: c.kind === 'video' ? c.duration : 0, reference: c.kind === 'photo' ? c.path : c.analysis ? (await invoke<[string, string]>('strip', { proxy: c.analysis.proxy, duration: c.duration }).catch(() => ['']))[0] || null : null, speech: c.speech ?? [], candidates: c.analysis?.candidates ?? [] })));
+    return [...seen.values()].map((c) => ({ path: c.path, kind: c.kind, taken_at: c.taken_at, duration: c.kind === 'video' ? c.duration : 0, reference: c.kind === 'photo' ? c.path : c.analysis?.proxy ?? null, speech: c.speech ?? [], candidates: c.analysis?.candidates ?? [] }));
   };
   const timelineOf = (list: Cut[]) => list.map((c) => ({ sourceId: c.path, start: c.start, dur: c.end - c.start, subtitle: null }));
   // each clip becomes its own cut; the same source may appear several times
   const fromClips = (clips: Clip[], list = cutsRef.current): Cut[] => {
     const byPath = new Map(list.map((c) => [c.path, c]));
-    return clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined }));
+    return clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined, reason: k.reason ?? undefined }));
   };
   // 로컬 AI: every source once, in shooting order, on its best recommended span (kept off mid-sentence), photos at the default length
   const localPlan = (list: Cut[]) => {
@@ -630,23 +634,23 @@ function App() {
     list.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
     return Promise.all([...seen.values()].sort((a, b) => a.taken_at.localeCompare(b.taken_at)).map(async (c): Promise<Cut> => {
       const best = c.analysis?.candidates[0];
-      if (c.kind === 'photo') return { ...c, start: 0, end: PHOTO_SECS, caption: undefined };
+      if (c.kind === 'photo') return { ...c, start: 0, end: PHOTO_SECS, caption: undefined, reason: undefined };
       if (!best) return c;
       const [start, end] = await invoke<[number, number]>('protect', { start: best.start, end: best.end, segs: c.speech ?? [], duration: c.duration });
-      return { ...c, start, end, caption: undefined };
+      return { ...c, start, end, caption: undefined, reason: undefined };
     }));
   };
   async function exportEdit() {
     const d = await open({ directory: true });
     if (typeof d !== 'string') return;
     try {
-      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: await sources(), timeline: timelineOf(cuts), target: total }));
+      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: sources(), timeline: timelineOf(cuts), target: total }));
     } catch (e) { setError(String(e)); }
   }
   async function importEdit() {
     const f = await open({ filters: [{ name: '편집안', extensions: ['json'] }] });
     if (typeof f !== 'string') return;
-    try { edit(fromClips(await invoke<Clip[]>('import_edit', { file: f, sources: await sources() }))); setSel(0); setError(''); } catch (e) { setError(String(e)); }
+    try { edit(fromClips(await invoke<Clip[]>('import_edit', { file: f, sources: sources() }))); setSel(0); setError(''); } catch (e) { setError(String(e)); }
   }
   // 구독 AI (claude / codex / agy CLI already signed in on this PC) writes the edit plan; analysis stays local
   const [engines, setEngines] = useState<[string, string, string[]][]>([]);
@@ -669,7 +673,7 @@ function App() {
     if (engine) setAiRun({ at: Date.now(), step: '' });
     const target = length || list.reduce((t, c) => t + c.end - c.start, 0);
     try {
-      const plan = engine ? fromClips(await invoke<Clip[]>('ai_edit', { engine, model, sources: await sources(list), timeline: timelineOf(list), brief: { target, request } }), list) : await localPlan(list);
+      const plan = engine ? fromClips(await invoke<Clip[]>('ai_edit', { engine, model, sources: sources(list), timeline: timelineOf(list), brief: { target, request } }), list) : await localPlan(list);
       edit(await snapped(plan)); setSel(0); setNote({ text: '편집안 적용됨', sel: -1 });
     } catch (e) { setError(String(e)); }
     setBusy(''); setAiRun(null);

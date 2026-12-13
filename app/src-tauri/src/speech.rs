@@ -72,9 +72,13 @@ pub fn transcribe(src_proxy: &str, key: &str, cache: &Path) -> Result<Vec<Seg>, 
     Ok(segs)
 }
 
-/// Keeps a cut from starting or ending in the middle of a sentence: a boundary inside a segment moves
-/// to the nearer segment edge when that is within MAX_SHIFT (start -> segment start if close, else after it;
-/// end -> segment end if close, else before it). Length stays >= 1 s and inside 0..duration.
+/// Longest a cut grows to finish a sentence.
+pub const MAX_LEN: f64 = 8.0;
+
+/// Keeps a cut from starting or ending in the middle of a sentence: a start inside a segment moves to the
+/// segment start when within MAX_SHIFT, else after it; an end inside a segment runs on to the sentence end
+/// while the cut stays <= MAX_LEN (else back to the segment start when within MAX_SHIFT).
+/// Length stays >= 1 s and inside 0..duration.
 pub fn protect(start: f64, end: f64, segs: &[Seg], duration: f64) -> (f64, f64) {
     let inside = |t: f64| segs.iter().find(|s| s.start + 0.05 < t && t < s.end - 0.05);
     let (mut s, mut e) = (start, end);
@@ -82,7 +86,7 @@ pub fn protect(start: f64, end: f64, segs: &[Seg], duration: f64) -> (f64, f64) 
         s = if s - g.start <= MAX_SHIFT { g.start } else if g.end - s <= MAX_SHIFT { g.end } else { s };
     }
     if let Some(g) = inside(e) {
-        e = if g.end - e <= MAX_SHIFT { g.end } else if e - g.start <= MAX_SHIFT { g.start } else { e };
+        e = if g.end - s <= MAX_LEN.max(e - s) { g.end } else if e - g.start <= MAX_SHIFT { g.start } else { e };
     }
     let (s, e) = (s.max(0.0), e.min(duration));
     if e - s >= 1.0 { (s, e) } else { (start, end) }
@@ -103,6 +107,11 @@ mod tests {
         assert_eq!(protect(5.0, 12.0, &segs, 100.0), (5.0, 13.0));
         // boundaries outside speech stay untouched
         assert_eq!(protect(20.0, 24.0, &segs, 100.0), (20.0, 24.0));
+        // a 2.5 s pick ending mid-sentence runs on to the sentence end (6 s cut, under MAX_LEN)
+        let long = parse_srt("1\n00:00:31,000 --> 00:00:36,000\n긴 문장\n");
+        assert_eq!(protect(30.0, 32.5, &long, 100.0), (30.0, 36.0));
+        // ...but not past MAX_LEN: the end falls back before the sentence
+        assert_eq!(protect(26.0, 32.0, &long, 100.0), (26.0, 31.0));
     }
 
     #[test]
