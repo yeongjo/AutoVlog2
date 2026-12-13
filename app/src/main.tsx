@@ -20,7 +20,9 @@ type Seg = { start: number; end: number; text: string };
 type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
 // a folder edited before, as the start screen lists it (session::Project)
-type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null };
+type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
+// one entry of the render history (renders.rs); `gone` = file deleted, only the YouTube link is left
+type Render = { folder: string; file: string; at: number; duration: number; url: string | null; gone: boolean };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
 // default cut lengths: short cuts keep the vlog moving (speech stretches a video pick to its sentence end)
@@ -52,6 +54,9 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60))
 const name = (p: string) => p.split(/[\\/]/).pop();
 const FOLDER = 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
 const MORE = 'M12 6h.01M12 12h.01M12 18h.01';
+const YT = 'M2 8a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3zM10 9l5 3-5 3z';
+const UPLOAD = 'M12 15V3m0 0L8 7m4-4 4 4M5 21h14';
+const TRASH = 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14';
 const CARET = 'm6 9 6 6 6-6';
 const when = (ms: number) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
@@ -72,6 +77,7 @@ function Home({ projects, hover, error, onOpen, onPick, onMenu }: { projects: Pr
             {p.thumb?.[0] === 'photo' ? <img src={convertFileSrc(p.thumb[1])} loading="lazy" alt="" />
               : p.thumb ? <video src={convertFileSrc(p.thumb[1]) + `#t=${p.thumb[2]}`} preload="metadata" muted />
               : <span className="blank" />}
+            {(p.rendered || p.uploaded) && <i className="badge" title={p.uploaded ? '유튜브에 올림' : '렌더 있음'}><Icon d={p.uploaded ? YT : PLAY} /></i>}
             <b>{name(p.folder)}</b>
             <span>{p.cuts}컷 · {clock(p.duration)}<em>{when(p.modified)}</em></span>
           </button>
@@ -560,11 +566,22 @@ function App() {
     setBusy('');
   }
   // the render just made, as an unlisted video titled after the day; the script refuses a second upload of the same file
+  // also from the render history (the backend records the link there); `posted` is only the render bar's file
   async function postFinal(file: string) {
-    setError(''); setPosted('busy'); setBusy('완성본 올리는 중'); setUp({ step: [0, 0], at: Date.now() });
-    try { setPosted(await invoke<{ url: string; privacy: string; already: boolean }>('sync', { what: 'final', day, file })); }
-    catch (e) { if (!cancelled(e)) setError(String(e)); setPosted(null); }
-    setBusy(''); setUp(null);
+    const bar = file === report?.out;
+    setError(''); if (bar) setPosted('busy'); setBusy('완성본 올리는 중'); setUp({ step: [0, 0], at: Date.now() });
+    try { const r = await invoke<{ url: string; privacy: string; already: boolean }>('sync', { what: 'final', day, file }); if (bar) setPosted(r); }
+    catch (e) { if (!cancelled(e)) setError(String(e)); if (bar) setPosted(null); }
+    setBusy(''); setUp(null); listRenders();
+  }
+  // this folder's renders (kept across restarts; a new render deletes the older files)
+  const [renders, setRenders] = useState<Render[]>([]);
+  const listRenders = (f = folder) => { if (f) invoke<Render[]>('render_list', { folder: f }).then(setRenders).catch(() => {}); else setRenders([]); };
+  useEffect(() => listRenders(), [folder]);
+  async function removeRender(r: Render) {
+    if (!(await ask(r.gone ? '이 기록을 지웁니다. 유튜브 영상은 그대로예요.' : `${name(r.file)} 파일을 지웁니다.`, { title: '렌더 지우기', kind: 'warning' }))) return;
+    try { await invoke('render_remove', { file: r.file }); if (r.file === report?.out) setReport(null); } catch (e) { setError(String(e)); }
+    listRenders();
   }
   const [bgm, setBgmRaw] = useState('');
   const [bgmStart, setBgmStart] = useState(0);
@@ -883,9 +900,9 @@ function App() {
   async function render() {
     setError(''); setReport(null); setPosted(null); setProg(['cut', 0, cuts.length]); setRenderAt(Date.now()); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { bgm, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { folder, bgm, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
     } catch (e) { if (!String(e).includes('렌더를 취소')) setError(String(e)); } // a cancel just closes the bar
-    setBusy(''); setProg(null);
+    setBusy(''); setProg(null); listRenders();
   }
 
   const total = useMemo(() => cuts.reduce((s, c) => s + c.end - c.start, 0), [cuts]);
@@ -1024,6 +1041,15 @@ function App() {
             <button role="menuitem" disabled={!folder} onClick={() => { setMenu(null); void load(folder, true); }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" />처음부터 다시 분석</button>
           </>}
           {menu.kind === 'out' && <>
+            {renders.length > 0 && <><h3>렌더 기록</h3>{renders.map((r) => (
+              <div key={r.file} className="rrow">
+                <span title={r.gone ? '파일은 지움' : r.file}>{when(r.at)} · {clock(r.duration)}</span>
+                {!r.gone && <button title="재생" onClick={() => invoke('open_out', { target: r.file, folder: false }).catch((e) => setError(String(e)))}><Icon d={PLAY} /></button>}
+                {!r.gone && <button title="폴더 열기" onClick={() => invoke('open_out', { target: r.file, folder: true }).catch((e) => setError(String(e)))}><Icon d={FOLDER} /></button>}
+                {r.url ? <button className="link" title={r.url} onClick={() => invoke('open_out', { target: r.url, folder: false })}><Icon d={YT} /></button>
+                  : <button title="유튜브 올리기" disabled={!!busy} onClick={() => { setMenu(null); void postFinal(r.file); }}><Icon d={UPLOAD} /></button>}
+                <button title="지우기" className="danger" disabled={!!busy} onClick={() => { setMenu(null); void removeRender(r); }}><Icon d={TRASH} /></button>
+              </div>))}<hr /></>}
             <button role="menuitem" onClick={() => { setMenu(null); void runSync('photos'); }}>구글포토 올리기</button>
             <hr />
             <button role="menuitem" className="danger" onClick={() => { setMenu(null); void runSync('cleanup'); }}>원본 지우기</button>

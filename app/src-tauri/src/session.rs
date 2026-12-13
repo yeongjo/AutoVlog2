@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Case and slash differences name the same Windows folder.
-fn norm(folder: &str) -> String {
+pub fn norm(folder: &str) -> String {
     folder.trim().replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
@@ -57,6 +57,9 @@ pub struct Project {
     pub missing: bool,
     /// the first cut: (photo | video, file to show, second to show for a video's proxy)
     pub thumb: Option<(String, String, f64)>,
+    /// its last render's file is still there / one of its renders is on YouTube (filled from the render history)
+    pub rendered: bool,
+    pub uploaded: bool,
 }
 
 /// Every folder edited before, newest save first: the per-folder files, plus `session.json` when its folder has none
@@ -86,6 +89,8 @@ pub fn recent(dir: &Path) -> Vec<Project> {
             modified,
             missing: !Path::new(folder).is_dir(),
             thumb,
+            rendered: false,
+            uploaded: false,
         });
     }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));

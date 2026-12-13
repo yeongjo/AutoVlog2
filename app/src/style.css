@@ -131,6 +131,11 @@ footer .preview svg { width: 14px; height: 14px; }
 .menu button:disabled { opacity: .35; cursor: default; }
 .menu button.danger { color: #c0392b; }
 .menu kbd { margin-left: auto; color: var(--sub); font: inherit; font-size: 12px; }
+.menu h3 { margin: 4px 10px 2px; color: var(--sub); font-size: 12px; font-weight: 600; }
+.menu .rrow { display: flex; align-items: center; gap: 2px; padding-left: 10px; }
+.menu .rrow span { flex: 1; margin-right: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.menu .rrow button { padding: 6px; }
+.menu .rrow .link { color: #e62117; }
 .menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
 /* grid: video badge (same blue as the range bar) and drag-to-reorder */
 .cut .len { position: absolute; left: 6px; top: 6px; display: flex; align-items: center; gap: 3px; padding: 2px 6px 2px 5px; border-radius: 5px; background: var(--acc); color: #fff; font-size: 11px; font-weight: 600; line-height: 14px; font-variant-numeric: tabular-nums; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
@@ -157,7 +162,7 @@ footer .preview svg { width: 14px; height: 14px; }
 .home .err { margin: -12px 0 0; }
 .home h2 { margin: 0 0 10px; color: var(--sub); font-size: 13px; font-weight: 600; }
 .projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
-.project { display: flex; flex-direction: column; gap: 4px; padding: 0 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; text-align: left; }
+.project { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 0 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; text-align: left; }
 .project:hover { border-color: var(--acc); }
 .project img, .project video, .project .blank { display: block; width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #222; margin-bottom: 6px; }
 .project b, .project span { padding: 0 12px; }
@@ -165,6 +170,8 @@ footer .preview svg { width: 14px; height: 14px; }
 .project span { display: flex; color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; }
 .project em { margin-left: auto; font-style: normal; }
 .project.gone { opacity: .4; }
+.project .badge { position: absolute; top: 8px; right: 8px; display: flex; padding: 4px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; }
+.project .badge svg { width: 14px; height: 14px; }
 /* edit screen header: ① load · ② AI edit · ③ render/upload */
 .grp { display: flex; align-items: center; gap: 8px; padding-left: 12px; border-left: 1px solid var(--line); min-width: 0; }
 .grp.grow { flex: 1; }

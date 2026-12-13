@@ -14,6 +14,7 @@ mod prefs;
 #[cfg(test)]
 mod real;
 mod render;
+mod renders;
 mod selector;
 mod shake;
 mod session;
@@ -101,18 +102,36 @@ fn rank_in(dir: &std::path::Path, path: &str, taken_at: &str, a: &mut analysis::
 }
 
 #[tauri::command]
-async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<String>, bgm_start: Option<f64>, bgm_end: Option<f64>) -> Result<render::Report, String> {
+async fn render(app: tauri::AppHandle, folder: String, cuts: Vec<render::Cut>, bgm: Option<String>, bgm_start: Option<f64>, bgm_end: Option<f64>) -> Result<render::Report, String> {
     let dir = data_dir(&app)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let out = dir.join("out").join(format!("autovlog-{stamp}.mp4"));
     let work = dir.join("work");
-    tauri::async_runtime::spawn_blocking(move || {
+    let file = out.to_string_lossy().to_string();
+    let report = tauri::async_runtime::spawn_blocking(move || {
         render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()).map(|b| (b, mix::Pin::from_args(bgm_start, bgm_end))), &out, &work, |stage, done, total| {
             let _ = app.emit("render-progress", (stage, done, total));
         })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    if !folder.trim().is_empty() {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        renders::add(&dir, renders::Render { folder, file, at, duration: report.duration, url: None, gone: false })?;
+    }
+    Ok(report)
+}
+
+/// A day folder's renders, newest first (files deleted outside the app drop out).
+#[tauri::command]
+fn render_list(app: tauri::AppHandle, folder: String) -> Result<Vec<renders::Render>, String> {
+    renders::of(&data_dir(&app)?, &folder)
+}
+
+/// Deletes a render (file and record).
+#[tauri::command]
+fn render_remove(app: tauri::AppHandle, file: String) -> Result<(), String> {
+    renders::remove(&data_dir(&app)?, &file)
 }
 
 #[tauri::command]
@@ -297,7 +316,13 @@ fn load_session(app: tauri::AppHandle, folder: Option<String>) -> Option<String>
 #[tauri::command]
 fn recent_projects(app: tauri::AppHandle) -> Result<Vec<session::Project>, String> {
     let dir = data_dir(&app)?;
-    let list = session::recent(&dir);
+    let mut list = session::recent(&dir);
+    let history = renders::all(&dir).unwrap_or_default();
+    for p in &mut list {
+        let key = session::norm(&p.folder);
+        let mine: Vec<_> = history.iter().filter(|r| session::norm(&r.folder) == key).collect();
+        (p.rendered, p.uploaded) = (mine.iter().any(|r| !r.gone), mine.iter().any(|r| r.url.is_some()));
+    }
     let scope = app.asset_protocol_scope();
     scope.allow_directory(dir.join("cache"), true).map_err(|e| e.to_string())?;
     for t in list.iter().filter_map(|p| p.thumb.as_ref()).filter(|t| t.0 == "photo") {
@@ -347,6 +372,7 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
     if !["photos", "cleanup", "final"].contains(&what.as_str()) {
         return Err("알 수 없는 동작".into());
     }
+    let dir = data_dir(&app)?;
     let file = match (what == "final", file) {
         (true, Some(f)) => Some(out_file(&app, &f)?.to_string_lossy().trim_start_matches(r"\\?\").to_string()),
         (true, None) => return Err("올릴 파일이 없습니다".into()),
@@ -357,8 +383,12 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
         .into_iter().find(|p| p.exists()).ok_or("sync.mjs 없음")?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut c = std::process::Command::new("node");
-        c.args([script.to_str().unwrap(), &what, &day]).args(file);
-        run_sync(c, |p| { let _ = app.emit("upload-progress", p); })
+        c.args([script.to_str().unwrap(), &what, &day]).args(&file);
+        let v = run_sync(c, |p| { let _ = app.emit("upload-progress", p); })?;
+        if let (Some(f), Some(url)) = (&file, v["url"].as_str()) {
+            renders::uploaded(&dir, f, url)?;
+        }
+        Ok(v)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -406,7 +436,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, save_session, load_session, recent_projects, forget_project])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
