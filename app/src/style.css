@@ -110,11 +110,15 @@ footer .preview svg { width: 14px; height: 14px; }
 .pv .wait { position: absolute; inset: 0; display: grid; place-items: center; }
 .pv-sub { position: absolute; left: 50%; bottom: 6%; transform: translateX(-50%); max-width: 86%; margin: 0; padding: 4px 12px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; font-size: 18px; text-align: center; }
 .pvbar { display: flex; align-items: center; gap: 12px; }
-.tl { position: relative; flex: 1; height: 28px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); overflow: hidden; cursor: pointer; touch-action: none; }
+/* the preview bar: a thumbnail row over a waveform per cut, like the editor track; zoomed it scrolls sideways */
+.tlw { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; border-radius: 8px; background: var(--card); border: 1px solid var(--line); scrollbar-width: thin; }
+.tl { position: relative; height: 60px; cursor: pointer; touch-action: none; }
 .tl i { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.tl .art { background-repeat: no-repeat; }
+.pvbar .zoom { display: flex; gap: 2px; }
 .tl .cur { top: auto; height: 3px; z-index: 1; background: var(--acc); }
-.tl .fill { left: 0; background: rgba(47,111,237,.28); }
-.tl .tick { width: 1px; background: var(--line); }
+.tl .fill { left: 0; background: rgba(47,111,237,.22); }
+.tl .tick { width: 2px; margin-left: -1px; background: var(--card); }
 .tl .head { width: 2px; margin-left: -1px; background: var(--acc); }
 .pvbar .clock { color: var(--sub); font-variant-numeric: tabular-nums; }
 .menu { position: fixed; z-index: 10; min-width: 140px; display: flex; flex-direction: column; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,.12); }

@@ -1,11 +1,11 @@
-import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
+import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, trimAt, dragEdge, follow, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, trimAt, dragEdge, follow, artSlice, zoomAt, keepInView, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -39,6 +39,10 @@ const WAVE = 'M2 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0';
 const UP = 'M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9z';
 const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9z';
 const LENGTHS: [number, string][] = [[0, '길이 자동'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']];
+// step ② picks (AI engine, model, target length), kept for the whole app across restarts
+const aiPick: { engine?: string; model?: string; length?: number } = (() => { try { return JSON.parse(localStorage.getItem('aiPick') ?? '{}') ?? {}; } catch { return {}; } })();
+// most zoom of the preview bar: this many px per second
+const PX_PER_SEC = 80;
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const PRIVACY: Record<string, string> = { unlisted: '일부공개', private: '비공개', public: '공개' };
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -269,8 +273,61 @@ function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bg
     else if (!g) setEdge(edgeAt(e));
   };
   const pct = (x: number) => `${(x / (total || 1)) * 100}%`;
+  // each cut's cell shows its slice of the video's thumbnail strip + waveform (the editor track's images, one request per video)
+  const [arts, setArts] = useState<Record<string, [string, string]>>({});
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    let chain = Promise.resolve();
+    cuts.forEach((c) => {
+      const p = c.analysis?.proxy;
+      if (!p || asked.current.has(p)) return;
+      asked.current.add(p);
+      chain = chain.then(() => invoke<[string, string]>('strip', { proxy: p, duration: c.duration }).then((r) => setArts((m) => ({ ...m, [p]: r }))).catch(() => {}));
+    });
+  }, [cuts]);
+  const cells = useMemo(() => cuts.map((c, k) => {
+    const css: React.CSSProperties = { left: pct(at[k]), width: pct(durs[k]) };
+    if (c.kind === 'photo') Object.assign(css, { backgroundImage: `url("${convertFileSrc(c.path)}")`, backgroundSize: 'auto 40px', backgroundRepeat: 'repeat-x' });
+    else {
+      const art = c.analysis && arts[c.analysis.proxy], { size, pos } = artSlice(c.start, c.end, c.duration);
+      const layers = art ? [[art[0], `${size} 40px`, `${pos} top`], [art[1], `${size} 20px`, `${pos} bottom`]].filter((l) => l[0]) : [];
+      Object.assign(css, { backgroundImage: layers.map((l) => `url("${convertFileSrc(l[0])}")`).join(','), backgroundSize: layers.map((l) => l[1]).join(','), backgroundPosition: layers.map((l) => l[2]).join(',') });
+    }
+    return <i key={c.id} className="art" style={css} />;
+  }), [cuts, arts, at]);
+  // zoom: Ctrl+wheel at the pointer or −/+ at the play head; the bar scrolls sideways and follows the head
+  const view = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  zoomRef.current = zoom;
+  const scrollTo = useRef<number | null>(null);
+  const zoomTo = (nz: number, x?: number) => {
+    const el = view.current;
+    if (!el) return;
+    const w = el.clientWidth, [z, s] = zoomAt(zoomRef.current, nz, Math.max(1, (total * PX_PER_SEC) / w), el.scrollLeft, x ?? Math.min(w, Math.max(0, (tRef.current / (total || 1)) * el.scrollWidth - el.scrollLeft)), w);
+    scrollTo.current = s;
+    setZoom(z);
+  };
+  const zoomFn = useRef(zoomTo);
+  zoomFn.current = zoomTo;
+  useLayoutEffect(() => { if (view.current && scrollTo.current != null) view.current.scrollLeft = scrollTo.current; scrollTo.current = null; }, [zoom]);
+  useEffect(() => {
+    const el = view.current!;
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey) { e.preventDefault(); zoomFn.current(zoomRef.current * Math.exp(-e.deltaY / 300), e.clientX - el.getBoundingClientRect().left); }
+      else if (zoomRef.current > 1 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); el.scrollLeft += e.deltaY; }
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, []);
+  useEffect(() => {
+    const el = view.current;
+    if (!el || zoom === 1) return;
+    const s = keepInView((t / (total || 1)) * el.scrollWidth, el.scrollLeft, el.clientWidth);
+    if (s !== el.scrollLeft) el.scrollLeft = s;
+  }, [t]);
   const p = durs[i] ? off / durs[i] : 0;
-  const zoom = 1 + (0.05 / 3) * (i % 2 === 0 ? p : 1 - p); // render.rs PHOTO_ZOOM: even cuts zoom in, odd out
+  const kb = 1 + (0.05 / 3) * (i % 2 === 0 ? p : 1 - p); // render.rs PHOTO_ZOOM: even cuts zoom in, odd out
   const next = cuts[i + 1];
   const sub = subs && c ? subtitleAt(c, off) : '';
   return (
@@ -280,7 +337,7 @@ function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bg
           const k = holds[s], a = k >= 0 ? cuts[k].analysis : undefined;
           return <video key={s} ref={slots[s]} src={a ? convertFileSrc(a.proxy) : undefined} preload="auto" className={k === i ? 'on' : ''} />;
         })}
-        {c?.kind === 'photo' && <div className="photo" style={{ transform: `scale(${zoom})` }}><img className="blur" src={convertFileSrc(c.path)} alt="" /><img src={convertFileSrc(c.path)} alt="" /></div>}
+        {c?.kind === 'photo' && <div className="photo" style={{ transform: `scale(${kb})` }}><img className="blur" src={convertFileSrc(c.path)} alt="" /><img src={convertFileSrc(c.path)} alt="" /></div>}
         {c?.kind === 'video' && !c.analysis && <span className="wait">분석 중</span>}
         {next?.kind === 'photo' && <img hidden src={convertFileSrc(next.path)} alt="" />}
         {sub && <p className="pv-sub">{sub}</p>}
@@ -288,12 +345,19 @@ function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bg
       {bgm && <audio ref={audio} src={convertFileSrc(bgm)} loop preload="auto" onLoadedMetadata={(e) => setLen(e.currentTarget.duration || 0)} />}
       <div className="pvbar">
         <button className="icon" title={playing ? '일시정지' : '재생'} onClick={() => { if (!playing && t >= total) jump(0); setPlaying(!playing); }}><Icon d={playing ? PAUSE : PLAY} /></button>
-        <div className={'tl' + (edge >= 0 || grab.current ? ' edge' : '')} onPointerDown={barDown} onPointerMove={barMove} onPointerUp={(e) => { grab.current = null; setEdge(edgeAt(e)); }} onPointerLeave={() => setEdge(-1)}>
-          <i className="cur" style={{ left: pct(at[i]), width: pct(durs[i] ?? 0) }} />
-          <i className="fill" style={{ width: pct(t) }} />
-          {at.slice(1, -1).map((x, k) => <i key={k} className={'tick' + (edge === k + 1 ? ' hot' : '')} style={{ left: pct(x) }} />)}
-          <i className="head" style={{ left: pct(t) }} />
+        <div className="tlw" ref={view}>
+          <div className={'tl' + (edge >= 0 || grab.current ? ' edge' : '')} style={{ width: `${zoom * 100}%` }} onPointerDown={barDown} onPointerMove={barMove} onPointerUp={(e) => { grab.current = null; setEdge(edgeAt(e)); }} onPointerLeave={() => setEdge(-1)}>
+            {cells}
+            <i className="cur" style={{ left: pct(at[i]), width: pct(durs[i] ?? 0) }} />
+            <i className="fill" style={{ width: pct(t) }} />
+            {at.slice(1, -1).map((x, k) => <i key={k} className={'tick' + (edge === k + 1 ? ' hot' : '')} style={{ left: pct(x) }} />)}
+            <i className="head" style={{ left: pct(t) }} />
+          </div>
         </div>
+        <span className="zoom">
+          <button className="icon" title="축소 (Ctrl+휠)" disabled={zoom <= 1} onClick={() => zoomTo(zoom / 2)}><Icon d="M5 12h14" /></button>
+          <button className="icon" title="확대 (Ctrl+휠)" onClick={() => zoomTo(zoom * 2)}><Icon d="M12 5v14M5 12h14" /></button>
+        </span>
         <span className="clock">{clock(t)} / {clock(total)}</span>
         <button className="txt" onClick={onClose}>편집</button>
       </div>
@@ -727,15 +791,24 @@ function App() {
   }
   // 구독 AI (claude / codex / agy CLI already signed in on this PC) writes the edit plan; analysis stays local
   const [engines, setEngines] = useState<[string, string, string[]][]>([]);
-  const [engine, setEngineRaw] = useState('');
-  const [model, setModel] = useState('');
+  const [engine, setEngineRaw] = useState(aiPick.engine ?? '');
+  const [model, setModel] = useState(aiPick.model ?? '');
   const [request, setRequest] = useState('');
-  const [length, setLength] = useState(0);
+  const [length, setLength] = useState(LENGTHS.some(([v]) => v === aiPick.length) ? aiPick.length! : 0);
+  useEffect(() => { localStorage.setItem('aiPick', JSON.stringify({ engine, model, length })); }, [engine, model, length]);
   const setEngine = (e: string) => { setEngineRaw(e); setModel(''); };
   // while the CLI runs: when it started and its latest step (ai-progress), for the elapsed time and the cancel bar
   const [aiRun, setAiRun] = useState<{ at: number; step: string } | null>(null);
   const [, tick] = useState(0);
-  useEffect(() => { invoke<[string, string, string[]][]>('ai_engines').then(setEngines).catch(() => {}); }, []);
+  // a saved engine or model this PC no longer offers falls back to the default
+  useEffect(() => {
+    const keep = (list: [string, string, string[]][]) => {
+      setEngines(list);
+      const e = list.find((x) => x[0] === aiPick.engine);
+      if (!e) setEngine(''); else if (!e[2].includes(aiPick.model ?? '')) setModel('');
+    };
+    invoke<[string, string, string[]][]>('ai_engines').then(keep).catch(() => keep([]));
+  }, []);
   useEffect(() => { const p = listen<string>('ai-progress', (e) => setAiRun((r) => r && { ...r, step: e.payload || r.step })); return () => { p.then((f) => f()); }; }, []);
   useEffect(() => { if (!aiRun && !prog) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [!!aiRun, !!prog]);
   // 적용: a new edit plan from the analysis already made (no re-analysis, no render), snapped to the beats; one undo step

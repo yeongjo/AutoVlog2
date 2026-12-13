@@ -124,3 +124,21 @@ export function follow(prev: Piece[], next: Piece[], t: number): number {
   const n = next[j];
   return at[j] + Math.min(Math.max(c.start + off - n.start, 0), n.end - n.start);
 }
+
+// ---- the preview bar as a zoomable editor timeline ----
+// CSS background for a cut cell showing its start..end slice of a whole-video strip (thumbnails/waveform):
+// the image is stretched to dur/len of the cell and slid left to `start` (background-position % = offset / (cell − image)).
+export function artSlice(start: number, end: number, dur: number): { size: string; pos: string } {
+  const len = Math.max(end - start, 1e-6);
+  return { size: `${(Math.max(dur, len) / len) * 100}%`, pos: dur > len ? `${(start / (dur - len)) * 100}%` : '0%' };
+}
+
+// Zoom the bar from z to nz (×view width, clamped 1..max) keeping the point under the pointer still:
+// scroll = px scrolled, x = pointer px from the view's left, w = view width. Returns [zoom, scroll].
+export function zoomAt(z: number, nz: number, max: number, scroll: number, x: number, w: number): [number, number] {
+  nz = Math.min(max, Math.max(1, nz));
+  return [nz, Math.min(w * nz - w, Math.max(0, ((scroll + x) * nz) / z - x))];
+}
+
+// scroll that keeps the play head (x px into the bar) on screen: unchanged while visible, else the head 20% in
+export const keepInView = (x: number, scroll: number, w: number) => (x < scroll || x > scroll + w ? Math.max(0, x - w * 0.2) : scroll);

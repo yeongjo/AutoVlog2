@@ -117,3 +117,21 @@ test('preview keeps its frame across edits', () => {
   near(follow([a, b, c], [a, b], 6.5), 2); // the last deleted: the one before
   near(follow([a, b, c], [], 3), 0);
 });
+
+test('zoomed bar: cut art slices, pointer-anchored zoom, head stays on screen', async () => {
+  const { artSlice, zoomAt, keepInView } = await import('../src/preview.ts');
+  // 2..4 s of a 10 s strip: image 5× the cell, slid 2 cells left = 25% of the 4-cell overhang
+  assert.deepEqual(artSlice(2, 4, 10), { size: '500%', pos: '25%' });
+  assert.deepEqual(artSlice(6, 10, 10).pos, '100%');
+  assert.deepEqual(artSlice(0, 1.3, 0), { size: '100%', pos: '0%' }); // photo: no source length
+  // 1000 px view, pointer at 250 px: the bar point under it stays under it
+  const [z, s] = zoomAt(1, 4, 20, 0, 250, 1000);
+  assert.equal(z, 4); near((s + 250) / (1000 * z), 250 / 1000);
+  const [z2, s2] = zoomAt(4, 2, 20, s, 600, 1000);
+  near((s2 + 600) / (1000 * z2), (s + 600) / 4000);
+  assert.deepEqual(zoomAt(2, 0.5, 20, 300, 100, 1000), [1, 0]); // back to fit: no scroll left
+  assert.equal(zoomAt(1, 99, 8, 0, 0, 1000)[0], 8);
+  assert.equal(keepInView(500, 0, 1000), 0);
+  assert.equal(keepInView(1500, 0, 1000), 1300);
+  assert.equal(keepInView(100, 800, 1000), 0);
+});
