@@ -132,6 +132,8 @@ footer .preview svg { width: 14px; height: 14px; }
 .menu button.danger { color: #c0392b; }
 .menu kbd { margin-left: auto; color: var(--sub); font: inherit; font-size: 12px; }
 .menu h3 { margin: 4px 10px 2px; color: var(--sub); font-size: 12px; font-weight: 600; }
+.menu .rlist { display: flex; flex-direction: column; max-height: 50vh; overflow-y: auto; }
+.menu .none { margin: 2px 10px 6px; color: var(--sub); font-size: 13px; }
 .menu .rrow { display: flex; align-items: center; gap: 2px; padding-left: 10px; }
 .menu .rrow span { flex: 1; margin-right: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .menu .rrow button { padding: 6px; }

@@ -291,5 +291,14 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 검사: `cargo test`의 `a_new_render_keeps_only_the_last_file_and_uploaded_links`(이전 파일 삭제, 올린 것은 링크만, 다른 폴더 그대로, 폴더 표기 차이, 밖에서 지운 파일 정리, 지우기). `cargo test` 68개(선택 8), `npm test`, `npm run build` 통과.
 - 실제 앱(창 한 번, 별도 `CARGO_TARGET_DIR` + `tauri/custom-protocol` + 별도 WebView2 + CDP, 오너 앱은 켜 둔 채, 가짜 유튜브 서버 + `UPSYNC_DRY`·임시 `UPSYNC_HOME`): 시험 기록 2개(파일 있는 것, 링크만 남은 것) → 시작 카드에 유튜브 표시, 메뉴에 두 줄. 기록에서 올리기 → 링크 `fakes1` 기록·아이콘 바뀜(`docs/screens/render-history.png`). 사진 1컷 렌더 → 이전 시험 파일 지워지고 링크 줄로 남음, 새 파일만 남음. `render_remove` → 파일·기록 삭제. 오너 `out/`의 기존 mp4 11개는 그대로(목록 비교). `session.json`·`sessions/`·`taste.json` 백업으로 되돌림(해시 같음), 시험 `renders.json`은 지움.
 
+## 27차 작업 (2026-12-13): 기능 전 렌더도 렌더 기록에
+- 오너 `renders.json`이 `[]`라 기능 전에 만든 `out/` mp4 11개(오늘 20:52 렌더 포함)가 메뉴에 안 보이던 것.
+- **들여오기**(`renders.rs` `take_in`): 기록을 읽을 때 `out/`의 모르는 mp4를 한 번 ffprobe해 길이·파일 시각으로 기록에 넣음(`keep: true`). 저장된 편집 중 길이가 ±0.25초로 **하나만** 맞으면 그 폴더 기록으로(오늘 205203 = 67.67초 ↔ 260517 컷 합 67.65초), 아니면 `folder: ""` = **이전 렌더**. ffprobe가 못 읽는 파일(쓰는 중)은 다음에 다시. 한계: 렌더 뒤 편집을 바꾼 폴더는 길이가 달라 이전 렌더로 남음(정확히 하려면 mp4 메타데이터에 폴더를 적기).
+- `keep` 파일은 새 렌더의 자동 정리 대상 아님(오너가 지울 때만). 렌더 확인 중 목록이 먼저 들여온 새 파일은 `add`가 중복 없이 바꿔 씀.
+- 이전 렌더를 유튜브에 올리면 `sync`가 받은 `folder`(지금 열린 폴더) 기록으로 옮김.
+- **화면**: ③ 메뉴 `렌더 기록`은 비어 있어도 보이고 `아직 렌더 없음`. 그 아래 `이전 렌더` 묶음(같은 줄 모양: 시각·길이, 재생·폴더·올리기·지우기). 목록은 화면 절반 높이에서 스크롤.
+- 검사: `cargo test`의 `unrecorded_out_files_are_taken_in_and_never_cleaned_up`(길이 맞는 폴더로/이전 렌더로, 못 읽는 파일 대기, 새 렌더가 안 지움, 올리면 열린 폴더로). `cargo test` 69개(선택 8), `npm test` 14개, `npm run build` 통과.
+- 실제 앱(별도 `CARGO_TARGET_DIR`·WebView2 + CDP, 오너 앱 켠 채, `UPSYNC_DRY`·임시 `UPSYNC_HOME`; CDP 스크립트 실수로 창을 세 번 띄움): 260517 열고 메뉴 → 렌더 기록에 205203, 이전 렌더에 10개 + 시험 복사본. 복사본 올리기 → 링크 `dry…`로 렌더 기록에 옮겨짐(`docs/screens/render-history.png`). 앱에서 지우기는 이번엔 확인 못 함(스크립트가 메뉴를 먼저 닫음, `remove`는 단위 검사). 복사본은 직접 지움, 오너 `out/` 목록 그대로, `session.json`·`sessions/`·`taste.json`·`renders.json` 백업으로 되돌림(해시 같음). 오너 앱이 다음에 기록을 읽을 때 들여오기가 일어남.
+
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 자막 교정 품질과 고른 구간을 실제 렌더로 보고 길이 규칙 조정.

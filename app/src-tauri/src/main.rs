@@ -117,12 +117,12 @@ async fn render(app: tauri::AppHandle, folder: String, cuts: Vec<render::Cut>, b
     .map_err(|e| e.to_string())??;
     if !folder.trim().is_empty() {
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        renders::add(&dir, renders::Render { folder, file, at, duration: report.duration, url: None, gone: false })?;
+        renders::add(&dir, renders::Render { folder, file, at, duration: report.duration, url: None, gone: false, keep: false })?;
     }
     Ok(report)
 }
 
-/// A day folder's renders, newest first (files deleted outside the app drop out).
+/// A day folder's renders and those of no known folder, newest first (files deleted outside the app drop out).
 #[tauri::command]
 fn render_list(app: tauri::AppHandle, folder: String) -> Result<Vec<renders::Render>, String> {
     renders::of(&data_dir(&app)?, &folder)
@@ -368,7 +368,7 @@ fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats, bgm_start: Option<f64>,
 /// Google Photos / YouTube upload and cleanup for one day folder, through the original sync script (node).
 /// `what` is photos | cleanup | final (the rendered `file`, titled after the day); the script prints one JSON report.
 #[tauri::command]
-async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<String>) -> Result<serde_json::Value, String> {
+async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<String>, folder: Option<String>) -> Result<serde_json::Value, String> {
     if !["photos", "cleanup", "final"].contains(&what.as_str()) {
         return Err("알 수 없는 동작".into());
     }
@@ -386,7 +386,7 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
         c.args([script.to_str().unwrap(), &what, &day]).args(&file);
         let v = run_sync(c, |p| { let _ = app.emit("upload-progress", p); })?;
         if let (Some(f), Some(url)) = (&file, v["url"].as_str()) {
-            renders::uploaded(&dir, f, url)?;
+            renders::uploaded(&dir, f, url, folder.as_deref().unwrap_or(""))?;
         }
         Ok(v)
     }).await.map_err(|e| e.to_string())?

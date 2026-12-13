@@ -21,8 +21,9 @@ type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: S
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
 // a folder edited before, as the start screen lists it (session::Project)
 type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
-// one entry of the render history (renders.rs); `gone` = file deleted, only the YouTube link is left
-type Render = { folder: string; file: string; at: number; duration: number; url: string | null; gone: boolean };
+// one entry of the render history (renders.rs); `gone` = file deleted, only the YouTube link is left;
+// `folder: ''` = an older version's render of no known folder ("이전 렌더")
+type Render = { folder: string; file: string; at: number; duration: number; url: string | null; gone: boolean; keep: boolean };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
 // default cut lengths: short cuts keep the vlog moving (speech stretches a video pick to its sentence end)
@@ -570,7 +571,7 @@ function App() {
   async function postFinal(file: string) {
     const bar = file === report?.out;
     setError(''); if (bar) setPosted('busy'); setBusy('완성본 올리는 중'); setUp({ step: [0, 0], at: Date.now() });
-    try { const r = await invoke<{ url: string; privacy: string; already: boolean }>('sync', { what: 'final', day, file }); if (bar) setPosted(r); }
+    try { const r = await invoke<{ url: string; privacy: string; already: boolean }>('sync', { what: 'final', day, file, folder }); if (bar) setPosted(r); }
     catch (e) { if (!cancelled(e)) setError(String(e)); if (bar) setPosted(null); }
     setBusy(''); setUp(null); listRenders();
   }
@@ -583,6 +584,15 @@ function App() {
     try { await invoke('render_remove', { file: r.file }); if (r.file === report?.out) setReport(null); } catch (e) { setError(String(e)); }
     listRenders();
   }
+  const renderRow = (r: Render) => (
+    <div key={r.file} className="rrow">
+      <span title={r.gone ? '파일은 지움' : r.file}>{when(r.at)} · {clock(r.duration)}</span>
+      {!r.gone && <button title="재생" onClick={() => invoke('open_out', { target: r.file, folder: false }).catch((e) => setError(String(e)))}><Icon d={PLAY} /></button>}
+      {!r.gone && <button title="폴더 열기" onClick={() => invoke('open_out', { target: r.file, folder: true }).catch((e) => setError(String(e)))}><Icon d={FOLDER} /></button>}
+      {r.url ? <button className="link" title={r.url} onClick={() => invoke('open_out', { target: r.url, folder: false })}><Icon d={YT} /></button>
+        : <button title="유튜브 올리기" disabled={!!busy} onClick={() => { setMenu(null); void postFinal(r.file); }}><Icon d={UPLOAD} /></button>}
+      <button title="지우기" className="danger" disabled={!!busy} onClick={() => { setMenu(null); void removeRender(r); }}><Icon d={TRASH} /></button>
+    </div>);
   const [bgm, setBgmRaw] = useState('');
   const [bgmStart, setBgmStart] = useState(0);
   const [bgmEnd, setBgmEnd] = useState<number | null>(null); // set = the music ends with the video
@@ -1041,15 +1051,12 @@ function App() {
             <button role="menuitem" disabled={!folder} onClick={() => { setMenu(null); void load(folder, true); }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" />처음부터 다시 분석</button>
           </>}
           {menu.kind === 'out' && <>
-            {renders.length > 0 && <><h3>렌더 기록</h3>{renders.map((r) => (
-              <div key={r.file} className="rrow">
-                <span title={r.gone ? '파일은 지움' : r.file}>{when(r.at)} · {clock(r.duration)}</span>
-                {!r.gone && <button title="재생" onClick={() => invoke('open_out', { target: r.file, folder: false }).catch((e) => setError(String(e)))}><Icon d={PLAY} /></button>}
-                {!r.gone && <button title="폴더 열기" onClick={() => invoke('open_out', { target: r.file, folder: true }).catch((e) => setError(String(e)))}><Icon d={FOLDER} /></button>}
-                {r.url ? <button className="link" title={r.url} onClick={() => invoke('open_out', { target: r.url, folder: false })}><Icon d={YT} /></button>
-                  : <button title="유튜브 올리기" disabled={!!busy} onClick={() => { setMenu(null); void postFinal(r.file); }}><Icon d={UPLOAD} /></button>}
-                <button title="지우기" className="danger" disabled={!!busy} onClick={() => { setMenu(null); void removeRender(r); }}><Icon d={TRASH} /></button>
-              </div>))}<hr /></>}
+            <div className="rlist">
+              <h3>렌더 기록</h3>
+              {renders.some((r) => r.folder) ? renders.filter((r) => r.folder).map(renderRow) : <p className="none">아직 렌더 없음</p>}
+              {renders.some((r) => !r.folder) && <><h3>이전 렌더</h3>{renders.filter((r) => !r.folder).map(renderRow)}</>}
+            </div>
+            <hr />
             <button role="menuitem" onClick={() => { setMenu(null); void runSync('photos'); }}>구글포토 올리기</button>
             <hr />
             <button role="menuitem" className="danger" onClick={() => { setMenu(null); void runSync('cleanup'); }}>원본 지우기</button>
