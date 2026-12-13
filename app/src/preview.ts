@@ -133,6 +133,14 @@ export function artSlice(start: number, end: number, dur: number): { size: strin
   return { size: `${(Math.max(dur, len) / len) * 100}%`, pos: dur > len ? `${(start / (dur - len)) * 100}%` : '0%' };
 }
 
+// Frame index (of a strip of n frames over dur s) for each tile of a cut cell w px wide starting at `start` s, on a bar
+// pps px per second: tiles tw px wide (the frame's own aspect) laid left to right, each showing the frame at its left edge.
+export function tiles(start: number, dur: number, n: number, w: number, tw: number, pps: number): number[] {
+  const out: number[] = [];
+  for (let x = 0; x < w; x += tw) out.push(Math.min(n - 1, Math.max(0, Math.floor(((start + x / pps) / (dur || 1)) * n))));
+  return out;
+}
+
 // Zoom the bar from z to nz (×view width, clamped 1..max) keeping the point under the pointer still:
 // scroll = px scrolled, x = pointer px from the view's left, w = view width. Returns [zoom, scroll].
 export function zoomAt(z: number, nz: number, max: number, scroll: number, x: number, w: number): [number, number] {

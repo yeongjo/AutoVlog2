@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, trimAt, dragEdge, follow, artSlice, zoomAt, keepInView, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, trimAt, dragEdge, follow, artSlice, tiles, zoomAt, keepInView, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -43,6 +43,8 @@ const LENGTHS: [number, string][] = [[0, '길이 자동'], [30, '30초'], [60, '
 const aiPick: { engine?: string; model?: string; length?: number } = (() => { try { return JSON.parse(localStorage.getItem('aiPick') ?? '{}') ?? {}; } catch { return {}; } })();
 // most zoom of the preview bar: this many px per second
 const PX_PER_SEC = 80;
+// the preview bar's frame row height (px) and analysis::THUMBS, the editor track strip's frame count
+const FRAME_H = 40, THUMBS = 14;
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const PRIVACY: Record<string, string> = { unlisted: '일부공개', private: '비공개', public: '공개' };
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -273,33 +275,13 @@ function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bg
     else if (!g) setEdge(edgeAt(e));
   };
   const pct = (x: number) => `${(x / (total || 1)) * 100}%`;
-  // each cut's cell shows its slice of the video's thumbnail strip + waveform (the editor track's images, one request per video)
-  const [arts, setArts] = useState<Record<string, [string, string]>>({});
-  const asked = useRef(new Set<string>());
-  useEffect(() => {
-    let chain = Promise.resolve();
-    cuts.forEach((c) => {
-      const p = c.analysis?.proxy;
-      if (!p || asked.current.has(p)) return;
-      asked.current.add(p);
-      chain = chain.then(() => invoke<[string, string]>('strip', { proxy: p, duration: c.duration }).then((r) => setArts((m) => ({ ...m, [p]: r }))).catch(() => {}));
-    });
-  }, [cuts]);
-  const cells = useMemo(() => cuts.map((c, k) => {
-    const css: React.CSSProperties = { left: pct(at[k]), width: pct(durs[k]) };
-    if (c.kind === 'photo') Object.assign(css, { backgroundImage: `url("${convertFileSrc(c.path)}")`, backgroundSize: 'auto 40px', backgroundRepeat: 'repeat-x' });
-    else {
-      const art = c.analysis && arts[c.analysis.proxy], { size, pos } = artSlice(c.start, c.end, c.duration);
-      const layers = art ? [[art[0], `${size} 40px`, `${pos} top`], [art[1], `${size} 20px`, `${pos} bottom`]].filter((l) => l[0]) : [];
-      Object.assign(css, { backgroundImage: layers.map((l) => `url("${convertFileSrc(l[0])}")`).join(','), backgroundSize: layers.map((l) => l[1]).join(','), backgroundPosition: layers.map((l) => l[2]).join(',') });
-    }
-    return <i key={c.id} className="art" style={css} />;
-  }), [cuts, arts, at]);
   // zoom: Ctrl+wheel at the pointer or −/+ at the play head; the bar scrolls sideways and follows the head
   const view = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const zoomRef = useRef(1);
   zoomRef.current = zoom;
+  const [vw, setVw] = useState(0);
+  const pps = (vw * zoom) / (total || 1); // bar px per second
   const scrollTo = useRef<number | null>(null);
   const zoomTo = (nz: number, x?: number) => {
     const el = view.current;
@@ -318,8 +300,42 @@ function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bg
       else if (zoomRef.current > 1 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); el.scrollLeft += e.deltaY; }
     };
     el.addEventListener('wheel', wheel, { passive: false });
-    return () => el.removeEventListener('wheel', wheel);
+    const ro = new ResizeObserver(() => setVw(el.clientWidth));
+    ro.observe(el);
+    return () => { el.removeEventListener('wheel', wheel); ro.disconnect(); };
   }, []);
+  // each video cut's cell: frames at their own aspect, left to right from the cut's start (the last one cropped), over its waveform.
+  // Frames come from the editor track's 14-frame strip; once zoomed in so far that strip would repeat a frame, a denser one
+  // (`frames`, ~2 a second, made once per video and cached) replaces it. One request at a time.
+  const [arts, setArts] = useState<Record<string, { img: string; n: number; ar: number; wave: string }>>({});
+  const asked = useRef(new Set<string>());
+  const chain = useRef(Promise.resolve());
+  const load = (cmd: 'strip' | 'frames', p: string, duration: number) => {
+    if (asked.current.has(cmd + p)) return;
+    asked.current.add(cmd + p);
+    chain.current = chain.current.then(async () => {
+      const [img, x] = await invoke<[string, string | number]>(cmd, { proxy: p, duration });
+      const n = cmd === 'strip' ? THUMBS : (x as number), el = new Image();
+      if (img) { el.src = convertFileSrc(img); await el.decode(); }
+      setArts((m) => (img ? { ...m, [p]: { img, n, ar: el.naturalWidth / n / el.naturalHeight, wave: cmd === 'strip' ? (x as string) : m[p].wave } } : cmd === 'strip' ? { ...m, [p]: { img, n: 0, ar: 0, wave: x as string } } : m));
+    }).catch(() => {});
+  };
+  useEffect(() => { cuts.forEach((c) => c.analysis && load('strip', c.analysis.proxy, c.duration)); }, [cuts]);
+  useEffect(() => {
+    cuts.forEach((c) => { const a = c.analysis && arts[c.analysis.proxy]; if (a?.n && (pps * c.duration) / a.n > 1.5 * FRAME_H * a.ar) load('frames', c.analysis!.proxy, c.duration); });
+  }, [arts, pps]);
+  const cells = useMemo(() => cuts.map((c, k) => {
+    const css: React.CSSProperties = { left: pct(at[k]), width: pct(durs[k]) };
+    if (c.kind === 'photo') return <i key={c.id} className="cell" style={{ ...css, backgroundImage: `url("${convertFileSrc(c.path)}")`, backgroundSize: `auto ${FRAME_H}px`, backgroundRepeat: 'repeat-x' }} />;
+    const a = c.analysis && arts[c.analysis.proxy], tw = FRAME_H * (a?.ar || 16 / 9);
+    if (a?.wave) { const { size, pos } = artSlice(c.start, c.end, c.duration); Object.assign(css, { backgroundImage: `url("${convertFileSrc(a.wave)}")`, backgroundSize: `${size} 20px`, backgroundPosition: `${pos} bottom` }); }
+    const src = a?.img && `url("${convertFileSrc(a.img)}")`;
+    return (
+      <i key={c.id} className="cell" style={css}>
+        {src && tiles(c.start, c.duration, a.n, durs[k] * pps, tw, pps).map((f, j) => <span key={j} style={{ width: tw, backgroundImage: src, backgroundSize: `${a.n * tw}px ${FRAME_H}px`, backgroundPosition: `${-f * tw}px 0` }} />)}
+      </i>
+    );
+  }), [cuts, arts, at, pps]);
   useEffect(() => {
     const el = view.current;
     if (!el || zoom === 1) return;
@@ -349,8 +365,7 @@ function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bg
           <div className={'tl' + (edge >= 0 || grab.current ? ' edge' : '')} style={{ width: `${zoom * 100}%` }} onPointerDown={barDown} onPointerMove={barMove} onPointerUp={(e) => { grab.current = null; setEdge(edgeAt(e)); }} onPointerLeave={() => setEdge(-1)}>
             {cells}
             <i className="cur" style={{ left: pct(at[i]), width: pct(durs[i] ?? 0) }} />
-            <i className="fill" style={{ width: pct(t) }} />
-            {at.slice(1, -1).map((x, k) => <i key={k} className={'tick' + (edge === k + 1 ? ' hot' : '')} style={{ left: pct(x) }} />)}
+            {edge > 0 && edge < at.length - 1 && <i className="tick" style={{ left: pct(at[edge]) }} />}
             <i className="head" style={{ left: pct(t) }} />
           </div>
         </div>

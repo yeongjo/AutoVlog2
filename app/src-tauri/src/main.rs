@@ -65,6 +65,11 @@ async fn strip(proxy: String, duration: f64) -> Result<(String, String), String>
 }
 
 #[tauri::command]
+async fn frames(proxy: String, duration: f64) -> Result<(String, usize), String> {
+    tauri::async_runtime::spawn_blocking(move || analysis::frames(&proxy, duration)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn analyze(app: tauri::AppHandle, path: String, duration: f64, taken_at: String) -> Result<analysis::Analysis, String> {
     let dir = data_dir(&app)?;
     let cache = dir.join("cache");
@@ -401,7 +406,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

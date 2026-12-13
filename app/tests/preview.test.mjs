@@ -119,7 +119,11 @@ test('preview keeps its frame across edits', () => {
 });
 
 test('zoomed bar: cut art slices, pointer-anchored zoom, head stays on screen', async () => {
-  const { artSlice, zoomAt, keepInView } = await import('../src/preview.ts');
+  const { artSlice, tiles, zoomAt, keepInView } = await import('../src/preview.ts');
+  // 2..4 s of a 10 s strip of 10 frames, cell 100 px (50 px/s), 40 px frames: 3 tiles (last cropped) at 2, 2.8, 3.6 s
+  assert.deepEqual(tiles(2, 10, 10, 100, 40, 50), [2, 2, 3]);
+  assert.deepEqual(tiles(9.5, 10, 10, 30, 40, 50), [9]); // narrower than a frame: one, cropped
+  assert.deepEqual(tiles(0, 1, 2, 1000, 40, 50).at(-1), 1); // never past the last frame
   // 2..4 s of a 10 s strip: image 5× the cell, slid 2 cells left = 25% of the 4-cell overhang
   assert.deepEqual(artSlice(2, 4, 10), { size: '500%', pos: '25%' });
   assert.deepEqual(artSlice(6, 10, 10).pos, '100%');

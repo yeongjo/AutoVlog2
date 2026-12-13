@@ -114,12 +114,15 @@ footer .preview svg { width: 14px; height: 14px; }
 .tlw { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; border-radius: 8px; background: var(--card); border: 1px solid var(--line); scrollbar-width: thin; }
 .tl { position: relative; height: 60px; cursor: pointer; touch-action: none; }
 .tl i { position: absolute; top: 0; bottom: 0; pointer-events: none; }
-.tl .art { background-repeat: no-repeat; }
+/* a cut: frames at their own aspect over a waveform, its edges cut 1 px in so cuts sit apart by a 2 px gap */
+.tl .cell { display: flex; overflow: hidden; background-color: var(--line); background-repeat: no-repeat; clip-path: inset(0 1px round 3px); }
+.tl .cell span { flex: none; height: 40px; background-repeat: no-repeat; }
 .pvbar .zoom { display: flex; gap: 2px; }
-.tl .cur { top: auto; height: 3px; z-index: 1; background: var(--acc); }
-.tl .fill { left: 0; background: rgba(47,111,237,.22); }
-.tl .tick { width: 2px; margin-left: -1px; background: var(--card); }
-.tl .head { width: 2px; margin-left: -1px; background: var(--acc); }
+/* the cut playing: an outlined box; the play head: the editor track's red line with a white edge and a knob on top */
+.tl .cur { z-index: 1; border: 2px solid var(--acc); border-radius: 4px; box-shadow: inset 0 0 0 1px #fff; }
+.tl .tick { z-index: 1; width: 3px; margin-left: -1px; background: var(--acc); }
+.tl .head { z-index: 2; width: 2px; margin-left: -1px; background: #e5484d; box-shadow: 0 0 0 1px #fff; }
+.tl .head::before { content: ''; position: absolute; top: 0; left: -4px; width: 10px; height: 7px; border-radius: 0 0 4px 4px; background: #e5484d; }
 .pvbar .clock { color: var(--sub); font-variant-numeric: tabular-nums; }
 .menu { position: fixed; z-index: 10; min-width: 140px; display: flex; flex-direction: column; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,.12); }
 .menu button { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 0; border-radius: 6px; background: none; text-align: left; }
@@ -172,7 +175,6 @@ header .ask { flex: 1; min-width: 120px; padding: 7px 10px; border: 1px solid va
 .txt.pick svg { width: 14px; height: 14px; color: var(--sub); }
 header .tools { margin-left: auto; }
 .tl.edge { cursor: ew-resize; }
-.tl .tick.hot { width: 3px; margin-left: -1px; background: var(--acc); }
 .dots { display: inline-flex; gap: 3px; align-items: center; }
 .dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--acc); animation: dot 1s infinite ease-in-out; }
 .dots i:nth-child(2) { animation-delay: .15s; }

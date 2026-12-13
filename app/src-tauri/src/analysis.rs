@@ -215,24 +215,35 @@ const THUMBS: usize = 14;
 /// Either is "" when it can't be made (e.g. no audio track -> no waveform).
 pub fn strip(proxy: &str, duration: f64) -> (String, String) {
     let p = Path::new(proxy);
-    let make = |out: PathBuf, args: &[&str]| -> String {
-        if !out.exists() {
-            let tmp = out.with_extension(format!("part.{}", out.extension().unwrap().to_string_lossy()));
-            let mut a = vec!["-y", "-v", "error"];
-            a.extend_from_slice(args);
-            a.push(tmp.to_str().unwrap());
-            if ffmpeg(&a).is_err() || std::fs::rename(&tmp, &out).is_err() {
-                return String::new();
-            }
-        }
-        out.to_string_lossy().into_owned()
-    };
     // keyframes only (the proxy has one every 12 frames, enough to fill the strip): decoding every frame is the slow part
     let vf = format!("fps={THUMBS}/{:.3},scale=-2:72,tile={THUMBS}x1,format=yuvj420p", duration.max(0.1));
-    let thumbs = make(p.with_extension("strip.jpg"), &["-skip_frame", "nokey", "-i", proxy, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "4"]);
+    let thumbs = picture(p.with_extension("strip.jpg"), &["-skip_frame", "nokey", "-i", proxy, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "4"]);
     // dynaudnorm: quiet camera audio would otherwise draw as a flat line
-    let wave = make(p.with_extension("wave.png"), &["-i", proxy, "-filter_complex", "aformat=channel_layouts=mono,dynaudnorm,showwavespic=s=1200x80:scale=sqrt:colors=0x55554f", "-frames:v", "1"]);
+    let wave = picture(p.with_extension("wave.png"), &["-i", proxy, "-filter_complex", "aformat=channel_layouts=mono,dynaudnorm,showwavespic=s=1200x80:scale=sqrt:colors=0x55554f", "-frames:v", "1"]);
     (thumbs, wave)
+}
+
+/// Denser strip for a zoomed-in timeline: about 2 frames a second (the proxy's keyframe rate), one row of
+/// `n` frames 60 px tall, made only when asked and cached. Returns (path, n); path "" when it can't be made.
+/// ponytail: 400 frames max keeps the jpeg under its 65535 px width; a video over ~3 min gets sparser frames.
+pub fn frames(proxy: &str, duration: f64) -> (String, usize) {
+    let n = ((duration * 2.0).ceil() as usize).clamp(THUMBS, 400);
+    let vf = format!("fps={n}/{:.3},scale=-2:60,tile={n}x1,format=yuvj420p", duration.max(0.1));
+    (picture(Path::new(proxy).with_extension(format!("frames{n}.jpg")), &["-skip_frame", "nokey", "-i", proxy, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "5"]), n)
+}
+
+/// ffmpeg `args` into `out` unless it is already there (written via a .part file so a crash leaves nothing half made).
+fn picture(out: PathBuf, args: &[&str]) -> String {
+    if !out.exists() {
+        let tmp = out.with_extension(format!("part.{}", out.extension().unwrap().to_string_lossy()));
+        let mut a = vec!["-y", "-v", "error"];
+        a.extend_from_slice(args);
+        a.push(tmp.to_str().unwrap());
+        if ffmpeg(&a).is_err() || std::fs::rename(&tmp, &out).is_err() {
+            return String::new();
+        }
+    }
+    out.to_string_lossy().into_owned()
 }
 
 pub fn cache_key(src: &str) -> String {
@@ -288,5 +299,9 @@ mod tests {
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=3", "-c:v", "libx264", "-g", "12", mute.to_str().unwrap()]).unwrap();
         let (t, w) = strip(mute.to_str().unwrap(), 3.0);
         assert!(!t.is_empty() && w.is_empty(), "{t:?} {w:?}");
+        // zoomed-in frames: 2 a second, at least the strip's count
+        let (f, n) = frames(src.to_str().unwrap(), 6.0);
+        assert_eq!((width(&f), n), (106 * THUMBS as i64, THUMBS), "14 frames of 106x60");
+        assert_eq!(frames(src.to_str().unwrap(), 30.0).1, 60);
     }
 }
