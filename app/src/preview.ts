@@ -72,3 +72,16 @@ export function renderStatus([stage, done, total]: RenderStep, elapsed: number):
   }
   return { label: { join: '잇는 중', mix: '소리 맞추는 중', check: '검사 중' }[stage], frac: { join: 0.9, mix: 0.93, check: 0.97 }[stage], left: null };
 }
+
+// upload-progress (sync.mjs via main.rs) -> the same bar for a YouTube upload: per file, with "영상 2/5" when a day has several.
+// `elapsed` counts from this file's first byte; left = elapsed × bytes to go / bytes sent (null until a second and a byte have passed).
+export type UploadStep = [sent: number, size: number, n: number, of: number];
+export function uploadStatus([sent, size, n, of]: UploadStep, elapsed: number): { label: string; frac: number; mb: string; left: number | null } {
+  const frac = size ? sent / size : 0, MB = 1024 * 1024;
+  return {
+    label: `${of > 1 ? `영상 ${n}/${of} · ` : ''}유튜브 올리는 중 ${Math.floor(frac * 100)}%`,
+    frac,
+    mb: size ? `${Math.round(sent / MB)}/${Math.round(size / MB)}MB` : '',
+    left: sent > 0 && elapsed >= 1 ? (elapsed * (size - sent)) / sent : null,
+  };
+}

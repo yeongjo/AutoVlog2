@@ -202,12 +202,21 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - **렌더 진행 줄**(푸터 위): `컷 12/35 만드는 중` → `잇는 중` → `소리 맞추는 중` → `검사 중`, 진행 막대, 경과 시간·`약 1:02 남음`(컷 단계에서만: 지금까지 컷당 시간 × 남은 컷 + 뒷단계 몫으로 컷 시간 10% 가정), `취소`. Rust `render-progress` 이벤트가 `(단계, 완료, 전체)`로 바뀜. 계산은 `preview.ts` `renderStatus`(검사 `npm test`), 단계 순서는 `render::tests::portrait_photo_fills_frame_and_zooms_smoothly`가 확인.
 - **렌더 취소**: `render_cancel` → `render::CANCEL`. 컷 사이·단계 사이에 확인하고, 가장 느린 컷 영상 인코딩은 `ff::run_watch`로 돌려 바로 죽인다. 잇기·믹스·검사는 한 번 시작하면 끝까지(수 초). 취소하면 진행 줄만 닫히고 출력 파일은 생기지 않는다(앱 데이터 `work/`에 조각이 남지만 다음 렌더가 지움).
 - **끝난 뒤 결과 줄**: `✓ autovlog-….mp4 [영상 열기] [폴더 열기] … [완성본 유튜브 올리기]`. `open_out`은 앱 `out/` 안의 MP4와 `https://youtu.be/<id>`만 연다(그 밖은 "렌더한 파일이 아닙니다").
-- **완성본 유튜브 올리기**: `sync.mjs final <날짜> <파일>` — 원본 백업과 같은 토큰·계정·일부공개(unlisted), 제목 `<날짜 폴더> 브이로그`. 해시가 같은 기록에 영상 id가 있으면 다시 올리지 않고 그 영상을 알려 준다(`· 이미 올림`). 올리는 중엔 결과 줄에 `유튜브에 올리는 중`, 끝나면 `youtu.be/<id> · 일부공개` 버튼(누르면 브라우저). 업로드 진행률(%)은 없다(필요하면 sync.mjs가 줄 단위로 진행을 찍고 Rust가 이벤트로 넘기면 됨).
+- **완성본 유튜브 올리기**: `sync.mjs final <날짜> <파일>` — 원본 백업과 같은 토큰·계정·일부공개(unlisted), 제목 `<날짜 폴더> 브이로그`. 해시가 같은 기록에 영상 id가 있으면 다시 올리지 않고 그 영상을 알려 준다(`· 이미 올림`). 올리는 중엔 결과 줄에 `유튜브에 올리는 중`, 끝나면 `youtu.be/<id> · 일부공개` 버튼(누르면 브라우저). 진행률은 18차에서 추가.
   - 헤더의 기존 `유튜브 업로드`는 `원본 유튜브 백업`으로 이름만 바꿈.
   - `UPSYNC_DRY=1`이면 구글에 보내지 않고 가짜 id로 흐름만 돈다(`UPSYNC_HOME`을 임시 폴더로 같이 쓸 것).
 - **원본 지우기 보호**: `classify`가 `autovlog-*.mp4`를 원본으로 치지 않고(cam에 옮겨 놔도 백업·지우기 안 함), `trashPlan`은 완성본 기록(`final: true`, 이름을 바꿔도 해시로 찾음)과 같은 파일을 남긴다. 검사 `check.mjs`(이제 `npm test`에서도 돈다, `tests/upload.test.mjs`).
 - 실제 앱(창 한 번, 별도 `CARGO_TARGET_DIR` 디버그 exe + 별도 WebView2 데이터 폴더 + CDP + `UPSYNC_DRY=1`·임시 `UPSYNC_HOME`, 오너 앱은 켜 둔 채): 260517 세션 35컷(손떨림 켬) 렌더 → 25초에 `컷 12/35 · 약 1:02 남음`(`docs/screens/render-progress.png`), 완료 1:47.9·디코드 통과·자이로 보정 12컷(`docs/screens/render-done.png`). 올리기(가짜) → `youtu.be/dry… · 일부공개`, 같은 파일 다시 → `already: true`, 제목 `260517 브이로그`. `open_out`/`sync final`에 `C:/Windows/…` 경로를 주면 거부. 다시 렌더 후 8초에 취소 → 진행 줄 닫힘, 오류 없음, ffmpeg 남지 않음, out 파일 안 생김. 시험 렌더 파일과 `work/`는 지웠고 `session.json`·`sessions/`·`taste.json`은 백업으로 되돌림(해시 같음). 실제 유튜브 업로드는 안 함(오너가 버튼으로).
 - `cargo test` 63개 통과(선택 7), `npm test` 8개 통과, `npm run build` 통과.
+
+## 18차 작업 (2026-12-13): 유튜브 업로드 진행률·취소
+
+- **진행 줄**: `완성본 유튜브 올리기`와 `원본 유튜브 백업`이 렌더 진행 줄과 같은 자리·모양으로 `영상 2/3 · 유튜브 올리는 중 57%`, 막대, `200/350MB · 약 0:10 남음`, `취소`를 보인다(`영상 n/m`은 그날 올릴 영상이 둘 이상일 때만). 남은 시간은 지금 파일의 첫 바이트부터 잰 속도. 해시 계산 중(첫 줄 전)엔 0%.
+- **sync.mjs**: 이어받기 업로드를 8MB 조각으로(전 16MB) 보내고 서버가 받을 때마다 `{"progress":[보낸 바이트, 크기, n, m]}` 줄을 찍는다. 마지막 줄이 결과 JSON(그대로). 원본 백업은 해시를 한 번만 계산해 올릴 개수를 먼저 센다. `UPSYNC_DRY=1` + `UPSYNC_YT_UPLOAD=<주소>`면 영상은 그 주소(가짜 서버 `app/tests/fake-youtube.mjs`, 단독 실행 `node tests/fake-youtube.mjs [조각당 ms]`)로 실제 조각 업로드를 한다.
+- **Rust**: `run_sync`가 node 출력을 줄 단위로 읽어 진행 줄은 `upload-progress` 이벤트로, 나머지 마지막 줄은 결과로. `sync_cancel`은 node 프로세스 트리를 죽인다(`ff::kill_pid`); 이미 끝난 영상은 기록에 남고 끊긴 영상은 다음에 처음부터. 취소하면 진행 줄만 닫히고 오류는 안 보인다.
+- 계산은 `preview.ts` `uploadStatus`. 검사: `npm test`의 `upload-progress.test.mjs`(가짜 서버로 `final` 16MB+ 파일 → 진행 0 → 8MB → 16MB → 끝, 같은 날 `videos`는 남은 영상 1/1만), `preview.test.mjs`(34%·120/350MB·남은 시간), `cargo test`의 `sync_progress_lines_stream_and_the_last_line_is_the_result`.
+- 실제 앱(창 한 번, 별도 `CARGO_TARGET_DIR` + 별도 WebView2 데이터 폴더 + CDP, 오너 앱은 켜 둔 채): 임시 cam 폴더 `260517`에 350MB 영상 3개, 가짜 서버(조각당 0.5초). 원본 유튜브 백업 → 4초 6%·24/350MB·약 0:22 → 16초 57% (`docs/screens/upload-progress.png`) → 30초 `영상 2/3` → 취소 → 진행 줄 닫힘, 오류 없음, sync.mjs 프로세스 없음, 기록엔 첫 영상만. 완성본 올리기 진행은 같은 경로라 화면으로는 안 봄(테스트로 확인). `session.json`·`sessions/`·`taste.json` 해시 시험 전과 같음. 실제 유튜브 업로드는 안 함.
+- `cargo test` 64개 통과(선택 7), `npm test` 10개 통과, `npm run build` 통과.
 
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 실제 1회 호출로 편집안·자막 교정 품질 확인.
