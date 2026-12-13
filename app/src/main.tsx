@@ -270,7 +270,7 @@ function FullPreview({ cuts, sel, onCut, onEdit, onMenu, subs, bgm, bgmStart, bg
   };
   const pct = (x: number) => `${(x / (total || 1)) * 100}%`;
   const p = durs[i] ? off / durs[i] : 0;
-  const zoom = i % 2 === 0 ? 1 + 0.05 * p : 1.05 - 0.05 * p; // render.rs: even cuts zoom in, odd out
+  const zoom = 1 + (0.05 / 3) * (i % 2 === 0 ? p : 1 - p); // render.rs PHOTO_ZOOM: even cuts zoom in, odd out
   const next = cuts[i + 1];
   const sub = subs && c ? subtitleAt(c, off) : '';
   return (
@@ -619,15 +619,27 @@ function App() {
       if (e.key === 'Escape') setMenu(null);
       // Delete/Backspace removes the selected cut, unless typing in a field or a panel is open (Backspace = drop a tap while tapping)
       const t = e.target as HTMLElement;
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !tapping && !choosingStart && !tasteOpen && !home && !t.closest('input, textarea, select, [contenteditable="true"]')) {
+      const free = !e.ctrlKey && !e.metaKey && !e.altKey && !tapping && !choosingStart && !tasteOpen && !home && !t.closest('input, textarea, select, [contenteditable="true"]');
+      if ((e.key === 'Delete' || e.key === 'Backspace') && free) {
         e.preventDefault(); setMenu(null); remove(); return;
+      }
+      // Space plays/pauses the visible player (cut editor video or the whole preview), never the focused button
+      if (e.code === 'Space' && free) {
+        e.preventDefault();
+        if (e.repeat) return;
+        const v = document.querySelector<HTMLVideoElement>('video.stage');
+        if (v) v.paused ? void v.play() : v.pause();
+        else document.querySelector<HTMLButtonElement>('.pvbar > button')?.click();
+        return;
       }
       const key = e.key.toLowerCase();
       if (home || !(e.ctrlKey || e.metaKey) || (key !== 'z' && key !== 'y')) return;
       e.preventDefault(); key === 'y' || e.shiftKey ? redo() : undo();
     };
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
+    // a focused button fires its click on Space keyup, so stop that too
+    const up = (e: KeyboardEvent) => { if (e.code === 'Space' && (e.target as HTMLElement).closest('button')) e.preventDefault(); };
+    window.addEventListener('keydown', k); window.addEventListener('keyup', up);
+    return () => { window.removeEventListener('keydown', k); window.removeEventListener('keyup', up); };
   });
 
   // the menu closes on any press outside it (and on scroll / leaving the window)

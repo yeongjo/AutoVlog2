@@ -50,11 +50,12 @@ pub struct Report {
 }
 
 /// Photo cut: the photo sharp in the middle over a blurred, darkened copy that fills 16:9 (no black bars for portrait shots),
-/// with a slow 1.0 <-> 1.05 zoom. The still is built once and upscaled to 4K before `zoompan` so the zoom moves in
+/// with a slow 1.0 <-> 1.0167 zoom (`PHOTO_ZOOM`). The still is built once and upscaled to 4K before `zoompan` so the zoom moves in
 /// half-pixel steps and does not shake.
+const PHOTO_ZOOM: f64 = 0.05 / 3.0; // same as the preview in main.tsx
 fn photo_vf(dur: f64, zoom_in: bool) -> String {
-    let n = (dur * 30.0).round().max(1.0);
-    let z = if zoom_in { format!("1+0.05*on/{n}") } else { format!("1.05-0.05*on/{n}") };
+    let (n, a) = ((dur * 30.0).round().max(1.0), PHOTO_ZOOM);
+    let z = if zoom_in { format!("1+{a}*on/{n}") } else { format!("{}-{a}*on/{n}", 1.0 + a) };
     format!(
         "split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.12,scale=1920:1080[bg];\
          [b]scale=1920:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,scale=3840:2160:flags=lanczos,\
