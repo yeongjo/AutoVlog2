@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, renderStatus, type RenderStep } from './preview';
@@ -17,6 +18,8 @@ type Seg = { start: number; end: number; text: string };
 // caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
 type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
+// a folder edited before, as the start screen lists it (session::Project)
+type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null };
 type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
 const PHOTO_SECS = 2;
@@ -38,20 +41,34 @@ const PRIVACY: Record<string, string> = { unlisted: '일부공개', private: '�
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const name = (p: string) => p.split(/[\\/]/).pop();
+const FOLDER = 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
+const MORE = 'M12 6h.01M12 12h.01M12 18h.01';
+const CARET = 'm6 9 6 6 6-6';
+const when = (ms: number) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 function Icon({ d }: { d: string }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
 }
 
-function PathInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+// Start screen: open a folder (button or drop) or pick up a folder edited before.
+function Home({ projects, hover, error, onOpen, onPick, onMenu }: { projects: Project[]; hover: boolean; error: string; onOpen: (folder: string) => void; onPick: () => void; onMenu: (e: React.MouseEvent, p: Project) => void }) {
   return (
-    <label className="path">
-      <span>{label}</span>
-      <input value={value} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
-      <button className="icon" title="폴더 선택" onClick={async () => { const d = await open({ directory: true }); if (typeof d === 'string') onChange(d); }}>
-        <Icon d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-      </button>
-    </label>
+    <div className="home">
+      <button className={'open' + (hover ? ' hover' : '')} onClick={onPick}><Icon d={FOLDER} />폴더 열기</button>
+      {error && <p className="err">{error}</p>}
+      {projects.length > 0 && <div className="projects">
+        {projects.map((p) => (
+          <button key={p.folder} className={'project' + (p.missing ? ' gone' : '')} title={p.missing ? `원본 폴더가 없습니다: ${p.folder}` : p.folder}
+            onClick={() => onOpen(p.folder)} onContextMenu={(e) => { e.preventDefault(); onMenu(e, p); }}>
+            {p.thumb?.[0] === 'photo' ? <img src={convertFileSrc(p.thumb[1])} loading="lazy" alt="" />
+              : p.thumb ? <video src={convertFileSrc(p.thumb[1]) + `#t=${p.thumb[2]}`} preload="metadata" muted />
+              : <span className="blank" />}
+            <b>{name(p.folder)}</b>
+            <span>{p.cuts}컷 · {clock(p.duration)}<em>{when(p.modified)}</em></span>
+          </button>
+        ))}
+      </div>}
+    </div>
   );
 }
 
@@ -407,15 +424,6 @@ function App() {
   const [choosingStart, setChoosingStart] = useState(false);
   const [beats, setBeats] = useState<Beats | null>(null);
   const [tapping, setTapping] = useState(false);
-  // 자동 편집: load -> (beats ready) snap -> render, each step after the previous state has landed
-  const [pending, setPending] = useState<'' | 'snap' | 'render'>('');
-  useEffect(() => {
-    if (!pending || busy) return;
-    (async () => {
-      if (pending === 'snap') { if (beats?.regular) await snapToBeats(); setPending('render'); }
-      else { setPending(''); await render(); }
-    })();
-  }, [pending, busy]);
   async function setBgm(f: string, start = 0, end: number | null = null) {
     setBgmRaw(f); setBgmStart(f && Number.isFinite(start) ? Math.max(0, Math.round(start * 10) / 10) : 0);
     setBgmEnd(f && end != null && Number.isFinite(end) && end > 0 ? Math.round(end * 10) / 10 : null);
@@ -425,13 +433,13 @@ function App() {
     try { setBeats(await invoke<Beats>('analyze_beats', { music: f })); } catch (e) { setError(String(e)); }
     setBusy('');
   }
-  // cut ends snap to the beats (downbeats preferred); undoable like any edit
-  async function snapToBeats() {
-    if (!beats) return;
+  // cut ends snapped to the beats (downbeats preferred); without regular beats, or when snapping fails, the list as it was
+  async function snapped(list: Cut[]) {
+    if (!beats?.regular) return list;
     try {
-      const r = await invoke<[number, number][]>('beat_snap', { beats, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
-      edit(cuts.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] })));
-    } catch (e) { setError(String(e)); }
+      const r = await invoke<[number, number][]>('beat_snap', { beats, bgmStart, bgmEnd, cuts: list.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
+      return list.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] }));
+    } catch (e) { setError(String(e)); return list; }
   }
   // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
   const past = useRef<Cut[][]>([]);
@@ -439,25 +447,26 @@ function App() {
   const last = useRef({ key: '', at: 0 });
   const cutsRef = useRef<Cut[]>([]);
   cutsRef.current = cuts;
-  // the cut just deleted (its index), shown as a short "삭제됨 [되돌리기]" note; any other edit or undo hides it
-  const [removed, setRemoved] = useState<number | null>(null);
-  useEffect(() => { if (removed == null) return; const t = setTimeout(() => setRemoved(null), 4000); return () => clearTimeout(t); }, [removed]);
-  // right-click menu of a grid card: where it opened and which cut
-  const [menu, setMenu] = useState<{ x: number; y: number; i: number } | null>(null);
+  // a short "삭제됨 [되돌리기]" / "편집안 적용됨 [되돌리기]" note (`sel`: the cut to select after undoing); any other edit or undo hides it
+  const [note, setNote] = useState<{ text: string; sel: number } | null>(null);
+  useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(null), note.sel < 0 ? 8000 : 4000); return () => clearTimeout(t); }, [note]);
+  // the open menu: a grid card's right-click menu (i = the cut), a header menu, or a start screen card's
+  const [menu, setMenu] = useState<{ x: number; y: number; kind: 'cut' | 'load' | 'out' | 'more' | 'project'; i?: number; folder?: string } | null>(null);
+  const menuAt = (e: React.MouseEvent, kind: 'load' | 'out' | 'more') => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMenu(menu?.kind === kind ? null : { x: r.left, y: r.bottom + 4, kind }); };
   const edit = (next: Cut[], key = '') => {
     const now = Date.now();
-    setRemoved(null);
+    setNote(null);
     if (!(key && last.current.key === key && now - last.current.at < 800)) past.current.push(cutsRef.current);
     last.current = { key, at: now };
     future.current = [];
     setCuts(next);
   };
-  const undo = () => { setRemoved(null); const p = past.current.pop(); if (p) { future.current.push(cutsRef.current); last.current.key = ''; setCuts(p); setSel((s) => Math.min(s, p.length - 1)); } };
+  const undo = () => { setNote(null); const p = past.current.pop(); if (p) { future.current.push(cutsRef.current); last.current.key = ''; setCuts(p); setSel((s) => Math.min(s, p.length - 1)); } };
   const redo = () => { const f = future.current.pop(); if (f) { past.current.push(cutsRef.current); last.current.key = ''; setCuts(f); } };
   const move = (d: number, from = sel) => { const j = from + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[from], n[j]] = [n[j], n[from]]; edit(n); setSel(j); };
   const remove = (at = sel) => {
     if (!cuts[at]) return;
-    edit(cuts.filter((_, i) => i !== at)); setSel(selAfterRemove(at, cuts.length)); setRemoved(at);
+    edit(cuts.filter((_, i) => i !== at)); setSel(selAfterRemove(at, cuts.length)); setNote({ text: '삭제됨', sel: at });
     if (cuts.length === 1) setPreviewing(false);
   };
   // a new cut of the same video from the play position (4 s, kept inside the video), right after the current one
@@ -540,11 +549,11 @@ function App() {
       if (e.key === 'Escape') setMenu(null);
       // Delete/Backspace removes the selected cut, unless typing in a field or a panel is open (Backspace = drop a tap while tapping)
       const t = e.target as HTMLElement;
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !tapping && !choosingStart && !tasteOpen &&!t.closest('input, textarea, select, [contenteditable="true"]')) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !tapping && !choosingStart && !tasteOpen && !home && !t.closest('input, textarea, select, [contenteditable="true"]')) {
         e.preventDefault(); setMenu(null); remove(); return;
       }
       const key = e.key.toLowerCase();
-      if (!(e.ctrlKey || e.metaKey) || (key !== 'z' && key !== 'y')) return;
+      if (home || !(e.ctrlKey || e.metaKey) || (key !== 'z' && key !== 'y')) return;
       e.preventDefault(); key === 'y' || e.shiftKey ? redo() : undo();
     };
     window.addEventListener('keydown', k);
@@ -563,12 +572,12 @@ function App() {
 
   // a folder edited before comes back as it was left; `fresh` re-reads and re-analyzes it from scratch
   async function load(f = folder, fresh = false) {
-    setError(''); setReport(null); setResumed(false);
+    setError(''); setReport(null); setPosted(null); setHome(false); setPreviewing(false);
     if (!fresh) {
       const j = await invoke<string | null>('load_session', { folder: f }).catch(() => null);
-      if (j) { await resume(j); setResumed(true); return; }
+      if (j) { await resume(j); return; }
     }
-    setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
+    setFolder(f); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
       const media = await invoke<Media[]>('scan', { folder: f });
       const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(4, m.duration) }));
@@ -606,11 +615,22 @@ function App() {
   };
   const timelineOf = (list: Cut[]) => list.map((c) => ({ sourceId: c.path, start: c.start, dur: c.end - c.start, subtitle: null }));
   // each clip becomes its own cut; the same source may appear several times
-  function apply(clips: Clip[], list = cutsRef.current) {
+  const fromClips = (clips: Clip[], list = cutsRef.current): Cut[] => {
     const byPath = new Map(list.map((c) => [c.path, c]));
-    edit(clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined })));
-    setSel(0); setError('');
-  }
+    return clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined }));
+  };
+  // 로컬 AI: every source once, in shooting order, on its best recommended span (kept off mid-sentence), photos at the default length
+  const localPlan = (list: Cut[]) => {
+    const seen = new Map<string, Cut>();
+    list.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
+    return Promise.all([...seen.values()].sort((a, b) => a.taken_at.localeCompare(b.taken_at)).map(async (c): Promise<Cut> => {
+      const best = c.analysis?.candidates[0];
+      if (c.kind === 'photo') return { ...c, start: 0, end: PHOTO_SECS, caption: undefined };
+      if (!best) return c;
+      const [start, end] = await invoke<[number, number]>('protect', { start: best.start, end: best.end, segs: c.speech ?? [], duration: c.duration });
+      return { ...c, start, end, caption: undefined };
+    }));
+  };
   async function exportEdit() {
     const d = await open({ directory: true });
     if (typeof d !== 'string') return;
@@ -621,7 +641,7 @@ function App() {
   async function importEdit() {
     const f = await open({ filters: [{ name: '편집안', extensions: ['json'] }] });
     if (typeof f !== 'string') return;
-    try { apply(await invoke<Clip[]>('import_edit', { file: f, sources: await sources() })); } catch (e) { setError(String(e)); }
+    try { edit(fromClips(await invoke<Clip[]>('import_edit', { file: f, sources: await sources() }))); setSel(0); setError(''); } catch (e) { setError(String(e)); }
   }
   // 구독 AI (claude / codex / agy CLI already signed in on this PC) writes the edit plan; analysis stays local
   const [engines, setEngines] = useState<[string, string, string[]][]>([]);
@@ -636,13 +656,17 @@ function App() {
   useEffect(() => { invoke<[string, string, string[]][]>('ai_engines').then(setEngines).catch(() => {}); }, []);
   useEffect(() => { const p = listen<string>('ai-progress', (e) => setAiRun((r) => r && { ...r, step: e.payload || r.step })); return () => { p.then((f) => f()); }; }, []);
   useEffect(() => { if (!aiRun && !prog) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [!!aiRun, !!prog]);
-  async function aiEdit() {
+  // 적용: a new edit plan from the analysis already made (no re-analysis, no render), snapped to the beats; one undo step
+  async function applyPlan() {
     const list = cutsRef.current;
     if (!list.length) return;
-    setError(''); setBusy(`${engines.find((e) => e[0] === engine)?.[1] ?? engine} 편집 중`); setAiRun({ at: Date.now(), step: '' });
+    setError(''); setBusy(engine ? `${engines.find((e) => e[0] === engine)?.[1] ?? engine} 편집 중` : '편집안 만드는 중');
+    if (engine) setAiRun({ at: Date.now(), step: '' });
     const target = length || list.reduce((t, c) => t + c.end - c.start, 0);
-    try { apply(await invoke<Clip[]>('ai_edit', { engine, model, sources: await sources(list), timeline: timelineOf(list), brief: { target, request } }), list); }
-    catch (e) { setError(String(e)); }
+    try {
+      const plan = engine ? fromClips(await invoke<Clip[]>('ai_edit', { engine, model, sources: await sources(list), timeline: timelineOf(list), brief: { target, request } }), list) : await localPlan(list);
+      edit(await snapped(plan)); setSel(0); setNote({ text: '편집안 적용됨', sel: -1 });
+    } catch (e) { setError(String(e)); }
     setBusy(''); setAiRun(null);
   }
 
@@ -652,11 +676,26 @@ function App() {
     const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts }) }).catch(() => {}); }, 1000);
     return () => clearTimeout(t);
   }, [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab]);
-  const [resumed, setResumed] = useState(false);
-  async function restore() {
-    const j = await invoke<string | null>('load_session');
-    if (!j) { setError('저장된 편집이 없습니다'); return; }
-    await resume(j);
+  // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
+  const [home, setHome] = useState(true);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [hover, setHover] = useState(false);
+  useEffect(() => { if (home) invoke<Project[]>('recent_projects').then(setProjects).catch((e) => setError(String(e))); }, [home]);
+  const openRef = useRef((_: string) => {});
+  openRef.current = (f: string) => { if (!busy) void load(f); };
+  useEffect(() => {
+    const p = getCurrentWebview().onDragDropEvent((e) => {
+      const t = e.payload.type;
+      setHover(t === 'enter' || t === 'over');
+      // a dropped file opens the folder it is in
+      if (t === 'drop' && e.payload.paths[0]) openRef.current(e.payload.paths[0].replace(/[\\/][^\\/]+\.\w{2,5}$/, ''));
+    });
+    return () => { p.then((f) => f()); };
+  }, []);
+  async function pickFolder() { const d = await open({ directory: true }); if (typeof d === 'string') await load(d); }
+  async function openProject(p: Project) {
+    if (p.missing) { setError(`원본 폴더가 없습니다: ${p.folder}`); return; }
+    await load(p.folder);
   }
   async function resume(j: string) {
     const d = JSON.parse(j);
@@ -669,8 +708,7 @@ function App() {
     await setBgm(d.bgm ?? '', d.bgmStart ?? 0, d.bgmEnd ?? null);
   }
 
-  async function auto(f = folder) { await load(f, true); if (engine) await aiEdit(); else setPending('snap'); }
-  if (import.meta.env.DEV) (window as any).__av = { invoke, restore, load, setStab, setFolder, setEngine, setModel, setRequest, setLength, aiEdit, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  if (import.meta.env.DEV) (window as any).__av = { invoke, load, setHome, setStab, setFolder, setEngine, setModel, setRequest, setLength, applyPlan, render, setBgm, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
     setError(''); setReport(null); setPosted(null); setProg(['cut', 0, cuts.length]); setRenderAt(Date.now()); setBusy('렌더 중');
@@ -686,54 +724,52 @@ function App() {
 
   return (
     <div className="app">
+      {home ? <Home projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
+        onMenu={(e, p) => setMenu({ x: e.clientX, y: e.clientY, kind: 'project', folder: p.folder })} /> : <>
       <header>
-        <PathInput label="폴더" value={folder} onChange={setFolder} />
-        <button className="go" disabled={!!busy || !folder} onClick={() => load()}>불러오기</button>
-        {engines.length > 0 && <select className="engine" title="편집안을 만들 AI" value={engine} disabled={!!busy} onChange={(e) => setEngine(e.target.value)}>
-          <option value="">로컬 AI</option>
-          {engines.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select>}
-        <button className="go" disabled={!!busy || !folder} onClick={() => auto()}>자동 편집</button>
-        <span className="status">{busy}</span>
-        {day && <span className="tools">
-          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('photos')}>구글포토 올리기</button>
-          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('videos')}>원본 유튜브 백업</button>
-          <button className="txt danger" disabled={!!busy || !day} onClick={() => runSync('cleanup')}>원본 지우기</button>
-        </span>}
-        <span className="tools">
-          <button className="icon" title="저장된 편집 이어서 하기" disabled={!!busy} onClick={() => restore().catch((e) => setError(String(e)))}><Icon d="M3 12a9 9 0 1 0 3-6.7M3 3v6h6M12 7v5l3 2" /></button>
-          <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
-          <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
-          <button className="icon" title="앞으로" disabled={sel < 1} onClick={() => move(-1)}><Icon d="m15 18-6-6 6-6" /></button>
-          <button className="icon" title="뒤로" disabled={sel >= cuts.length - 1} onClick={() => move(1)}><Icon d="m9 18 6-6-6-6" /></button>
-          <button className={'icon' + (tasteOpen ? ' on' : '')} title="취향 학습" onClick={() => setTasteOpen((o) => !o)}><Icon d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z" /></button>
-          <button className="icon" title="편집안 내보내기 (Codex/Claude)" disabled={!cuts.length} onClick={exportEdit}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" /></button>
-          <button className="icon" title="편집안 불러오기" disabled={!cuts.length} onClick={importEdit}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" /></button>
-          <button className="icon" title="삭제" disabled={!cuts.length} onClick={() => remove()}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></button>
+        <button className="icon" title="처음 화면" disabled={!!busy} onClick={() => setHome(true)}><Icon d="M3 11 12 4l9 7M5 10v10h5v-6h4v6h5V10" /></button>
+        {/* ① 불러오기 · ② AI 편집 · ③ 렌더·업로드 */}
+        <span className="grp"><i>1</i>
+          <button className="txt pick" title={folder} disabled={!!busy} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'load')}>{day || '폴더'}<Icon d={CARET} /></button>
         </span>
-      </header>
-      {engine && (aiRun
-        ? <div className="aibar run">
-            <span className="spin" />
-            <b>{fmt((Date.now() - aiRun.at) / 1000).slice(0, -2)}</b>
-            <span className="step">{aiRun.step || '준비 중'}</span>
-            <button className="txt danger" onClick={() => invoke('ai_cancel')}>취소</button>
-          </div>
-        : <div className="aibar">
-            <input className="ask" value={request} onChange={(e) => setRequest(e.target.value)} placeholder="요청 (예: 잔잔하게, 바다 장면 위주)" spellCheck={false} disabled={!!busy} />
-            <select title="목표 길이" value={length} disabled={!!busy} onChange={(e) => setLength(+e.target.value)}>
-              {LENGTHS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
+        <span className="grp grow"><i>2</i>
+          <select title="편집안을 만들 AI" value={engine} disabled={!!busy} onChange={(e) => setEngine(e.target.value)}>
+            <option value="">로컬 AI</option>
+            {engines.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+          {engine && <>
             <select title="모델" value={model} disabled={!!busy} onChange={(e) => setModel(e.target.value)}>
               <option value="">기본 모델</option>
               {engines.find((e) => e[0] === engine)?.[2].map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
-          </div>)}
+            <select title="목표 길이" value={length} disabled={!!busy} onChange={(e) => setLength(+e.target.value)}>
+              {LENGTHS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+            <input className="ask" value={request} onChange={(e) => setRequest(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !busy) void applyPlan(); }} placeholder="요청 (예: 잔잔하게, 바다 장면 위주)" spellCheck={false} disabled={!!busy} />
+          </>}
+          <button className="go" title={engine ? '이 요청으로 편집안 만들기 (렌더는 하지 않음)' : '분석 추천 구간으로 편집안 다시 만들기'} disabled={!!busy || !cuts.length} onClick={applyPlan}>적용</button>
+        </span>
+        <span className="grp"><i>3</i>
+          <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
+          <button className="txt pick" disabled={!!busy || !day} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'out')}>내보내기/정리<Icon d={CARET} /></button>
+        </span>
+        <span className="tools">
+          <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
+          <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
+          <button className={'icon' + (tasteOpen ? ' on' : '')} title="더 보기" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'more')}><Icon d={MORE} /></button>
+        </span>
+      </header>
+      {aiRun && <div className="aibar run">
+        <span className="spin" />
+        <b>{fmt((Date.now() - aiRun.at) / 1000).slice(0, -2)}</b>
+        <span className="step">{aiRun.step || '준비 중'}</span>
+        <button className="txt danger" onClick={() => invoke('ai_cancel')}>취소</button>
+      </div>}
       <main>
         <section className={'strip' + (drag ? ' dragging' : '')} ref={stripRef}>
           {cuts.map((c, i) => (
             <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '') + (drag?.from === i ? ' lift' : '')} onClick={() => { if (!clickBlocked.current) setSel(i); }}
-              onPointerDown={(e) => { if (e.button === 0) press.current = { i, x: e.clientX, y: e.clientY }; }} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, i }); }}>
+              onPointerDown={(e) => { if (e.button === 0) press.current = { i, x: e.clientX, y: e.clientY }; }} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, kind: 'cut', i }); }}>
               {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" draggable={false} /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
                 <span className="len"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><path d={PLAY} /></svg>{(c.end - c.start).toFixed(1)}초</span>
                 {/* where in the whole video this cut comes from; other cuts of the same video in a faint tone */}
@@ -775,18 +811,18 @@ function App() {
       )}
       <footer>
         <span className="total">{cuts.length ? `${cuts.length}컷 · ${fmt(total)}` : ''}</span>
+        {busy && <span className="status">{busy}</span>}
         {report && (
           <span className="report">
             {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}{report.stabilized ? ` · 보정 ${report.stabilized}컷${report.gyroflow ? ` (자이로 ${report.gyroflow})` : ''}` : ''}
           </span>
         )}
-        {removed != null && <span className="resumed">삭제됨<button className="txt" onClick={() => { const at = removed; undo(); setSel(at); }}>되돌리기</button></span>}
-        {resumed && !busy && <span className="resumed">이전 편집 기록을 불러왔어요<button className="txt" onClick={() => load(folder, true)}>처음부터 다시</button></span>}
+        {note && <span className="resumed">{note.text}<button className="txt" onClick={() => { const at = note.sel; undo(); if (at >= 0) setSel(at); }}>되돌리기</button></span>}
         {error && <span className="err">{error}</span>}
         {beats && <span className="bpm" title={beats.regular ? '' : '박이 불규칙해 맞춤 꺼짐'}>{beats.bpm.toFixed(0)}{beats.manual ? '·수동' : ''}{beats.regular ? '' : ' !'}</span>}
         {bgm && <button className="txt" disabled={!!busy} onClick={() => { setTapping(false); setChoosingStart(true); }}>{bgmEnd == null ? `BGM 시작 ${fmt(bgmStart)}` : `BGM 끝 ${fmt(bgmEnd)}`}</button>}
         {bgm && <button className="icon" title="직접 박자 넣기" disabled={!!busy} onClick={() => { setChoosingStart(false); setTapping(true); }}><Icon d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v4l3 2" /></button>}
-        <button className="icon" title="박자에 컷 맞추기" disabled={!!busy || !beats?.regular || !cuts.length} onClick={snapToBeats}><Icon d="M3 12h4l3-8 4 16 3-8h4" /></button>
+        <button className="icon" title="박자에 컷 맞추기" disabled={!!busy || !beats?.regular || !cuts.length} onClick={async () => edit(await snapped(cuts))}><Icon d="M3 12h4l3-8 4 16 3-8h4" /></button>
         <button className={'icon' + (bgm ? ' on' : '')} title={bgm ? `BGM: ${name(bgm)} (다시 누르면 해제)` : 'BGM 선택'} disabled={!!busy} onClick={async () => {
           if (bgm) return setBgm('');
           const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
@@ -795,16 +831,34 @@ function App() {
         <label className="check" title="흔들린 컷만 보정합니다 (자이로가 있으면 Gyroflow, 없으면 vidstab)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
         <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
         <button className={'txt preview' + (previewing ? ' on' : '')} disabled={!cuts.length} onClick={() => { if (!previewing) setSel(0); setPreviewing(!previewing); }}><Icon d={PLAY} />전체 미리보기</button>
-        <button className="go render" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
       </footer>
+      </>}
       {menu && (
         // placed at the pointer, then pulled back inside the window if it would spill over an edge
         <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}
           ref={(el) => { if (el) { const r = el.getBoundingClientRect(); el.style.left = `${Math.max(4, Math.min(menu.x, innerWidth - r.width - 4))}px`; el.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - r.height - 4))}px`; } }}>
-          <button role="menuitem" disabled={menu.i < 1} onClick={() => { move(-1, menu.i); setMenu(null); }}><Icon d="m15 18-6-6 6-6" />앞으로</button>
-          <button role="menuitem" disabled={menu.i >= cuts.length - 1} onClick={() => { move(1, menu.i); setMenu(null); }}><Icon d="m9 18 6-6-6-6" />뒤로</button>
-          <hr />
-          <button role="menuitem" className="danger" onClick={() => { remove(menu.i); setMenu(null); }}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />삭제<kbd>Del</kbd></button>
+          {menu.kind === 'cut' && <>
+            <button role="menuitem" disabled={menu.i! < 1} onClick={() => { move(-1, menu.i); setMenu(null); }}><Icon d="m15 18-6-6 6-6" />앞으로</button>
+            <button role="menuitem" disabled={menu.i! >= cuts.length - 1} onClick={() => { move(1, menu.i); setMenu(null); }}><Icon d="m9 18 6-6-6-6" />뒤로</button>
+            <hr />
+            <button role="menuitem" className="danger" onClick={() => { remove(menu.i); setMenu(null); }}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />삭제<kbd>Del</kbd></button>
+          </>}
+          {menu.kind === 'load' && <>
+            <button role="menuitem" onClick={() => { setMenu(null); void pickFolder(); }}><Icon d={FOLDER} />다른 폴더 열기</button>
+            <button role="menuitem" disabled={!folder} onClick={() => { setMenu(null); void load(folder, true); }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" />처음부터 다시 분석</button>
+          </>}
+          {menu.kind === 'out' && <>
+            <button role="menuitem" onClick={() => { setMenu(null); void runSync('photos'); }}>구글포토 올리기</button>
+            <button role="menuitem" onClick={() => { setMenu(null); void runSync('videos'); }}>원본 유튜브 백업</button>
+            <hr />
+            <button role="menuitem" className="danger" onClick={() => { setMenu(null); void runSync('cleanup'); }}>원본 지우기</button>
+          </>}
+          {menu.kind === 'more' && <>
+            <button role="menuitem" onClick={() => { setMenu(null); setTasteOpen((o) => !o); }}><Icon d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.3l7.8-7.8 1-1.1a5.5 5.5 0 0 0 0-7.8z" />취향 학습</button>
+            <button role="menuitem" disabled={!cuts.length} onClick={() => { setMenu(null); void exportEdit(); }}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" />편집안 내보내기</button>
+            <button role="menuitem" disabled={!cuts.length} onClick={() => { setMenu(null); void importEdit(); }}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" />편집안 불러오기</button>
+          </>}
+          {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); invoke('forget_project', { folder: f }).then(() => setProjects((l) => l.filter((p) => p.folder !== f))).catch((e) => setError(String(e))); }}><Icon d="M6 6l12 12M18 6 6 18" />목록에서 빼기</button>}
         </div>
       )}
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}

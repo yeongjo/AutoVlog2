@@ -45,6 +45,65 @@ pub fn load(dir: &Path, folder: Option<&str>) -> Option<String> {
     (!cuts.is_empty()).then(|| v.to_string())
 }
 
+/// One card of the start screen.
+#[derive(serde::Serialize, Debug)]
+pub struct Project {
+    pub folder: String,
+    pub cuts: usize,
+    pub duration: f64,
+    /// last save, ms since the epoch
+    pub modified: u64,
+    /// the source folder is gone
+    pub missing: bool,
+    /// the first cut: (photo | video, file to show, second to show for a video's proxy)
+    pub thumb: Option<(String, String, f64)>,
+}
+
+/// Every folder edited before, newest save first: the per-folder files, plus `session.json` when its folder has none
+/// (sessions saved before per-folder files).
+pub fn recent(dir: &Path) -> Vec<Project> {
+    let files = std::fs::read_dir(dir.join("sessions")).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json")).chain([dir.join("session.json")]);
+    let mut out: Vec<Project> = Vec::new();
+    for file in files {
+        let Some(v) = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { continue };
+        let Some(folder) = v["folder"].as_str().filter(|f| !f.trim().is_empty()) else { continue };
+        if out.iter().any(|p| norm(&p.folder) == norm(folder)) {
+            continue;
+        }
+        let cuts = v["cuts"].as_array().cloned().unwrap_or_default();
+        let thumb = cuts.first().and_then(|c| match (c["kind"].as_str(), c["analysis"]["proxy"].as_str()) {
+            (Some("video"), Some(proxy)) => Some(("video".into(), proxy.into(), c["start"].as_f64().unwrap_or(0.0))),
+            (Some("photo"), _) => Some(("photo".into(), c["path"].as_str()?.into(), 0.0)),
+            _ => None,
+        });
+        let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+        out.push(Project {
+            folder: folder.into(),
+            duration: cuts.iter().map(|c| c["end"].as_f64().unwrap_or(0.0) - c["start"].as_f64().unwrap_or(0.0)).sum(),
+            cuts: cuts.len(),
+            modified,
+            missing: !Path::new(folder).is_dir(),
+            thumb,
+        });
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
+/// Takes a folder off the start screen: deletes only its saved edit (and `session.json` when that is the same folder).
+pub fn forget(dir: &Path, folder: &str) -> Result<(), String> {
+    for file in [folder_file(dir, folder), dir.join("session.json")] {
+        let same = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .is_some_and(|v| v["folder"].as_str().is_some_and(|g| norm(g) == norm(folder)));
+        if same {
+            std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +150,29 @@ mod tests {
         // a session saved before per-folder files is still found for its own folder
         std::fs::remove_dir_all(d.join("sessions")).unwrap();
         assert!(load(&d, Some(b.to_str().unwrap())).is_some() && load(&d, Some(a.to_str().unwrap())).is_none());
+    }
+
+    #[test]
+    fn recent_lists_newest_first_and_marks_gone_folders() {
+        let d = std::env::temp_dir().join("autovlog_session_recent_test");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, gone) = (d.join("260725"), d.join("260101"));
+        std::fs::create_dir_all(&a).unwrap();
+        let doc = |f: &Path, kind: &str| serde_json::json!({ "folder": f, "cuts": [
+            { "kind": kind, "path": f.join("c"), "start": 2.0, "end": 6.0, "analysis": { "proxy": "p.mp4" } },
+            { "kind": "photo", "path": f.join("d.jpg"), "start": 0.0, "end": 2.5 }] }).to_string();
+        save(&d, &doc(&gone, "photo")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        save(&d, &doc(&a, "video")).unwrap(); // session.json is now A too: listed once
+        let r = recent(&d);
+        assert_eq!(r.iter().map(|p| (Path::new(&p.folder).file_name().unwrap().to_str().unwrap(), p.missing)).collect::<Vec<_>>(), [("260725", false), ("260101", true)]);
+        assert_eq!((r[0].cuts, r[0].duration), (2, 6.5));
+        assert_eq!(r[0].thumb, Some(("video".into(), "p.mp4".into(), 2.0)));
+        assert_eq!(r[1].thumb.as_ref().unwrap().0, "photo");
+        // forgetting A removes its file and the latest session (also A), not the folder itself
+        forget(&d, a.to_str().unwrap()).unwrap();
+        assert_eq!(recent(&d).len(), 1);
+        assert!(a.is_dir() && !d.join("session.json").exists());
     }
 }

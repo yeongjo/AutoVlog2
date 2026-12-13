@@ -298,6 +298,25 @@ fn load_session(app: tauri::AppHandle, folder: Option<String>) -> Option<String>
     session::load(&data_dir(&app).ok()?, folder.as_deref())
 }
 
+/// Folders edited before, newest first, for the start screen; their thumbnails become loadable.
+#[tauri::command]
+fn recent_projects(app: tauri::AppHandle) -> Result<Vec<session::Project>, String> {
+    let dir = data_dir(&app)?;
+    let list = session::recent(&dir);
+    let scope = app.asset_protocol_scope();
+    scope.allow_directory(dir.join("cache"), true).map_err(|e| e.to_string())?;
+    for t in list.iter().filter_map(|p| p.thumb.as_ref()).filter(|t| t.0 == "photo") {
+        scope.allow_file(&t.1).map_err(|e| e.to_string())?;
+    }
+    Ok(list)
+}
+
+/// Drops a folder from the start screen (its saved edit only; the source files stay).
+#[tauri::command]
+fn forget_project(app: tauri::AppHandle, folder: String) -> Result<(), String> {
+    session::forget(&data_dir(&app)?, &folder)
+}
+
 /// Beats/downbeats of a music file (beat_this sidecar, cached).
 #[tauri::command]
 async fn analyze_beats(app: tauri::AppHandle, music: String) -> Result<beat::Beats, String> {
@@ -355,7 +374,7 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, render_cancel, open_out, save_session, load_session])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
