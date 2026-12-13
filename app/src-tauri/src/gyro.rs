@@ -41,16 +41,16 @@ pub fn has_gyro(video: &str, work: &Path) -> bool {
     ok && text.and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok()).is_some_and(|v| v.iter().any(moving))
 }
 
-/// Turns Gyroflow's default project for `video` into one that renders only [start, start+dur+pad) as a 1080p-class
+/// Turns Gyroflow's default project for `video` into one that renders only [start, start+dur+pad) as an at-most-4K
 /// H.264 file in `out_dir`, without audio (the cut's sound comes from the original) and with dynamic zoom to hide borders.
 pub fn edit_project(p: &mut Value, start: f64, dur: f64, out_dir: &Path, out_name: &str) {
     // whole milliseconds: Gyroflow reads these as integers and panics on 3000.0
     p["trim_ranges_ms"] = json!([[(start * 1000.0).round() as i64, ((start + dur + PAD) * 1000.0).round() as i64]]);
     let (w, h) = (p["video_info"]["width"].as_f64().unwrap_or(1920.0), p["video_info"]["height"].as_f64().unwrap_or(1080.0));
-    let k = (1920.0 / w.max(h)).min(1.0);
+    let k = (3840.0 / w.max(h)).min(1.0); // 4K stays 4K for a 4K render
     let even = |x: f64| ((x * k / 2.0).round() * 2.0).max(2.0);
     p["output"]["codec"] = json!("H.264/AVC");
-    p["output"]["bitrate"] = json!(25);
+    p["output"]["bitrate"] = json!(80); // intermediate file, re-encoded by the render
     p["output"]["use_gpu"] = json!(true);
     p["output"]["audio"] = json!(false);
     p["output"]["output_folder"] = json!(url(out_dir));
@@ -96,11 +96,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_renders_only_the_cut_at_most_1080p_without_audio() {
-        let mut p = json!({ "video_info": { "width": 3840, "height": 2160 }, "output": { "codec": "H.265/HEVC", "audio": true }, "stabilization": {}, "trim_ranges_ms": [] });
+    fn project_renders_only_the_cut_at_most_4k_without_audio() {
+        let mut p = json!({ "video_info": { "width": 5760, "height": 3240 }, "output": { "codec": "H.265/HEVC", "audio": true }, "stabilization": {}, "trim_ranges_ms": [] });
         edit_project(&mut p, 3.0, 2.0, Path::new("C:\\w\\x"), "a.gf.mp4");
         assert_eq!(p["trim_ranges_ms"], json!([[3000, 5250]]));
-        assert_eq!((p["output"]["output_width"].as_i64(), p["output"]["output_height"].as_i64()), (Some(1920), Some(1080)));
+        assert_eq!((p["output"]["output_width"].as_i64(), p["output"]["output_height"].as_i64()), (Some(3840), Some(2160)));
         assert_eq!((p["output"]["codec"].as_str(), p["output"]["audio"].as_bool()), (Some("H.264/AVC"), Some(false)));
         assert_eq!(p["output"]["output_folder"], "file:///C:/w/x");
         // small sources are not upscaled

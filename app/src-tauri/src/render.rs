@@ -50,20 +50,33 @@ pub struct Report {
 }
 
 /// Photo cut: the photo sharp in the middle over a blurred, darkened copy that fills 16:9 (no black bars for portrait shots),
-/// with a slow 1.0 <-> 1.0167 zoom (`PHOTO_ZOOM`). The still is built once and upscaled to 4K before `zoompan` so the zoom moves in
-/// half-pixel steps and does not shake.
+/// with a slow 1.0 <-> 1.0167 zoom (`PHOTO_ZOOM`). The still is built once, repeated, and zoomed by `perspective` per frame:
+/// it samples at subpixel positions, where `zoompan` rounds its crop to whole pixels and the picture shakes.
 const PHOTO_ZOOM: f64 = 0.05 / 3.0; // same as the preview in main.tsx
-fn photo_vf(dur: f64, zoom_in: bool) -> String {
+fn photo_vf((w, h): (u32, u32), dur: f64, zoom_in: bool) -> String {
     let (n, a) = ((dur * 30.0).round().max(1.0), PHOTO_ZOOM);
     let z = if zoom_in { format!("1+{a}*on/{n}") } else { format!("{}-{a}*on/{n}", 1.0 + a) };
+    // source rectangle W/z x H/z around the center, sent to the output corners
+    let (l, r, t, b) = (format!("W/2-W/2/({z})"), format!("W/2+W/2/({z})"), format!("H/2-H/2/({z})"), format!("H/2+H/2/({z})"));
     format!(
-        "split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.12,scale=1920:1080[bg];\
-         [b]scale=1920:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,scale=3840:2160:flags=lanczos,\
-         zoompan=z='{z}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s=1920x1080:fps=30,setsar=1,format=yuv420p"
+        "split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.12,scale={w}:{h}[bg];\
+         [b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,loop=loop={}:size=1,setpts=N/30/TB,\
+         perspective=x0='{l}':y0='{t}':x1='{r}':y1='{t}':x2='{l}':y2='{b}':x3='{r}':y3='{b}':interpolation=cubic:eval=frame,setsar=1,format=yuv420p",
+        n - 1.0
     )
 }
 
-const VF: &str = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p";
+fn vf((w, h): (u32, u32)) -> String {
+    format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p")
+}
+
+/// 4K (3840x2160) when any source is 4K or larger (short side >= 2160), else 1080p. YouTube serves 4K only for 4K uploads.
+pub fn out_size(cuts: &[Cut]) -> (u32, u32) {
+    let big = |c: &Cut| ffprobe_json(&["-select_streams", "v:0", "-show_entries", "stream=width,height", &c.path]).ok()
+        .and_then(|j| Some(j["streams"][0]["width"].as_u64()?.min(j["streams"][0]["height"].as_u64()?)))
+        .is_some_and(|s| s >= 2160);
+    if cuts.iter().any(big) { (3840, 2160) } else { (1920, 1080) }
+}
 
 /// Drone and screen-capture clips often have no audio track; their cuts get silence instead of failing the render.
 fn has_audio_stream(path: &str) -> bool {
@@ -87,14 +100,14 @@ fn quantize_cuts(cuts: &[Cut]) -> Vec<Cut> {
 }
 
 /// Video-only segment for one cut (audio is cut separately as exact PCM, see `audio_args`).
-pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>, stab: Option<&str>, zoom_in: bool) -> Vec<String> {
+pub fn cut_args(c: &Cut, size: (u32, u32), out: &str, srt: Option<&str>, stab: Option<&str>, zoom_in: bool) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
     if c.kind == "photo" {
-        put(&["-i", &c.path, "-vf", &photo_vf(c.dur, zoom_in)]);
+        put(&["-framerate", "30", "-i", &c.path, "-vf", &photo_vf(size, c.dur, zoom_in)]);
     } else {
-        let base = stab.map_or(VF.to_string(), |t| format!("{VF},{t}"));
+        let base = stab.map_or(vf(size), |t| format!("{},{t}", vf(size)));
         let vf = match srt {
             // ffmpeg filter escaping: forward slashes, and the drive colon needs a backslash
             Some(p) => format!("{base},subtitles='{}':force_style='FontName=Malgun Gothic,FontSize=14,Outline=2'", p.replace('\\', "/").replace(':', "\\:")),
@@ -102,16 +115,17 @@ pub fn cut_args(c: &Cut, out: &str, srt: Option<&str>, stab: Option<&str>, zoom_
         };
         put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf]);
     }
-    put(&["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-t", &d, out]);
+    // crf 18: 4K video cuts come out around 30-60 Mbps, YouTube's recommended range for 4K30
+    put(&["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-t", &d, out]);
     a
 }
 
 /// Hand-shake removal for one video cut, ported from the Flutter app's vidstab path (smoothing 0.5 -> 50 frames, optimal zoom).
-/// Pass 1 runs on the same frames pass 2 will see (the cut's range after `VF`), so the transforms line up. None when detection fails.
-fn stabilize_filter(c: &Cut, work: &Path, i: usize) -> Option<String> {
+/// Pass 1 runs on the same frames pass 2 will see (the cut's range after `vf`), so the transforms line up. None when detection fails.
+fn stabilize_filter(c: &Cut, size: (u32, u32), work: &Path, i: usize) -> Option<String> {
     let trf = work.join(format!("seg{i:03}.trf")).to_string_lossy().replace('\\', "/").replace(':', "\\:");
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
-    let vf = format!("{VF},vidstabdetect=shakiness=10:accuracy=15:result='{trf}'");
+    let vf = format!("{},vidstabdetect=shakiness=10:accuracy=15:result='{trf}'", vf(size));
     ffmpeg(&["-y", "-v", "error", "-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf, "-an", "-f", "null", "-"]).ok()?;
     Some(format!("vidstabtransform=input='{trf}':smoothing=50:optzoom=2,unsharp=5:5:0.8:3:3:0.4"))
 }
@@ -155,6 +169,7 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let cuts = quantize_cuts(cuts);
     let cuts = &cuts[..];
+    let size = out_size(cuts);
     let (mut list, mut alist) = (String::new(), String::new());
     let (mut stabilized, mut gyroflow) = (0, 0);
     let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
@@ -175,12 +190,12 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
         // only shaky cuts are stabilized: Gyroflow when the source has gyro data (falls back to vidstab if it fails)
         let shaky = c.stabilize && c.kind == "video" && c.shake >= crate::shake::THRESHOLD;
         let gf = (shaky && c.gyro).then(|| crate::gyro::stabilize(&c.path, c.start, c.dur, work, &format!("gf{i:03}"))).and_then(Result::ok);
-        let stab = (shaky && gf.is_none()).then(|| stabilize_filter(c, work, i)).flatten();
+        let stab = (shaky && gf.is_none()).then(|| stabilize_filter(c, size, work, i)).flatten();
         stabilized += (gf.is_some() || stab.is_some()) as usize;
         gyroflow += gf.is_some() as usize;
         // the Gyroflow file holds just this cut, starting at its time 0; sound still comes from the original
         let vcut = gf.as_ref().map_or_else(|| c.clone(), |f| Cut { path: f.to_string_lossy().into_owned(), start: 0.0, ..c.clone() });
-        let args = cut_args(&vcut, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref(), i % 2 == 0);
+        let args = cut_args(&vcut, size, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref(), i % 2 == 0);
         // the slow step (4K decode, stabilization): killed at once on cancel
         crate::ff::run_watch(None, "ffmpeg", &args.iter().map(String::as_str).collect::<Vec<_>>(), 3600, |_| go_on().is_ok())
             .map_err(|e| if e.contains("취소") { CANCELLED.into() } else { e })?;
@@ -427,9 +442,33 @@ mod tests {
         let d: Vec<f64> = log.lines().filter_map(|l| l.split("YAVG=").nth(1)?.trim().parse().ok()).collect();
         let within: Vec<f64> = d[1..58].to_vec(); // inside cut 1, away from the cut boundary
         let mean = within.iter().sum::<f64>() / within.len() as f64;
-        assert!(within.iter().all(|&x| x > 0.0 && x < mean * 3.0), "uneven zoom steps: {within:?}");
-        let edge = |n| luma(&out, n, "1920:40:0:0"); // top band: changes as the picture is magnified
-        assert!((edge(0) - edge(59)).abs() > 0.3 || (luma(&out, 0, "200:200:860:440") - luma(&out, 59, "200:200:860:440")).abs() > 0.3, "no zoom");
+        // even steps: integer-pixel zoom (old zoompan) alternates small and large steps, cv 0.40 here; subpixel 0.14 (encoder noise)
+        let sd = (within.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / within.len() as f64).sqrt();
+        assert!(mean > 0.0 && sd / mean < 0.25, "uneven zoom steps (cv {}): {within:?}", sd / mean);
+        // first vs last frame of cut 1 differ: the picture was magnified (2.35 here, encoder noise ~0.1)
+        let (log, _) = ffmpeg(&["-v", "error", "-i", out.to_str().unwrap(), "-vf", "select='eq(n\\,0)+eq(n\\,59)',tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
+        let moved: f64 = log.split("YAVG=").nth(1).unwrap().trim().parse().unwrap();
+        assert!(moved > 1.0, "no zoom: {moved}");
+    }
+
+    /// A 4K source renders at 3840x2160; anything smaller stays 1080p.
+    #[test]
+    fn output_is_4k_only_for_4k_sources() {
+        let dir = std::env::temp_dir().join("autovlog_4k_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let size = |w: u32, h: u32| {
+            let img = dir.join(format!("{w}x{h}.png"));
+            ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=size={w}x{h}"), "-frames:v", "1", img.to_str().unwrap()]).unwrap();
+            let c = Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: 0.5, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
+            let out = dir.join(format!("{w}x{h}.mp4"));
+            render(&[c], None, &out, &dir.join("work"), |_, _, _| {}).unwrap();
+            let j = ffprobe_json(&["-select_streams", "v", "-show_entries", "stream=width,height", out.to_str().unwrap()]).unwrap();
+            (j["streams"][0]["width"].as_u64().unwrap(), j["streams"][0]["height"].as_u64().unwrap())
+        };
+        assert_eq!(size(3840, 2160), (3840, 2160));
+        assert_eq!(size(2160, 3840), (3840, 2160)); // portrait 4K
+        assert_eq!(size(2560, 1440), (1920, 1080));
     }
 
     /// A corrected caption (`subtitleText`) is burned instead of the raw recognized lines; "" burns nothing.

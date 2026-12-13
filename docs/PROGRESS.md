@@ -10,7 +10,7 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 영상마다 추천 구간 최대 8개(21차부터 2.5초 창, 그 전엔 4초)(음량 0.6 + 움직임 0.4, 겹치지 않음). 원본 Dart 분석(astats RMS, signalstats+scdet 장면전환 제외 움직임)을 옮김 (`analysis.rs`).
 - 분석은 640px 저해상도 프록시(AAC) 위에서 하고, 같은 프록시를 미리보기로 쓴다. 결과는 앱 데이터 `cache/`에 저장.
 - 타임라인(촬영 순서 컷 목록) + 컷 편집: 추천 구간 칩 클릭으로 교체, 시작·끝 슬라이더로 조절/직접 지정, 사진 길이 조절.
-- FFmpeg 렌더(`render.rs`): 컷별 1920x1080/30fps 조각 → 재인코딩 없이 이어붙임. 사진은 정지 컷(무음), 영상은 원음. 원본 main의 오디오 수정(`asetpts=PTS-STARTPTS`를 `aresample` 앞에) 적용, 늦게 시작하는 컷의 소리가 살아 있는지 보는 검사 `late_cut_keeps_original_audio`.
+- FFmpeg 렌더(`render.rs`): 컷별 1920x1080(28차부터 4K 소스면 3840x2160)/30fps 조각 → 재인코딩 없이 이어붙임. 사진은 정지 컷(무음), 영상은 원음. 원본 main의 오디오 수정(`asetpts=PTS-STARTPTS`를 `aresample` 앞에) 적용, 늦게 시작하는 컷의 소리가 살아 있는지 보는 검사 `late_cut_keeps_original_audio`.
 - 렌더 직후 길이·전체 디코드·무음 구간(사진 밖 무음 개수 포함)을 화면에 표시.
 
 ## 확인 (2026-12-03, 260725: 사진 31장 + 영상 3개[3GB/1.7GB/88MB, 4K])
@@ -141,7 +141,7 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - **모델**: 기본 = "기본 모델"(`--model` 없음, CLI 설정 그대로). 목록은 이 PC에서 확인한 값으로 고정(`ai::MODELS`): Claude `sonnet/opus/fable`(별칭), Codex `gpt-6.2-sol/gpt-6.2-astra/gpt-6.1-sol/gpt-6-luna`(`~/.codex/models_cache.json`의 보이는 모델), Antigravity `gemini-4-neon-high/gemini-4-carbon-high/claude-opus-5-5-high/claude-sonnet-5-5-medium`(`agy models`). 목록에 없는 모델은 거부. Codex는 `exec --model m`, 나머지는 맨 앞 `--model m`. CLI가 바뀌면 목록을 다시 확인할 것.
 - **실행 중·취소**: 보조 줄이 경과 시간 + 현재 단계로 바뀌고 취소 버튼이 생긴다. 단계는 CLI의 마지막 출력 줄(Claude는 `--verbose --output-format stream-json`이라 "Read bundle.json", "Write edit.json"처럼 도구·파일 이름). `ff::run_watch`가 0.5초마다 출력을 넘기고, 취소·시간 초과 때 `taskkill /T /F`로 자식 프로세스까지 끝낸다(시간 초과도 같은 경로라 Gyroflow 등도 하위 프로세스까지 정리). 오류 줄에 "취소했습니다". 화면 `ai-running.png`, `ai-cancelled.png`(가짜 `claude.exe`를 PATH 앞에 두고 실제 앱에서 실행→취소, 가짜 프로세스 0개 남음 확인).
 - **자막 교정**: `SKILL.md`·프롬프트에 SenseVoice 자막(`analysis.subtitles`)의 오타·겹친 글자·띄어쓰기를 문맥대로 고쳐 말이 있는 영상 컷마다 `subtitleText`에 넣으라고 지시. 빈틈 수정: 예전엔 `subtitleText`를 컷의 `speech`에 덮어써서 BGM 덕킹이 컷 전체로 퍼졌다. 이제 컷의 `caption`으로 따로 두고(세션에도 저장), 렌더(`render::Cut.caption`)에서 있으면 원시 구간 대신 컷 전체 한 줄로 번인, `""`면 자막 없음, 자막 체크를 끄면 둘 다 안 나간다. 편집기 영상 아래에 교정 자막을 보여 준다. 실제 구독 AI 호출은 이번에도 하지 않음(교정 품질 미확인).
-- **세로 사진**: 사진 컷은 같은 사진을 꽉 채워 흐리게(480×270에서 gblur, 밝기 −0.12) 깐 위에 원본을 얹고, 1.0↔1.05 줌을 컷마다 번갈아(짝수 컷 줌인, 홀수 줌아웃) 건다. 사진을 한 번만 합성해 4K로 키운 뒤 `zoompan`(d=프레임 수)으로 줄여 떨림이 없다. 사진을 반복 입력하지 않아 더 빠르다.
+- **세로 사진**: 사진 컷은 같은 사진을 꽉 채워 흐리게(480×270에서 gblur, 밝기 −0.12) 깐 위에 원본을 얹고, 1.0↔1.05 줌을 컷마다 번갈아(짝수 컷 줌인, 홀수 줌아웃) 건다. 사진을 한 번만 합성해 4K로 키운 뒤 `zoompan`(d=프레임 수)으로 줄여 떨림이 없다(28차: 실제로는 떨려서 `perspective`로 바꿈). 사진을 반복 입력하지 않아 더 빠르다.
   - 실제: `cargo test real_portrait -- --ignored --nocapture` — `cam/260706/DSC03063.JPG`(6000×4000, EXIF 회전 6 → 세로) 3초 컷 2개, 3.7초에 렌더, 6.00초, 디코드 오류 0. 왼쪽 300px 띠의 최소 밝기 YAVG 66(검은 여백 아님). 가운데 영역의 프레임 간 차이 1.37~2.97(멈춘 프레임 없음, 튐 없음). 첫/마지막 프레임 `docs/screens/portrait-photo-zoom.jpg`.
 - 검사: `ai::tests`(요청·길이·모델 인자, 다른 CLI 모델 거부, 단계 표시, 취소 시 손자 프로세스까지 멈춤), `exchange::tests`(bundle의 request·target), `render::tests::portrait_photo_fills_frame_and_zooms_smoothly`, `corrected_caption_wins_over_raw_subtitles`. `cargo test` 58개 통과(선택 7), `npm run build` 통과.
 
@@ -299,6 +299,14 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - **화면**: ③ 메뉴 `렌더 기록`은 비어 있어도 보이고 `아직 렌더 없음`. 그 아래 `이전 렌더` 묶음(같은 줄 모양: 시각·길이, 재생·폴더·올리기·지우기). 목록은 화면 절반 높이에서 스크롤.
 - 검사: `cargo test`의 `unrecorded_out_files_are_taken_in_and_never_cleaned_up`(길이 맞는 폴더로/이전 렌더로, 못 읽는 파일 대기, 새 렌더가 안 지움, 올리면 열린 폴더로). `cargo test` 69개(선택 8), `npm test` 14개, `npm run build` 통과.
 - 실제 앱(별도 `CARGO_TARGET_DIR`·WebView2 + CDP, 오너 앱 켠 채, `UPSYNC_DRY`·임시 `UPSYNC_HOME`; CDP 스크립트 실수로 창을 세 번 띄움): 260517 열고 메뉴 → 렌더 기록에 205203, 이전 렌더에 10개 + 시험 복사본. 복사본 올리기 → 링크 `dry…`로 렌더 기록에 옮겨짐(`docs/screens/render-history.png`). 앱에서 지우기는 이번엔 확인 못 함(스크립트가 메뉴를 먼저 닫음, `remove`는 단위 검사). 복사본은 직접 지움, 오너 `out/` 목록 그대로, `session.json`·`sessions/`·`taste.json`·`renders.json` 백업으로 되돌림(해시 같음). 오너 앱이 다음에 기록을 읽을 때 들여오기가 일어남.
+
+## 28차 작업 (2026-12-13): 유튜브 4K, 사진 줌 떨림
+- **원인(4K)**: 렌더가 항상 1920x1080·crf 20(`render.rs` `VF`)이었다. 업로드 스크립트는 렌더 파일을 그대로 올림. 실제로 올라간 `wtfa9RY-gL0`(YouTube Data API `fileDetails`)이 1920x1080·2.6 Mbps였고, 260725 소스 영상은 3840x2160. 유튜브가 4K를 늦게 처리하는 문제가 아님.
+- **고침**: `render::out_size` — 컷 소스 중 하나라도 짧은 변 ≥ 2160(사진 포함, 세로 4K 포함)이면 3840x2160, 아니면 1920x1080. 영상·사진·vidstab 모두 이 크기로. 조각 crf 20 → 18(4K 영상 컷 약 33 Mbps; 유튜브 권장 4K30 35–45 Mbps 근처, 사진 컷은 정지라 낮음). Gyroflow 중간 파일도 1920 → 최대 3840, 25 → 80 Mbps. 한계: 1080p 영상 + 24MP 사진 날짜도 4K로 나와 영상은 업스케일됨(유튜브 4K 화질 쪽이 비트레이트가 높아 손해는 아님), 4K 렌더는 느려짐(실측 7.6초 출력에 14초).
+- **원인(줌 떨림)**: `zoompan`은 자르는 위치·크기를 정수 픽셀로 반올림해 프레임 간 움직임이 작은 걸음·큰 걸음을 오간다(4K로 키운 뒤 해도 남음). **고침**: 합성한 사진을 `loop`로 반복하고 `perspective`(eval=frame, cubic)로 매 프레임 부동소수 위치에서 확대.
+- 검사: `portrait_photo_fills_frame_and_zooms_smoothly`를 프레임 차이 변동계수 < 0.25로 강화(옛 코드 0.40으로 실패 확인, 새 코드 0.14), 줌 여부는 첫·끝 프레임 차이로(2.35). `output_is_4k_only_for_4k_sources`(4K 가로·세로 → 3840x2160, 2560x1440 → 1080p). `cargo test` 70개(선택 8) 통과(병렬 실행 때 `ai::tests::fake_cli_edit…`가 한 번 실패, 단독·2스레드면 통과 → 시간 의존 불안정, 이번 변경과 무관).
+- 실제 미디어(CLI, 앱 창 안 띄움): 260725 사진 DSC03086 1.3초 + C2303.MP4 20–25초 + 사진 → 3840x2160 30fps, 디코드 통과, 영상 컷 ~33.5 Mbps. 사진 컷 프레임 차이(YDIF) 줌인 1.06–1.16·줌아웃 1.06–1.16(변동계수 0.03); 같은 사진을 옛 방식(1080p zoompan)으로 하면 0.78–3.13(0.23), 새 방식 1080p는 0.84–0.90(0.016).
+- 알아둘 것: 사진 조각은 `pc`(전체 범위) 태그, 영상 조각은 `tv`라 이어붙인 파일 안에서 색 태그가 바뀐다(예전부터 있던 것, 이번엔 안 건드림). 실제 유튜브 업로드는 안 함.
 
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 자막 교정 품질과 고른 구간을 실제 렌더로 보고 길이 규칙 조정.
