@@ -60,23 +60,19 @@ fn photo_vf((w, h): (u32, u32), dur: f64, zoom_in: bool) -> String {
     let (l, r, t, b) = (format!("W/2-W/2/({z})"), format!("W/2+W/2/({z})"), format!("H/2-H/2/({z})"), format!("H/2+H/2/({z})"));
     format!(
         "split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.12,scale={w}:{h}[bg];\
-         [b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,loop=loop={}:size=1,setpts=N/30/TB,\
+         [b]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,loop=loop={}:size=1,setpts=N/30/TB,\
          perspective=x0='{l}':y0='{t}':x1='{r}':y1='{t}':x2='{l}':y2='{b}':x3='{r}':y3='{b}':interpolation=cubic:eval=frame,setsar=1,format=yuv420p",
         n - 1.0
     )
 }
 
 fn vf((w, h): (u32, u32)) -> String {
-    format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p")
+    format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p")
 }
 
-/// 4K (3840x2160) when any source is 4K or larger (short side >= 2160), else 1080p. YouTube serves 4K only for 4K uploads.
-pub fn out_size(cuts: &[Cut]) -> (u32, u32) {
-    let big = |c: &Cut| ffprobe_json(&["-select_streams", "v:0", "-show_entries", "stream=width,height", &c.path]).ok()
-        .and_then(|j| Some(j["streams"][0]["width"].as_u64()?.min(j["streams"][0]["height"].as_u64()?)))
-        .is_some_and(|s| s >= 2160);
-    if cuts.iter().any(big) { (3840, 2160) } else { (1920, 1080) }
-}
+/// Always 4K: YouTube gives 4K uploads a higher bitrate at every viewing size, so smaller sources are upscaled (lanczos).
+/// Output is always 16:9; portrait sources sit on a blurred (photo) or black (video) fill.
+pub const OUT: (u32, u32) = (3840, 2160);
 
 /// Drone and screen-capture clips often have no audio track; their cuts get silence instead of failing the render.
 fn has_audio_stream(path: &str) -> bool {
@@ -164,12 +160,17 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
     if cuts.is_empty() {
         return Err("타임라인이 비었습니다".into());
     }
+    // tests: one 4K render at a time; parallel 4K x264 encodes run out of memory and fail unrelated tests
+    #[cfg(test)]
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(test)]
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let cuts = quantize_cuts(cuts);
     let cuts = &cuts[..];
-    let size = out_size(cuts);
+    let size = OUT;
     let (mut list, mut alist) = (String::new(), String::new());
     let (mut stabilized, mut gyroflow) = (0, 0);
     let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
@@ -435,10 +436,10 @@ mod tests {
         assert_eq!(steps.into_inner().unwrap(), ["cut0/2", "cut1/2", "join2/2", "mix2/2", "check2/2"]);
         // the side bands (portrait photo leaves ~660px each side) are filled, not black
         for n in [0, 59, 60, 119] {
-            assert!(luma(&out, n, "300:1080:0:0") > 25.0 && luma(&out, n, "300:1080:1620:0") > 25.0, "black side at frame {n}");
+            assert!(luma(&out, n, "600:2160:0:0") > 25.0 && luma(&out, n, "600:2160:3240:0") > 25.0, "black side at frame {n}");
         }
         // zoom: every frame moves a little (no frozen frames, no jumps); cut 1 zooms in, cut 2 zooms out
-        let (log, _) = ffmpeg(&["-v", "error", "-i", out.to_str().unwrap(), "-vf", "crop=800:800:560:140,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
+        let (log, _) = ffmpeg(&["-v", "error", "-i", out.to_str().unwrap(), "-vf", "crop=1600:1600:1120:280,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
         let d: Vec<f64> = log.lines().filter_map(|l| l.split("YAVG=").nth(1)?.trim().parse().ok()).collect();
         let within: Vec<f64> = d[1..58].to_vec(); // inside cut 1, away from the cut boundary
         let mean = within.iter().sum::<f64>() / within.len() as f64;
@@ -451,9 +452,9 @@ mod tests {
         assert!(moved > 1.0, "no zoom: {moved}");
     }
 
-    /// A 4K source renders at 3840x2160; anything smaller stays 1080p.
+    /// Every render is 3840x2160 whatever the source size or orientation (small sources are upscaled).
     #[test]
-    fn output_is_4k_only_for_4k_sources() {
+    fn output_is_always_4k() {
         let dir = std::env::temp_dir().join("autovlog_4k_test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -466,9 +467,8 @@ mod tests {
             let j = ffprobe_json(&["-select_streams", "v", "-show_entries", "stream=width,height", out.to_str().unwrap()]).unwrap();
             (j["streams"][0]["width"].as_u64().unwrap(), j["streams"][0]["height"].as_u64().unwrap())
         };
-        assert_eq!(size(3840, 2160), (3840, 2160));
-        assert_eq!(size(2160, 3840), (3840, 2160)); // portrait 4K
-        assert_eq!(size(2560, 1440), (1920, 1080));
+        assert_eq!(size(1920, 1080), (3840, 2160));
+        assert_eq!(size(600, 900), (3840, 2160)); // portrait
     }
 
     /// A corrected caption (`subtitleText`) is burned instead of the raw recognized lines; "" burns nothing.
@@ -484,7 +484,7 @@ mod tests {
             let out = dir.join(format!("{tag}.mp4"));
             let c = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs, talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: caption.map(String::from) };
             render(&[c], None, &out, &dir.join(format!("w{tag}")), |_, _, _| {}).unwrap();
-            luma(&out, 30, "1920:200:0:880")
+            luma(&out, 30, "3840:400:0:1760")
         };
         let plain = bottom(vec![], None, "plain");
         let fixed = bottom(raw.clone(), Some("원본 자막 고침"), "fixed");
