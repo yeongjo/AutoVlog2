@@ -142,11 +142,13 @@ footer .preview svg { width: 14px; height: 14px; }
 .txt.link { color: var(--acc); }
 /* start screen */
 .home { flex: 1; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 28px; padding: 56px 32px; }
-.home .open { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: min(560px, 100%); height: 150px; border: 2px dashed var(--line); border-radius: 16px; background: var(--card); color: var(--acc); font-size: 18px; font-weight: 600; }
+.home .open { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 150px; border: 2px dashed var(--line); border-radius: 16px; background: var(--card); color: var(--acc); font-size: 18px; font-weight: 600; }
 .home .open svg { width: 36px; height: 36px; }
 .home .open:hover, .home .open.hover { border-color: var(--acc); background: #eaf1ff; }
-.home .err { flex: none; margin: -12px 0 0; }
-.projects { width: min(1100px, 100%); display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+.home > * { width: min(880px, 100%); flex: none; } /* folder box, error and recent grid share one centered column */
+.home .err { margin: -12px 0 0; }
+.home h2 { margin: 0 0 10px; color: var(--sub); font-size: 13px; font-weight: 600; }
+.projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
 .project { display: flex; flex-direction: column; gap: 4px; padding: 0 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; text-align: left; }
 .project:hover { border-color: var(--acc); }
 .project img, .project video, .project .blank { display: block; width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #222; margin-bottom: 6px; }

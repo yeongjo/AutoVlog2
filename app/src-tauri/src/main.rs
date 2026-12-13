@@ -346,10 +346,10 @@ fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats, bgm_start: Option<f64>,
 }
 
 /// Google Photos / YouTube upload and cleanup for one day folder, through the original sync script (node).
-/// `what` is photos | videos | cleanup | final (the rendered `file`, titled after the day); the script prints one JSON report.
+/// `what` is photos | cleanup | final (the rendered `file`, titled after the day); the script prints one JSON report.
 #[tauri::command]
 async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<String>) -> Result<serde_json::Value, String> {
-    if !["photos", "videos", "cleanup", "final"].contains(&what.as_str()) {
+    if !["photos", "cleanup", "final"].contains(&what.as_str()) {
         return Err("알 수 없는 동작".into());
     }
     let file = match (what == "final", file) {

@@ -56,7 +56,7 @@ function Home({ projects, hover, error, onOpen, onPick, onMenu }: { projects: Pr
     <div className="home">
       <button className={'open' + (hover ? ' hover' : '')} onClick={onPick}><Icon d={FOLDER} />폴더 열기</button>
       {error && <p className="err">{error}</p>}
-      {projects.length > 0 && <div className="projects">
+      {projects.length > 0 && <section><h2>최근 프로젝트</h2><div className="projects">
         {projects.map((p) => (
           <button key={p.folder} className={'project' + (p.missing ? ' gone' : '')} title={p.missing ? `원본 폴더가 없습니다: ${p.folder}` : p.folder}
             onClick={() => onOpen(p.folder)} onContextMenu={(e) => { e.preventDefault(); onMenu(e, p); }}>
@@ -67,7 +67,7 @@ function Home({ projects, hover, error, onOpen, onPick, onMenu }: { projects: Pr
             <span>{p.cuts}컷 · {clock(p.duration)}<em>{when(p.modified)}</em></span>
           </button>
         ))}
-      </div>}
+      </div></section>}
     </div>
   );
 }
@@ -409,16 +409,15 @@ function App() {
   const [up, setUp] = useState<{ step: UploadStep; at: number } | null>(null);
   useEffect(() => { const p = listen<UploadStep>('upload-progress', (e) => setUp((u) => ({ step: e.payload, at: e.payload[0] === 0 || !u ? Date.now() : u.at }))); return () => { p.then((f) => f()); }; }, []);
   const cancelled = (e: unknown) => String(e).includes('업로드를 취소');
-  async function runSync(what: 'photos' | 'videos' | 'cleanup') {
-    if (what === 'cleanup' && !(await ask(`${day}: 업로드가 확인된 영상과 export 사진을 휴지통으로 옮깁니다. 업로드 안 된 파일은 남깁니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
-    setError(''); setSync(null); setBusy({ photos: '구글포토 올리는 중', videos: '유튜브 올리는 중', cleanup: '정리 중' }[what]);
-    if (what === 'videos') setUp({ step: [0, 0, 0, 0], at: Date.now() });
-    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { if (!cancelled(e)) setError(String(e)); }
-    setBusy(''); setUp(null);
+  async function runSync(what: 'photos' | 'cleanup') {
+    if (what === 'cleanup' && !(await ask(`${day}: 구글포토에 올라간 export 사진을 휴지통으로 옮깁니다. 영상과 올리지 않은 사진은 그대로 둡니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
+    setError(''); setSync(null); setBusy(what === 'photos' ? '구글포토 올리는 중' : '정리 중');
+    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { setError(String(e)); }
+    setBusy('');
   }
   // the render just made, as an unlisted video titled after the day; the script refuses a second upload of the same file
   async function postFinal(file: string) {
-    setError(''); setPosted('busy'); setBusy('완성본 올리는 중'); setUp({ step: [0, 0, 0, 0], at: Date.now() });
+    setError(''); setPosted('busy'); setBusy('완성본 올리는 중'); setUp({ step: [0, 0], at: Date.now() });
     try { setPosted(await invoke<{ url: string; privacy: string; already: boolean }>('sync', { what: 'final', day, file })); }
     catch (e) { if (!cancelled(e)) setError(String(e)); setPosted(null); }
     setBusy(''); setUp(null);
@@ -790,9 +789,8 @@ function App() {
         <div className="sync" onClick={() => setSync(null)}>
           {sync.what === 'cleanup'
             ? <><b>휴지통 {sync.trashed.length}</b>{sync.kept.length > 0 && <span>남긴 {sync.kept.length}개: {sync.kept.map(name).join(', ')}</span>}</>
-            : <><b>올림 {sync.uploaded.length}</b>{sync.quota && <span>오늘 할당량 끝 · 남은 영상 {sync.remaining}개</span>}</>}
+            : <b>올림 {sync.uploaded.length}</b>}
           {sync.failed?.map((f: string) => <span key={f} className="err">{f}</span>)}
-          {sync.notes?.map((f: string) => <span key={f}>{f}</span>)}
         </div>
       )}
       {prog ? (() => {
@@ -861,7 +859,6 @@ function App() {
           </>}
           {menu.kind === 'out' && <>
             <button role="menuitem" onClick={() => { setMenu(null); void runSync('photos'); }}>구글포토 올리기</button>
-            <button role="menuitem" onClick={() => { setMenu(null); void runSync('videos'); }}>원본 유튜브 백업</button>
             <hr />
             <button role="menuitem" className="danger" onClick={() => { setMenu(null); void runSync('cleanup'); }}>원본 지우기</button>
           </>}

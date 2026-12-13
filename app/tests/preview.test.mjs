@@ -74,10 +74,9 @@ test('render progress says the stage and estimates the time left', async () => {
   assert.deepEqual(renderStatus(['mix', 35, 35], 80), { label: '소리 맞추는 중', frac: 0.93, left: null });
 });
 
-test('upload progress: percent, megabytes, time left, video n of a day', () => {
+test('upload progress: percent, megabytes, time left', () => {
   const MB = 1024 * 1024;
-  assert.deepEqual(uploadStatus([120 * MB, 350 * MB, 1, 1], 48), { label: '유튜브 올리는 중 34%', frac: 120 / 350, mb: '120/350MB', left: 48 * 230 / 120 });
-  assert.equal(uploadStatus([0, 0, 0, 0], 0).label, '유튜브 올리는 중 0%'); // before the first line (hashing)
-  assert.equal(uploadStatus([0, 10 * MB, 2, 5], 3).left, null);
-  assert.equal(uploadStatus([10 * MB, 10 * MB, 2, 5], 3).label, '영상 2/5 · 유튜브 올리는 중 100%');
+  assert.deepEqual(uploadStatus([120 * MB, 350 * MB], 48), { label: '유튜브 올리는 중 34%', frac: 120 / 350, mb: '120/350MB', left: 48 * 230 / 120 });
+  assert.equal(uploadStatus([0, 0], 0).label, '유튜브 올리는 중 0%'); // before the first line (hashing)
+  assert.equal(uploadStatus([0, 10 * MB], 3).left, null);
 });
