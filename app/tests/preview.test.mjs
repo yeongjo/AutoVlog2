@@ -62,3 +62,14 @@ test('a dragged card lands in the gap it was dropped at', () => {
   assert.deepEqual(dropAt(r, 20, 120), [2, false]);
   assert.deepEqual(dropAt(r, 300, 500), [3, true]); // far below the last card
 });
+
+test('render progress says the stage and estimates the time left', async () => {
+  const { renderStatus } = await import('../src/preview.ts');
+  assert.deepEqual(renderStatus(['cut', 0, 35], 3), { label: '컷 1/35 만드는 중', frac: 0, left: null });
+  const s = renderStatus(['cut', 10, 35], 20); // 2 s per cut: 25 to go + 3.5 s tail
+  assert.equal(s.label, '컷 11/35 만드는 중');
+  near(s.left, 57);
+  near(s.frac, 0.9 * 10 / 35);
+  assert.equal(renderStatus(['cut', 35, 35], 70).label, '컷 35/35 만드는 중');
+  assert.deepEqual(renderStatus(['mix', 35, 35], 80), { label: '소리 맞추는 중', frac: 0.93, left: null });
+});

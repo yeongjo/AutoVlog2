@@ -102,12 +102,37 @@ async fn render(app: tauri::AppHandle, cuts: Vec<render::Cut>, bgm: Option<Strin
     let out = dir.join("out").join(format!("autovlog-{stamp}.mp4"));
     let work = dir.join("work");
     tauri::async_runtime::spawn_blocking(move || {
-        render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()).map(|b| (b, mix::Pin::from_args(bgm_start, bgm_end))), &out, &work, |done, total| {
-            let _ = app.emit("render-progress", (done, total));
+        render::render(&cuts, bgm.as_deref().filter(|b| !b.is_empty()).map(|b| (b, mix::Pin::from_args(bgm_start, bgm_end))), &out, &work, |stage, done, total| {
+            let _ = app.emit("render-progress", (stage, done, total));
         })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn render_cancel() {
+    render::cancel()
+}
+
+/// A rendered file (or, with `folder`, Explorer at it) or a YouTube link, opened outside the app.
+/// Only the app's own `out/` files and youtu.be links, so the screen cannot launch anything else.
+#[tauri::command]
+fn open_out(app: tauri::AppHandle, target: String, folder: bool) -> Result<(), String> {
+    let link = target.starts_with("https://youtu.be/") && target[17..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !link {
+        out_file(&app, &target)?;
+    }
+    let mut c = std::process::Command::new("explorer.exe");
+    if folder { c.arg(format!("/select,{target}")); } else { c.arg(&target); }
+    c.spawn().map(|_| ()).map_err(|e| e.to_string()) // explorer's exit code is not an error signal
+}
+
+/// `path` must be an MP4 the render wrote into the app's `out/` folder.
+fn out_file(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
+    let out = data_dir(app)?.join("out").canonicalize().map_err(|e| e.to_string())?;
+    let p = PathBuf::from(path).canonicalize().map_err(|e| e.to_string())?;
+    if p.parent() == Some(out.as_path()) && p.extension().is_some_and(|e| e == "mp4") { Ok(p) } else { Err("렌더한 파일이 아닙니다".into()) }
 }
 
 /// Next-best recommended span of one video that avoids the spans other cuts of it already use.
@@ -302,18 +327,23 @@ fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats, bgm_start: Option<f64>,
 }
 
 /// Google Photos / YouTube upload and cleanup for one day folder, through the original sync script (node).
-/// `what` is photos | videos | cleanup; the script prints one JSON report.
+/// `what` is photos | videos | cleanup | final (the rendered `file`, titled after the day); the script prints one JSON report.
 #[tauri::command]
-async fn sync(what: String, day: String) -> Result<serde_json::Value, String> {
-    if !["photos", "videos", "cleanup"].contains(&what.as_str()) {
+async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<String>) -> Result<serde_json::Value, String> {
+    if !["photos", "videos", "cleanup", "final"].contains(&what.as_str()) {
         return Err("알 수 없는 동작".into());
     }
+    let file = match (what == "final", file) {
+        (true, Some(f)) => Some(out_file(&app, &f)?.to_string_lossy().trim_start_matches(r"\\?\").to_string()),
+        (true, None) => return Err("올릴 파일이 없습니다".into()),
+        _ => None,
+    };
     let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/upload-sync/sync.mjs");
     let script = [dev, std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().join("tools/upload-sync/sync.mjs")]
         .into_iter().find(|p| p.exists()).ok_or("sync.mjs 없음")?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut c = std::process::Command::new("node");
-        c.args([script.to_str().unwrap(), &what, &day]);
+        c.args([script.to_str().unwrap(), &what, &day]).args(file);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
         let o = c.output().map_err(|e| format!("node 실행 실패: {e}"))?;
@@ -325,7 +355,7 @@ async fn sync(what: String, day: String) -> Result<serde_json::Value, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, save_session, load_session])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, render_cancel, open_out, save_session, load_session])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

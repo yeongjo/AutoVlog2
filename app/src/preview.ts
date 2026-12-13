@@ -60,3 +60,15 @@ export function reorder<T>(list: T[], from: number, slot: number): [T[], number]
   n.splice(to, 0, list[from]);
   return [n, to];
 }
+
+// render-progress (render.rs) -> the line under the render: what it is doing, how far (0..1), seconds left or null.
+// Left = time per cut so far × cuts to go, plus a guessed 10% of the cut time for join/mix/check.
+// ponytail: the tail is a guess (the check decodes the whole file); measure it if the estimate feels off.
+export type RenderStep = [stage: 'cut' | 'join' | 'mix' | 'check', done: number, total: number];
+export function renderStatus([stage, done, total]: RenderStep, elapsed: number): { label: string; frac: number; left: number | null } {
+  if (stage === 'cut') {
+    const per = done ? elapsed / done : 0;
+    return { label: `컷 ${Math.min(done + 1, total)}/${total} 만드는 중`, frac: (0.9 * done) / total, left: done ? per * (total - done) + 0.1 * per * total : null };
+  }
+  return { label: { join: '잇는 중', mix: '소리 맞추는 중', check: '검사 중' }[stage], frac: { join: 0.9, mix: 0.93, check: 0.97 }[stage], left: null };
+}

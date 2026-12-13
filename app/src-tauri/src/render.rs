@@ -131,10 +131,25 @@ pub fn audio_args(c: &Cut, out: &str, has_audio: bool) -> Vec<String> {
     a
 }
 
-pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, work: &Path, progress: impl Fn(usize, usize)) -> Result<Report, String> {
+/// Set by the screen's cancel button; checked between steps and while a cut is being encoded.
+/// ponytail: joining, mixing and the final check run to the end once started (seconds, not minutes).
+static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const CANCELLED: &str = "렌더를 취소했어요";
+
+pub fn cancel() {
+    CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn go_on() -> Result<(), String> {
+    if CANCEL.load(std::sync::atomic::Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
+}
+
+/// `progress(stage, done, total)`: stage is cut (done of total cuts), join, mix or check.
+pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, work: &Path, progress: impl Fn(&str, usize, usize)) -> Result<Report, String> {
     if cuts.is_empty() {
         return Err("타임라인이 비었습니다".into());
     }
+    CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let cuts = quantize_cuts(cuts);
@@ -143,7 +158,8 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
     let (mut stabilized, mut gyroflow) = (0, 0);
     let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
     for (i, c) in cuts.iter().enumerate() {
-        progress(i, cuts.len());
+        go_on()?;
+        progress("cut", i, cuts.len());
         let seg = work.join(format!("seg{i:03}.mp4"));
         let srt = work.join(format!("seg{i:03}.srt"));
         let subs = match &c.caption {
@@ -164,7 +180,9 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
         // the Gyroflow file holds just this cut, starting at its time 0; sound still comes from the original
         let vcut = gf.as_ref().map_or_else(|| c.clone(), |f| Cut { path: f.to_string_lossy().into_owned(), start: 0.0, ..c.clone() });
         let args = cut_args(&vcut, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref(), i % 2 == 0);
-        ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        // the slow step (4K decode, stabilization): killed at once on cancel
+        crate::ff::run_watch(None, "ffmpeg", &args.iter().map(String::as_str).collect::<Vec<_>>(), 3600, |_| go_on().is_ok())
+            .map_err(|e| if e.contains("취소") { CANCELLED.into() } else { e })?;
         let wav = work.join(format!("seg{i:03}.wav"));
         let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
         // a stalled audio chain (late-starting source audio) is cut off after 60 s and that cut falls back to silence
@@ -176,7 +194,8 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
         alist += &format!("file '{}'\n", wav.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
         list += &format!("file '{}'\n", seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
     }
-    progress(cuts.len(), cuts.len());
+    go_on()?;
+    progress("join", cuts.len(), cuts.len());
     let lp = work.join("list.txt");
     std::fs::write(&lp, list).map_err(|e| e.to_string())?;
     if let Some(d) = out.parent() {
@@ -193,8 +212,11 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
         spans.extend(c.talk.iter().map(|(a, b)| (t + a, t + b)));
         t += c.dur;
     }
+    go_on()?;
+    progress("mix", cuts.len(), cuts.len());
     crate::mix::finalize(&joined, &joined_wav, bgm, &crate::mix::merge(spans), t, work, o)?;
     let _ = std::fs::remove_dir_all(work);
+    progress("check", cuts.len(), cuts.len());
     check(cuts, o).map(|r| Report { stabilized, gyroflow, ..r })
 }
 
@@ -306,7 +328,7 @@ mod tests {
             cuts.push(Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 2.0 + i as f64 * 0.5, dur: 2.02 + (i % 2) as f64 * 0.07, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None });
         }
         let out = dir.join("o.mp4");
-        let r = render(&cuts, None, &out, &dir.join("work"), |_, _| {}).unwrap();
+        let r = render(&cuts, None, &out, &dir.join("work"), |_, _, _| {}).unwrap();
         let j = ffprobe_json(&["-show_entries", "stream=codec_type,duration", out.to_str().unwrap()]).unwrap();
         let dur = |t: &str| j["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == t).unwrap()["duration"].as_str().unwrap().parse::<f64>().unwrap();
         let plan = quant(cuts.iter().map(|c| c.dur).sum());
@@ -350,7 +372,7 @@ mod tests {
         let motion = |stab: bool| {
             let out = dir.join(format!("o{stab}.mp4"));
             let cut = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.5, dur: 3.0, subs: vec![], talk: vec![], stabilize: stab, shake: 1.0, gyro: false, caption: None };
-            let r = render(&[cut], None, &out, &dir.join(format!("work{stab}")), |_, _| {}).unwrap();
+            let r = render(&[cut], None, &out, &dir.join(format!("work{stab}")), |_, _, _| {}).unwrap();
             assert_eq!(r.stabilized, stab as usize);
             let (log, _) = ffmpeg(&["-v", "info", "-i", out.to_str().unwrap(), "-vf", "tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]).unwrap();
             let v: Vec<f64> = log.lines().filter_map(|l| l.split("YAVG=").nth(1)?.trim().parse().ok()).collect();
@@ -369,7 +391,7 @@ mod tests {
         let src = dir.join("v.mp4");
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=640x360:rate=30:duration=4", "-c:v", "libx264", src.to_str().unwrap()]).unwrap();
         let cut = |shake: f64| Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: true, shake, gyro: false, caption: None };
-        let r = render(&[cut(0.1), cut(0.8), cut(crate::shake::THRESHOLD)], None, &dir.join("o.mp4"), &dir.join("work"), |_, _| {}).unwrap();
+        let r = render(&[cut(0.1), cut(0.8), cut(crate::shake::THRESHOLD)], None, &dir.join("o.mp4"), &dir.join("work"), |_, _, _| {}).unwrap();
         assert_eq!((r.stabilized, r.gyroflow), (2, 0));
     }
 
@@ -390,8 +412,11 @@ mod tests {
         ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=600x900", "-frames:v", "1", img.to_str().unwrap()]).unwrap();
         let photo = Cut { kind: "photo".into(), path: img.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
         let out = dir.join("o.mp4");
-        let r = render(&[photo.clone(), photo], None, &out, &dir.join("work"), |_, _| {}).unwrap();
+        let steps = std::sync::Mutex::new(vec![]);
+        let r = render(&[photo.clone(), photo], None, &out, &dir.join("work"), |s, d, t| steps.lock().unwrap().push(format!("{s}{d}/{t}"))).unwrap();
         assert!(r.decode_ok, "{}", r.decode_error);
+        // the screen's stage line: each cut, then join -> mix -> check
+        assert_eq!(steps.into_inner().unwrap(), ["cut0/2", "cut1/2", "join2/2", "mix2/2", "check2/2"]);
         // the side bands (portrait photo leaves ~660px each side) are filled, not black
         for n in [0, 59, 60, 119] {
             assert!(luma(&out, n, "300:1080:0:0") > 25.0 && luma(&out, n, "300:1080:1620:0") > 25.0, "black side at frame {n}");
@@ -418,7 +443,7 @@ mod tests {
         let bottom = |subs: Vec<crate::speech::Seg>, caption: Option<&str>, tag: &str| {
             let out = dir.join(format!("{tag}.mp4"));
             let c = Cut { kind: "video".into(), path: src.to_str().unwrap().into(), start: 0.0, dur: 2.0, subs, talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: caption.map(String::from) };
-            render(&[c], None, &out, &dir.join(format!("w{tag}")), |_, _| {}).unwrap();
+            render(&[c], None, &out, &dir.join(format!("w{tag}")), |_, _, _| {}).unwrap();
             luma(&out, 30, "1920:200:0:880")
         };
         let plain = bottom(vec![], None, "plain");

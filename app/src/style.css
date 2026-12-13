@@ -140,3 +140,11 @@ footer .preview ~ .go { margin-left: 0; }
 .cut.lift { opacity: .35; }
 .cut.ghost { position: fixed; z-index: 20; pointer-events: none; opacity: .6; transform: scale(.6); transform-origin: 0 0; box-shadow: 0 8px 24px rgba(0,0,0,.25); border-color: var(--acc); }
 .drop { position: absolute; z-index: 30; width: 6px; border-radius: 3px; background: var(--acc); pointer-events: none; }
+.renderbar { display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--card); border-top: 1px solid var(--line); }
+.renderbar b { white-space: nowrap; }
+.renderbar progress { flex: 1; min-width: 80px; height: 6px; accent-color: var(--acc); }
+.renderbar .time { color: var(--sub); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.renderbar svg { width: 16px; height: 16px; color: var(--acc); }
+.renderbar code { background: var(--bg); padding: 2px 6px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.renderbar .gap { flex: 1; }
+.txt.link { color: var(--acc); }

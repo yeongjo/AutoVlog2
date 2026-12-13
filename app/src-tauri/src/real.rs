@@ -118,7 +118,7 @@ fn real_only_shaky_cuts_are_stabilized_and_gyro_clips_use_gyroflow() {
     for c in &cuts { eprintln!("cut {} @{} shake {:.3} gyro {}", name(&c.path), c.start, c.shake, c.gyro); }
     let want = cuts.iter().filter(|c| c.shake >= shake::THRESHOLD).count();
     let out = std::env::temp_dir().join("autovlog_real_shake_out.mp4");
-    let r = render::render(&cuts, None, &out, &std::env::temp_dir().join("autovlog_real_shake_work"), |_, _| {}).unwrap();
+    let r = render::render(&cuts, None, &out, &std::env::temp_dir().join("autovlog_real_shake_work"), |_, _, _| {}).unwrap();
     eprintln!("render: stabilized {} (gyroflow {}) duration {:.2} decode_ok {} -> {}", r.stabilized, r.gyroflow, r.duration, r.decode_ok, out.display());
     assert!(r.decode_ok);
     assert_eq!(r.stabilized, want, "only shaky cuts are stabilized");
@@ -152,7 +152,7 @@ fn real_portrait_photo() {
     let cut = render::Cut { kind: "photo".into(), path: p.clone(), start: 0.0, dur: 3.0, subs: vec![], talk: vec![], stabilize: false, shake: 0.0, gyro: false, caption: None };
     let out = d.join("o.mp4");
     let t = std::time::Instant::now();
-    let r = render::render(&[cut.clone(), cut], None, &out, &d.join("work"), |_, _| {}).unwrap();
+    let r = render::render(&[cut.clone(), cut], None, &out, &d.join("work"), |_, _, _| {}).unwrap();
     println!("{p} -> {} ({:.2}s, decode ok {}, {:.1}s to render)", out.display(), r.duration, r.decode_ok, t.elapsed().as_secs_f64());
     assert!(r.decode_ok && r.decode_error.is_empty(), "{}", r.decode_error);
 }

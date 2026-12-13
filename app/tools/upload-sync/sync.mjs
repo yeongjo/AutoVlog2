@@ -1,5 +1,6 @@
 // 원본 main 7d23d26 tools/upload-sync 를 AutoVlog(Tauri) 버튼용으로 줄인 것. 매일 자동 실행·30일 규칙은 없다.
-// 사용: node sync.mjs auth | photos <날짜> | videos <날짜> | cleanup <날짜>   (결과는 JSON 한 줄)
+// 사용: node sync.mjs auth | photos <날짜> | videos <날짜> | cleanup <날짜> | final <날짜> <완성본.mp4>   (결과는 JSON 한 줄)
+// UPSYNC_DRY=1: 구글에 아무것도 보내지 않고 가짜 id로 흐름만 돈다(UPSYNC_HOME을 임시 폴더로 같이 쓴다).
 // 의존성 없음(Node 20+). 토큰·기록은 저장소 밖 ~/.autovlog-sync/ 에 둔다.
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -15,6 +16,7 @@ const CLIENT = process.env.UPSYNC_CLIENT || 'C:/Users/syj24/projects/AutoYoutube
 const CAM = process.env.UPSYNC_CAM || 'C:/Users/syj24/Pictures/cam';
 const EXPORT = process.env.UPSYNC_EXPORT || 'C:/Users/syj24/Pictures/export';
 const CHANNEL_NAME = 'yenjo';
+const DRY = process.env.UPSYNC_DRY === '1';
 const PHOTO = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' }; // RAW(ARW 등)는 절대 올리지 않는다
 const VIDEO = { '.mp4': 'video/mp4' };
 const SCOPES = ['photoslibrary.appendonly', 'youtube.upload', 'youtube.readonly'].map(s => 'https://www.googleapis.com/auth/' + s).join(' ');
@@ -31,17 +33,24 @@ export const photoTrashable = rec => !!rec?.photoId;
 // 영상은 유튜브 처리완료 확인(ytProcessed)된 것만 업로드 확인으로 친다.
 export const videoConfirmed = rec => !!rec?.videoId && rec.ytProcessed === true;
 // 어디 폴더의 어떤 파일을 올릴 수 있나: 사진은 export 폴더의 JPG만, 영상은 cam 폴더의 MP4만. 그 밖(ARW, cam 사진 등)은 null.
+// 앱이 렌더한 완성본(autovlog-*.mp4)은 cam에 옮겨 놔도 원본으로 치지 않는다(원본 백업·지우기 대상 아님).
 export function classify(role, name) {
   const ext = extname(name).toLowerCase();
+  if (/^autovlog-/i.test(name)) return null;
   if (role === 'export' && PHOTO[ext]) return { kind: 'photo', mime: PHOTO[ext] };
   if (role === 'cam' && VIDEO[ext]) return { kind: 'video', mime: VIDEO[ext] };
   return null;
 }
-// 지우기 계획: 업로드가 확인된 파일만 휴지통, 나머지는 남기고 목록으로 알린다.
+// 지우기 계획: 업로드가 확인된 원본만 휴지통, 나머지(완성본 기록과 같은 파일 포함)는 남기고 목록으로 알린다.
 export function trashPlan(files, db) {
-  const ok = f => (f.kind === 'photo' ? photoTrashable : videoConfirmed)(db.files[f.path]) && db.files[f.path].size === f.size;
+  const ok = f => (f.kind === 'photo' ? photoTrashable : videoConfirmed)(db.files[f.path]) && db.files[f.path].size === f.size && !db.files[f.path].final;
   return { trash: files.filter(ok), keep: files.filter(f => !ok(f)) };
 }
+
+// 완성본 제목: 날짜 폴더 이름 + 브이로그 (260725 브이로그)
+export const finalTitle = day => `${day} 브이로그`;
+// 같은 파일(해시가 같은 기록)에 영상 id가 있으면 다시 올리지 않는다.
+export const finalAction = rec => (rec?.videoId ? 'already' : 'upload');
 
 // ---- 기록 ----
 const dbFile = join(HOME, 'uploads.json');
@@ -89,6 +98,7 @@ async function auth() {
   console.log('저장 완료');
 }
 async function accessToken() {
+  if (DRY) return 'dry';
   const t = await readJson(tokFile);
   if (!t) throw new Error('먼저 node sync.mjs auth');
   return (await tokenPost({ refresh_token: t.refresh_token, grant_type: 'refresh_token' })).access_token;
@@ -106,8 +116,9 @@ async function uploadPhoto(tok, file, mime) {
 }
 
 // ---- 유튜브 (이어받기) ----
-async function uploadVideo(tok, file, size) {
-  const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', 'X-Upload-Content-Type': 'video/*', 'X-Upload-Content-Length': String(size) }, body: JSON.stringify({ snippet: { title: fname(file).replace(/\.[^.]+$/, '') }, status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false } }) });
+async function uploadVideo(tok, file, size, title = fname(file).replace(/\.[^.]+$/, '')) {
+  if (DRY) return 'dry' + randomBytes(4).toString('hex');
+  const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', 'X-Upload-Content-Type': 'video/*', 'X-Upload-Content-Length': String(size) }, body: JSON.stringify({ snippet: { title }, status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false } }) });
   if (!init.ok) throw Object.assign(new Error('유튜브 시작 ' + init.status + ' ' + (await init.text()).slice(0, 300)), { quota: init.status === 403 });
   const loc = init.headers.get('location'), CH = 16 * 1024 * 1024, fh = await open(file, 'r');
   const next = r => +(r.headers.get('range')?.split('-')[1] ?? -1) + 1;
@@ -129,6 +140,7 @@ async function uploadVideo(tok, file, size) {
   } finally { await fh.close(); }
 }
 async function ytStatus(tok, id) {
+  if (DRY) return { processed: false, privacy: 'unlisted' };
   const j = await (await fetch(`https://www.googleapis.com/youtube/v3/videos?part=status&id=${id}`, { headers: { Authorization: 'Bearer ' + tok } })).json();
   const s = j.items?.[0]?.status;
   return { processed: s?.uploadStatus === 'processed', privacy: s?.privacyStatus };
@@ -191,6 +203,20 @@ async function upload(kind, day) {
   if (report.failed.length && !report.quota) process.exitCode = 1;
 }
 
+// 완성본 하나를 같은 계정·일부공개로. 이미 올린 파일(해시 기준)이면 그 영상을 알려 준다.
+async function uploadFinal(day, file) {
+  checkDay(day);
+  if (extname(file).toLowerCase() !== '.mp4') throw new Error('MP4만 올릴 수 있음');
+  const size = (await stat(file)).size, tok = await accessToken(), { rec, keep } = await open_db();
+  const r = await rec({ path: file, size }), action = finalAction(r);
+  if (action === 'upload') { r.videoId = await uploadVideo(tok, file, size, finalTitle(day)); r.at = new Date().toISOString(); }
+  r.final = true;
+  const s = await ytStatus(tok, r.videoId);
+  r.privacy = s.privacy; r.ytProcessed = s.processed;
+  await keep(r);
+  console.log(JSON.stringify({ videoId: r.videoId, url: 'https://youtu.be/' + r.videoId, privacy: s.privacy, title: finalTitle(day), already: action === 'already', dry: DRY }));
+}
+
 async function cleanup(day) {
   const files = await scan(checkDay(day)), tok = await accessToken(), { db, rec, keep } = await open_db();
   const report = { trashed: [], kept: [], failed: [], notes: [] };
@@ -209,6 +235,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     else if (cmd === 'photos') await upload('photo', day);
     else if (cmd === 'videos') await upload('video', day);
     else if (cmd === 'cleanup') await cleanup(day);
-    else console.log('node sync.mjs auth | photos <날짜> | videos <날짜> | cleanup <날짜>');
+    else if (cmd === 'final') await uploadFinal(day, process.argv[4]);
+    else console.log('node sync.mjs auth | photos <날짜> | videos <날짜> | cleanup <날짜> | final <날짜> <파일>');
   } catch (e) { console.log(JSON.stringify({ error: e.message })); process.exitCode = 1; }
 }

@@ -4,7 +4,7 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder } from './preview';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, renderStatus, type RenderStep } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -33,6 +33,8 @@ const WAVE = 'M2 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0';
 const UP = 'M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9z';
 const DOWN = 'M17 14V2M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9z';
 const LENGTHS: [number, string][] = [[0, '길이 자동'], [30, '30초'], [60, '1분'], [120, '2분'], [180, '3분'], [300, '5분']];
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const PRIVACY: Record<string, string> = { unlisted: '일부공개', private: '비공개', public: '공개' };
 const fmt = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const name = (p: string) => p.split(/[\\/]/).pop();
@@ -357,7 +359,10 @@ function App() {
   const [cuts, setCuts] = useState<Cut[]>([]);
   const [sel, setSel] = useState(0);
   const [busy, setBusy] = useState('');
-  const [prog, setProg] = useState<[number, number] | null>(null);
+  const [prog, setProg] = useState<RenderStep | null>(null);
+  const [renderAt, setRenderAt] = useState(0);
+  // the rendered file on YouTube: null = not yet, 'busy' while uploading
+  const [posted, setPosted] = useState<{ url: string; privacy: string; already: boolean } | 'busy' | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
   const [subs, setSubs] = useState(true);
@@ -387,6 +392,13 @@ function App() {
     if (what === 'cleanup' && !(await ask(`${day}: 업로드가 확인된 영상과 export 사진을 휴지통으로 옮깁니다. 업로드 안 된 파일은 남깁니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
     setError(''); setSync(null); setBusy({ photos: '구글포토 올리는 중', videos: '유튜브 올리는 중', cleanup: '정리 중' }[what]);
     try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
+  // the render just made, as an unlisted video titled after the day; the script refuses a second upload of the same file
+  async function postFinal(file: string) {
+    setError(''); setPosted('busy'); setBusy('완성본 올리는 중');
+    try { setPosted(await invoke<{ url: string; privacy: string; already: boolean }>('sync', { what: 'final', day, file })); }
+    catch (e) { setError(String(e)); setPosted(null); }
     setBusy('');
   }
   const [bgm, setBgmRaw] = useState('');
@@ -547,7 +559,7 @@ function App() {
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('blur', close); window.removeEventListener('wheel', close); };
   }, [!!menu]);
 
-  useEffect(() => { const p = listen<[number, number]>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
+  useEffect(() => { const p = listen<RenderStep>('render-progress', (e) => setProg(e.payload)); return () => { p.then((f) => f()); }; }, []);
 
   // a folder edited before comes back as it was left; `fresh` re-reads and re-analyzes it from scratch
   async function load(f = folder, fresh = false) {
@@ -623,7 +635,7 @@ function App() {
   const [, tick] = useState(0);
   useEffect(() => { invoke<[string, string, string[]][]>('ai_engines').then(setEngines).catch(() => {}); }, []);
   useEffect(() => { const p = listen<string>('ai-progress', (e) => setAiRun((r) => r && { ...r, step: e.payload || r.step })); return () => { p.then((f) => f()); }; }, []);
-  useEffect(() => { if (!aiRun) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [!!aiRun]);
+  useEffect(() => { if (!aiRun && !prog) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [!!aiRun, !!prog]);
   async function aiEdit() {
     const list = cutsRef.current;
     if (!list.length) return;
@@ -661,10 +673,10 @@ function App() {
   if (import.meta.env.DEV) (window as any).__av = { invoke, restore, load, setStab, setFolder, setEngine, setModel, setRequest, setLength, aiEdit, setBgm, auto, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   async function render() {
-    setError(''); setReport(null); setProg([0, cuts.length]); setBusy('렌더 중');
+    setError(''); setReport(null); setPosted(null); setProg(['cut', 0, cuts.length]); setRenderAt(Date.now()); setBusy('렌더 중');
     try {
       setReport(await invoke<Report>('render', { bgm, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
-    } catch (e) { setError(String(e)); }
+    } catch (e) { if (!String(e).includes('렌더를 취소')) setError(String(e)); } // a cancel just closes the bar
     setBusy(''); setProg(null);
   }
 
@@ -685,7 +697,7 @@ function App() {
         <span className="status">{busy}</span>
         {day && <span className="tools">
           <button className="txt" disabled={!!busy || !day} onClick={() => runSync('photos')}>구글포토 올리기</button>
-          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('videos')}>유튜브 업로드</button>
+          <button className="txt" disabled={!!busy || !day} onClick={() => runSync('videos')}>원본 유튜브 백업</button>
           <button className="txt danger" disabled={!!busy || !day} onClick={() => runSync('cleanup')}>원본 지우기</button>
         </span>}
         <span className="tools">
@@ -742,13 +754,30 @@ function App() {
           {sync.notes?.map((f: string) => <span key={f}>{f}</span>)}
         </div>
       )}
+      {prog ? (() => {
+        const el = (Date.now() - renderAt) / 1000, st = renderStatus(prog, el);
+        return <div className="renderbar">
+          <span className="spin" /><b>{st.label}</b>
+          <progress value={st.frac} max={1} />
+          <span className="time">{mmss(el)}{st.left != null && ` · 약 ${mmss(st.left)} 남음`}</span>
+          <button className="txt danger" onClick={() => invoke('render_cancel')}>취소</button>
+        </div>;
+      })() : report && (
+        <div className="renderbar">
+          <Icon d="M20 6 9 17l-5-5" /><code title={report.out}>{name(report.out)}</code>
+          <button className="txt" onClick={() => invoke('open_out', { target: report.out, folder: false }).catch((e) => setError(String(e)))}>영상 열기</button>
+          <button className="txt" onClick={() => invoke('open_out', { target: report.out, folder: true }).catch((e) => setError(String(e)))}>폴더 열기</button>
+          <span className="gap" />
+          {posted === 'busy' ? <><span className="spin" />유튜브에 올리는 중</>
+            : posted ? <button className="txt link" onClick={() => invoke('open_out', { target: posted.url, folder: false })}>{posted.url.slice(8)} · {PRIVACY[posted.privacy] ?? posted.privacy}{posted.already ? ' · 이미 올림' : ''}</button>
+            : day && <button className="go" disabled={!!busy} onClick={() => postFinal(report.out)}>완성본 유튜브 올리기</button>}
+        </div>
+      )}
       <footer>
         <span className="total">{cuts.length ? `${cuts.length}컷 · ${fmt(total)}` : ''}</span>
-        {prog && <progress value={prog[0]} max={prog[1]} />}
         {report && (
           <span className="report">
             {fmt(report.duration)} / 계획 {fmt(report.expected)} · 디코드 {report.decode_ok ? '통과' : '오류'} · {report.lufs.toFixed(1)} LUFS · {report.true_peak.toFixed(1)} dBTP · 무음 {report.silences.length}곳{report.unexpected_silences ? ` (사진 밖 ${report.unexpected_silences})` : ''}{report.stabilized ? ` · 보정 ${report.stabilized}컷${report.gyroflow ? ` (자이로 ${report.gyroflow})` : ''}` : ''}
-            <code title={report.out}>{name(report.out)}</code>
           </span>
         )}
         {removed != null && <span className="resumed">삭제됨<button className="txt" onClick={() => { const at = removed; undo(); setSel(at); }}>되돌리기</button></span>}
