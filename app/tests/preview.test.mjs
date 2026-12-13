@@ -1,7 +1,7 @@
 // npm test (node --test strips the TypeScript types of preview.ts)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder } from '../src/preview.ts';
+import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, uploadStatus } from '../src/preview.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -72,4 +72,12 @@ test('render progress says the stage and estimates the time left', async () => {
   near(s.frac, 0.9 * 10 / 35);
   assert.equal(renderStatus(['cut', 35, 35], 70).label, '컷 35/35 만드는 중');
   assert.deepEqual(renderStatus(['mix', 35, 35], 80), { label: '소리 맞추는 중', frac: 0.93, left: null });
+});
+
+test('upload progress: percent, megabytes, time left, video n of a day', () => {
+  const MB = 1024 * 1024;
+  assert.deepEqual(uploadStatus([120 * MB, 350 * MB, 1, 1], 48), { label: '유튜브 올리는 중 34%', frac: 120 / 350, mb: '120/350MB', left: 48 * 230 / 120 });
+  assert.equal(uploadStatus([0, 0, 0, 0], 0).label, '유튜브 올리는 중 0%'); // before the first line (hashing)
+  assert.equal(uploadStatus([0, 10 * MB, 2, 5], 3).left, null);
+  assert.equal(uploadStatus([10 * MB, 10 * MB, 2, 5], 3).label, '영상 2/5 · 유튜브 올리는 중 100%');
 });

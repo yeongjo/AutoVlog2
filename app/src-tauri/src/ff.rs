@@ -66,13 +66,18 @@ pub fn run_timeout(exe: impl AsRef<std::ffi::OsStr>, args: &[&str], secs: u64) -
 
 /// Kills a process and everything it started (a CLI's shell commands, node workers): `Child::kill` stops only the top one.
 fn kill_tree(child: &mut std::process::Child) {
+    kill_pid(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `kill_tree` for a process held elsewhere (its owner sees the pipes close).
+pub fn kill_pid(pid: u32) {
     let mut c = Command::new("taskkill");
-    c.args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     let _ = c.status();
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// `run_timeout` with a working directory and a watcher: about twice a second `tick` gets the output so far

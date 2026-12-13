@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
-import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, renderStatus, type RenderStep } from './preview';
+import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -405,18 +405,23 @@ function App() {
   // 날짜 화면의 업로드/지우기: the day is the folder name (260725)
   const day = name(folder.replace(/[\\/]+$/, '')) ?? '';
   const [sync, setSync] = useState<Record<string, any> | null>(null);
+  // a YouTube upload in progress (the bar), `at` = when its current file started
+  const [up, setUp] = useState<{ step: UploadStep; at: number } | null>(null);
+  useEffect(() => { const p = listen<UploadStep>('upload-progress', (e) => setUp((u) => ({ step: e.payload, at: e.payload[0] === 0 || !u ? Date.now() : u.at }))); return () => { p.then((f) => f()); }; }, []);
+  const cancelled = (e: unknown) => String(e).includes('업로드를 취소');
   async function runSync(what: 'photos' | 'videos' | 'cleanup') {
     if (what === 'cleanup' && !(await ask(`${day}: 업로드가 확인된 영상과 export 사진을 휴지통으로 옮깁니다. 업로드 안 된 파일은 남깁니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
     setError(''); setSync(null); setBusy({ photos: '구글포토 올리는 중', videos: '유튜브 올리는 중', cleanup: '정리 중' }[what]);
-    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { setError(String(e)); }
-    setBusy('');
+    if (what === 'videos') setUp({ step: [0, 0, 0, 0], at: Date.now() });
+    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { if (!cancelled(e)) setError(String(e)); }
+    setBusy(''); setUp(null);
   }
   // the render just made, as an unlisted video titled after the day; the script refuses a second upload of the same file
   async function postFinal(file: string) {
-    setError(''); setPosted('busy'); setBusy('완성본 올리는 중');
+    setError(''); setPosted('busy'); setBusy('완성본 올리는 중'); setUp({ step: [0, 0, 0, 0], at: Date.now() });
     try { setPosted(await invoke<{ url: string; privacy: string; already: boolean }>('sync', { what: 'final', day, file })); }
-    catch (e) { setError(String(e)); setPosted(null); }
-    setBusy('');
+    catch (e) { if (!cancelled(e)) setError(String(e)); setPosted(null); }
+    setBusy(''); setUp(null);
   }
   const [bgm, setBgmRaw] = useState('');
   const [bgmStart, setBgmStart] = useState(0);
@@ -798,15 +803,22 @@ function App() {
           <span className="time">{mmss(el)}{st.left != null && ` · 약 ${mmss(st.left)} 남음`}</span>
           <button className="txt danger" onClick={() => invoke('render_cancel')}>취소</button>
         </div>;
+      })() : up ? (() => {
+        const el = (Date.now() - up.at) / 1000, st = uploadStatus(up.step, el);
+        return <div className="renderbar">
+          <span className="spin" /><b>{st.label}</b>
+          <progress value={st.frac} max={1} />
+          <span className="time">{st.mb}{st.left != null && ` · 약 ${mmss(st.left)} 남음`}</span>
+          <button className="txt danger" onClick={() => invoke('sync_cancel')}>취소</button>
+        </div>;
       })() : report && (
         <div className="renderbar">
           <Icon d="M20 6 9 17l-5-5" /><code title={report.out}>{name(report.out)}</code>
           <button className="txt" onClick={() => invoke('open_out', { target: report.out, folder: false }).catch((e) => setError(String(e)))}>영상 열기</button>
           <button className="txt" onClick={() => invoke('open_out', { target: report.out, folder: true }).catch((e) => setError(String(e)))}>폴더 열기</button>
           <span className="gap" />
-          {posted === 'busy' ? <><span className="spin" />유튜브에 올리는 중</>
-            : posted ? <button className="txt link" onClick={() => invoke('open_out', { target: posted.url, folder: false })}>{posted.url.slice(8)} · {PRIVACY[posted.privacy] ?? posted.privacy}{posted.already ? ' · 이미 올림' : ''}</button>
-            : day && <button className="go" disabled={!!busy} onClick={() => postFinal(report.out)}>완성본 유튜브 올리기</button>}
+          {posted && posted !== 'busy' ? <button className="txt link" onClick={() => invoke('open_out', { target: posted.url, folder: false })}>{posted.url.slice(8)} · {PRIVACY[posted.privacy] ?? posted.privacy}{posted.already ? ' · 이미 올림' : ''}</button>
+            : posted !== 'busy' && day && <button className="go" disabled={!!busy} onClick={() => postFinal(report.out)}>완성본 유튜브 올리기</button>}
         </div>
       )}
       <footer>

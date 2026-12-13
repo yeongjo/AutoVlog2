@@ -1,6 +1,8 @@
 // 원본 main 7d23d26 tools/upload-sync 를 AutoVlog(Tauri) 버튼용으로 줄인 것. 매일 자동 실행·30일 규칙은 없다.
 // 사용: node sync.mjs auth | photos <날짜> | videos <날짜> | cleanup <날짜> | final <날짜> <완성본.mp4>   (결과는 JSON 한 줄)
 // UPSYNC_DRY=1: 구글에 아무것도 보내지 않고 가짜 id로 흐름만 돈다(UPSYNC_HOME을 임시 폴더로 같이 쓴다).
+//   UPSYNC_YT_UPLOAD를 같이 주면 영상은 그 주소(가짜 서버, tests/fake-youtube.mjs)로 조각 업로드한다.
+// 영상을 올리는 동안 조각마다 {"progress":[보낸 바이트, 파일 크기, 몇 번째 영상, 올릴 영상 수]} 줄을 찍고, 마지막 줄이 결과다.
 // 의존성 없음(Node 20+). 토큰·기록은 저장소 밖 ~/.autovlog-sync/ 에 둔다.
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -17,6 +19,7 @@ const CAM = process.env.UPSYNC_CAM || 'C:/Users/syj24/Pictures/cam';
 const EXPORT = process.env.UPSYNC_EXPORT || 'C:/Users/syj24/Pictures/export';
 const CHANNEL_NAME = 'yenjo';
 const DRY = process.env.UPSYNC_DRY === '1';
+const YT_UPLOAD = process.env.UPSYNC_YT_UPLOAD;
 const PHOTO = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' }; // RAW(ARW 등)는 절대 올리지 않는다
 const VIDEO = { '.mp4': 'video/mp4' };
 const SCOPES = ['photoslibrary.appendonly', 'youtube.upload', 'youtube.readonly'].map(s => 'https://www.googleapis.com/auth/' + s).join(' ');
@@ -116,29 +119,32 @@ async function uploadPhoto(tok, file, mime) {
 }
 
 // ---- 유튜브 (이어받기) ----
-async function uploadVideo(tok, file, size, title = fname(file).replace(/\.[^.]+$/, '')) {
-  if (DRY) return 'dry' + randomBytes(4).toString('hex');
-  const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', 'X-Upload-Content-Type': 'video/*', 'X-Upload-Content-Length': String(size) }, body: JSON.stringify({ snippet: { title }, status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false } }) });
+// onSent(보낸 바이트): 시작할 때 0, 서버가 조각을 받을 때마다, 끝나면 size.
+export async function uploadVideo(tok, file, size, title = fname(file).replace(/\.[^.]+$/, ''), onSent = () => {}) {
+  if (DRY && !YT_UPLOAD) return 'dry' + randomBytes(4).toString('hex');
+  const init = await fetch((YT_UPLOAD || 'https://www.googleapis.com/upload/youtube/v3/videos') + '?uploadType=resumable&part=snippet,status', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', 'X-Upload-Content-Type': 'video/*', 'X-Upload-Content-Length': String(size) }, body: JSON.stringify({ snippet: { title }, status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false } }) });
   if (!init.ok) throw Object.assign(new Error('유튜브 시작 ' + init.status + ' ' + (await init.text()).slice(0, 300)), { quota: init.status === 403 });
-  const loc = init.headers.get('location'), CH = 16 * 1024 * 1024, fh = await open(file, 'r');
+  const loc = init.headers.get('location'), CH = 8 * 1024 * 1024, fh = await open(file, 'r'); // 256KB의 배수여야 한다
   const next = r => +(r.headers.get('range')?.split('-')[1] ?? -1) + 1;
   let pos = 0, fails = 0;
+  onSent(0);
   try {
     while (true) {
       const n = Math.min(CH, size - pos), buf = Buffer.alloc(n);
       await fh.read(buf, 0, n, pos);
       let r;
       try { r = await fetch(loc, { method: 'PUT', headers: { 'Content-Range': `bytes ${pos}-${pos + n - 1}/${size}` }, body: buf }); } catch { r = { status: 0 }; }
-      if (r.status === 200 || r.status === 201) return (await r.json()).id;
-      if (r.status === 308) { pos = next(r); fails = 0; continue; }
+      if (r.status === 200 || r.status === 201) { onSent(size); return (await r.json()).id; }
+      if (r.status === 308) { pos = next(r); fails = 0; onSent(pos); continue; }
       if (++fails > 5 || (r.status >= 400 && r.status < 500 && r.status !== 408)) throw new Error('유튜브 업로드 ' + r.status);
       // 끊김: 서버가 어디까지 받았는지 물어 이어간다
       const q = await fetch(loc, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}` } }).catch(() => ({ status: 0 }));
-      if (q.status === 200 || q.status === 201) return (await q.json()).id;
+      if (q.status === 200 || q.status === 201) { onSent(size); return (await q.json()).id; }
       if (q.status === 308) pos = next(q);
     }
   } finally { await fh.close(); }
 }
+const progress = (size, n, of) => sent => console.log(JSON.stringify({ progress: [sent, size, n, of] }));
 async function ytStatus(tok, id) {
   if (DRY) return { processed: false, privacy: 'unlisted' };
   const j = await (await fetch(`https://www.googleapis.com/youtube/v3/videos?part=status&id=${id}`, { headers: { Authorization: 'Bearer ' + tok } })).json();
@@ -188,16 +194,20 @@ async function confirmVideo(tok, r, keep, notes) { // 처리완료 확인. 아�
 async function upload(kind, day) {
   const files = (await scan(checkDay(day))).filter(f => f.kind === kind), tok = await accessToken(), { rec, keep } = await open_db();
   const report = { uploaded: [], failed: [], notes: [], remaining: 0, quota: false };
-  for (const f of files) {
-    const r = await rec(f);
+  const recs = [];
+  for (const f of files) recs.push(await rec(f)); // 해시는 한 번만(큰 영상은 몇 초씩 걸린다)
+  const todo = recs.filter(r => kind === 'video' && !r.videoId).length;
+  let n = 0;
+  for (const [i, f] of files.entries()) {
+    const r = recs[i];
     try {
       if (kind === 'photo' && !r.photoId) { r.photoId = await uploadPhoto(tok, f.path, f.mime); r.at = new Date().toISOString(); report.uploaded.push(f.path); await keep(r); }
       if (kind === 'video' && !report.quota) {
-        if (!r.videoId) { r.videoId = await uploadVideo(tok, f.path, f.size); r.at = new Date().toISOString(); report.uploaded.push(f.path); await keep(r); }
+        if (!r.videoId) { r.videoId = await uploadVideo(tok, f.path, f.size, undefined, progress(f.size, ++n, todo)); r.at = new Date().toISOString(); report.uploaded.push(f.path); await keep(r); }
         await confirmVideo(tok, r, keep, report.notes);
       }
     } catch (e) { report.failed.push(`${f.path}: ${e.message}`); if (e.quota) report.quota = true; }
-    if (kind === 'video' && !(await rec(f)).videoId) report.remaining++; // 하루 할당량에 걸려 못 올린 개수
+    if (kind === 'video' && !r.videoId) report.remaining++; // 하루 할당량에 걸려 못 올린 개수
   }
   console.log(JSON.stringify(report));
   if (report.failed.length && !report.quota) process.exitCode = 1;
@@ -209,7 +219,7 @@ async function uploadFinal(day, file) {
   if (extname(file).toLowerCase() !== '.mp4') throw new Error('MP4만 올릴 수 있음');
   const size = (await stat(file)).size, tok = await accessToken(), { rec, keep } = await open_db();
   const r = await rec({ path: file, size }), action = finalAction(r);
-  if (action === 'upload') { r.videoId = await uploadVideo(tok, file, size, finalTitle(day)); r.at = new Date().toISOString(); }
+  if (action === 'upload') { r.videoId = await uploadVideo(tok, file, size, finalTitle(day), progress(size, 1, 1)); r.at = new Date().toISOString(); }
   r.final = true;
   const s = await ytStatus(tok, r.videoId);
   r.privacy = s.privacy; r.ytProcessed = s.processed;

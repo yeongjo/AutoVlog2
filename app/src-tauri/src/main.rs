@@ -363,18 +363,68 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
     tauri::async_runtime::spawn_blocking(move || {
         let mut c = std::process::Command::new("node");
         c.args([script.to_str().unwrap(), &what, &day]).args(file);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
-        let o = c.output().map_err(|e| format!("node 실행 실패: {e}"))?;
-        let v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| format!("결과를 읽지 못함: {}", String::from_utf8_lossy(&o.stderr).trim()))?;
-        match v["error"].as_str() { Some(e) => Err(e.into()), None => Ok(v) }
+        run_sync(c, |p| { let _ = app.emit("upload-progress", p); })
     }).await.map_err(|e| e.to_string())?
+}
+
+static SYNC_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SYNC_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const SYNC_CANCELLED: &str = "업로드를 취소했어요";
+
+/// Runs the sync script, handing each `{"progress": …}` line to `on_progress` as it comes; the last other line is the result.
+fn run_sync(mut c: std::process::Command, mut on_progress: impl FnMut(serde_json::Value)) -> Result<serde_json::Value, String> {
+    use std::io::BufRead;
+    use std::sync::atomic::Ordering::Relaxed;
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    SYNC_CANCEL.store(false, Relaxed);
+    let mut child = c.spawn().map_err(|e| format!("node 실행 실패: {e}"))?;
+    SYNC_PID.store(child.id(), Relaxed);
+    let mut last = String::new();
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+        match serde_json::from_str::<serde_json::Value>(&line) {
+            Ok(mut v) if v.get("progress").is_some() => on_progress(v["progress"].take()),
+            _ if !line.trim().is_empty() => last = line,
+            _ => {}
+        }
+    }
+    let o = child.wait_with_output().map_err(|e| e.to_string())?; // ponytail: stderr is read after stdout ends; fine for node's short warnings
+    SYNC_PID.store(0, Relaxed);
+    if SYNC_CANCEL.load(Relaxed) {
+        return Err(SYNC_CANCELLED.into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&last).map_err(|_| format!("결과를 읽지 못함: {}", String::from_utf8_lossy(&o.stderr).trim()))?;
+    match v["error"].as_str() { Some(e) => Err(e.into()), None => Ok(v) }
+}
+
+/// Stops a running upload (node and anything it started). What finished before stays recorded; the cut-off file goes next time.
+#[tauri::command]
+fn sync_cancel() {
+    let pid = SYNC_PID.load(std::sync::atomic::Ordering::Relaxed);
+    if pid != 0 {
+        SYNC_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+        ff::kill_pid(pid);
+    }
 }
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, analyze, render, replacement, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, open_out, save_session, load_session, recent_projects, forget_project])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sync_progress_lines_stream_and_the_last_line_is_the_result() {
+        let mut c = std::process::Command::new("node");
+        c.args(["-e", r#"console.log('{"progress":[0,10,1,2]}'); console.log('{"progress":[10,10,1,2]}'); console.log('{"videoId":"x"}')"#]);
+        let mut seen = vec![];
+        let v = super::run_sync(c, |p| seen.push(p)).unwrap();
+        assert_eq!(v["videoId"], "x");
+        assert_eq!(seen, vec![serde_json::json!([0, 10, 1, 2]), serde_json::json!([10, 10, 1, 2])]);
+    }
 }
