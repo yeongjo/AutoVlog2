@@ -526,9 +526,9 @@ function App() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMenu(null);
-      // Delete/Backspace removes the selected cut, unless typing in a field or tapping beats (Backspace = drop a tap there)
+      // Delete/Backspace removes the selected cut, unless typing in a field or a panel is open (Backspace = drop a tap while tapping)
       const t = e.target as HTMLElement;
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !tapping && !t.closest('input, textarea, select, [contenteditable="true"]')) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !tapping && !choosingStart && !tasteOpen &&!t.closest('input, textarea, select, [contenteditable="true"]')) {
         e.preventDefault(); setMenu(null); remove(); return;
       }
       const key = e.key.toLowerCase();
