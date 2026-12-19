@@ -182,8 +182,12 @@ impl Store {
         self.history.iter().any(|e| e.liked) && self.history.iter().any(|e| !e.liked)
     }
 
-    /// Records one answer for exactly this file and range (seconds); replaces an earlier answer for it.
-    /// Does not train, and drops any pending evaluation.
+    pub fn answered(&self, path: &str, start: f64, end: f64) -> bool {
+        let id = span_id(path, start, end);
+        self.history.iter().any(|e| e.id == id)
+    }
+
+    /// Replaces an earlier answer for the same range and drops any pending evaluation.
     pub fn record(&mut self, path: &str, start: f64, end: f64, liked: bool, features: Vec<f64>) -> Result<(), String> {
         if path.is_empty() || path.len() > 4096 || !(start >= 0.0) || !(end >= start) || features.len() != SIZE || features.iter().any(|x| !x.is_finite()) {
             return Err("잘못된 취향 응답".into());
@@ -389,6 +393,7 @@ mod tests {
     fn same_range_replaces_the_earlier_answer_other_ranges_stay() {
         let mut s = Store::default();
         s.record("a.mp4", 1.0, 3.0, true, busy(0)).unwrap();
+        assert!(s.answered("a.mp4", 1., 3.) && !s.answered("a.mp4", 1., 4.));
         s.record("a.mp4", 1.0, 3.0, false, busy(0)).unwrap();
         assert_eq!((s.status().liked, s.status().disliked), (0, 1));
         s.record("a.mp4", 1.000001, 3.0, true, busy(0)).unwrap();

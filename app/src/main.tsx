@@ -8,8 +8,10 @@ import './style.css';
 import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, trimAt, dragEdge, follow, artSlice, tiles, zoomAt, keepInView, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
 type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
+import { ChoicesPanel } from './ChoicesPanel';
+import { changes, styles, variant, type Signal } from './choices';
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
-type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
+type Media = { excluded?: boolean; id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
 type Analysis = { proxy: string; candidates: Cand[]; shake?: number[]; gyro?: boolean };
 type Evaluation = { verdict: 'passed' | 'failed' | 'insufficient'; message: string; training_count: number; holdout_count: number; baseline_accuracy: number | null; candidate_accuracy: number | null; baseline_loss: number | null; candidate_loss: number | null };
 type Taste = { liked: number; disliked: number; version: number; can_rollback: boolean; evaluation: Evaluation | null };
@@ -17,7 +19,7 @@ type Taste = { liked: number; disliked: number; version: number; can_rollback: b
 type Seg = { start: number; end: number; text: string };
 // reason: the subscription AI's one line on why it picked this span
 // caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
-type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string };
+export type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
 // a folder edited before, as the start screen lists it (session::Project)
 type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
@@ -501,6 +503,9 @@ function TastePanel({ t, run, onClose }: { t: Taste; run: (cmd: string) => void;
 
 function App() {
   const [folder, setFolder] = useState('');
+  const [excluded, setExcluded] = useState<Cut[]>([]);
+  const [plans, setPlans] = useState<Cut[][] | null>(null);
+  const feedback = useRef(new WeakMap<Cut[], Record<string, Signal>>());
   const [cuts, setCuts] = useState<Cut[]>([]);
   const [sel, setSel] = useState(0);
   const [busy, setBusy] = useState('');
@@ -551,7 +556,7 @@ function App() {
   }
   async function runTaste(cmd: string) {
     if (cmd === 'taste_reset' && !(await ask('취향 응답, 모델, 이전 모델을 모두 지웁니다. 원본과 저장한 컷은 그대로입니다.', { title: '취향 초기화', kind: 'warning' }))) return;
-    try { setError(''); setTaste(await invoke<Taste>(cmd)); if (cmd === 'taste_reset') { setAnswers({}); saved.current = {}; } } catch (e) { setError(String(e)); }
+    try { setError(''); setTaste(await invoke<Taste>(cmd)); if (cmd === 'taste_reset') { setAnswers({}); saved.current = {}; feedback.current = new WeakMap(); } } catch (e) { setError(String(e)); }
   }
   // 날짜 화면의 업로드/지우기: the day is the folder name (260725)
   const day = name(folder.replace(/[\\/]+$/, '')) ?? '';
@@ -628,7 +633,12 @@ function App() {
   // the open menu: a grid card's right-click menu (i = the cut), a header menu, or a start screen card's
   const [menu, setMenu] = useState<{ x: number; y: number; kind: 'cut' | 'load' | 'out' | 'more' | 'project'; i?: number; folder?: string } | null>(null);
   const menuAt = (e: React.MouseEvent, kind: 'load' | 'out' | 'more') => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMenu(menu?.kind === kind ? null : { x: r.left, y: r.bottom + 4, kind }); };
-  const edit = (next: Cut[], key = '') => {
+  const edit = (next: Cut[], key = '', manual = false) => {
+    if (manual || key) feedback.current.set(next, changes(feedback.current.get(cutsRef.current) ?? {}, cutsRef.current, next));
+    else if (feedback.current.has(cutsRef.current)) {
+      const retained = new Set(next);
+      if (cutsRef.current.every(c => retained.has(c))) feedback.current.set(next, feedback.current.get(cutsRef.current)!);
+    }
     const now = Date.now();
     setNote(null);
     // a boundary drag in the whole preview is one step however long it pauses
@@ -642,7 +652,7 @@ function App() {
   const move = (d: number, from = sel) => { const j = from + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[from], n[j]] = [n[j], n[from]]; edit(n); setSel(j); };
   const remove = (at = sel) => {
     if (!cuts[at]) return;
-    edit(cuts.filter((_, i) => i !== at)); setSel(selAfterRemove(at, cuts.length)); setNote({ text: '삭제됨', sel: at });
+    edit(cuts.filter((_, i) => i !== at), '', true); setSel(selAfterRemove(at, cuts.length)); setNote({ text: '삭제됨', sel: at });
     if (cuts.length === 1) setPreviewing(false);
   };
   // a new cut of the same video from the play position (4 s, kept inside the video), right after the current one
@@ -722,6 +732,7 @@ function App() {
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog.choices[open]')) return;
       if (e.key === 'Escape') setMenu(null);
       // Delete/Backspace removes the selected cut, unless typing in a field or a panel is open (Backspace = drop a tap while tapping)
       const t = e.target as HTMLElement;
@@ -765,10 +776,11 @@ function App() {
       const j = await invoke<string | null>('load_session', { folder: f }).catch(() => null);
       if (j) { await resume(j); return; }
     }
-    setFolder(f); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
+    setFolder(f); setExcluded([]); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
-      const media = await invoke<Media[]>('scan', { folder: f });
-      const list: Cut[] = media.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(VIDEO_SECS, m.duration) }));
+      const media = await invoke<Media[]>('scan', { folder: f, includeExcluded: true });
+      setExcluded(media.filter(m => m.excluded).map(m => ({ ...m, start: 0, end: PHOTO_SECS })));
+      const list: Cut[] = media.filter(m => !m.excluded).map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(VIDEO_SECS, m.duration) }));
       setCuts(list);
       const vids = list.filter((c) => c.kind === 'video');
       let done = 0;
@@ -819,6 +831,22 @@ function App() {
       return { ...c, start, end, caption: undefined, reason: undefined };
     }));
   };
+  async function compare() {
+    setBusy('편집안 만드는 중');
+    try {
+      const options = await Promise.all(styles.map(async style => {
+        const list = variant(cuts, style);
+        for (const c of list) {
+          if (!c.speech?.length || !c.analysis?.candidates.length) continue;
+          [c.start, c.end] = await invoke<[number, number]>('protect', { start: c.start, end: c.end, segs: c.speech, duration: c.duration });
+        }
+        return snapped(list);
+      }));
+      if (cuts === cutsRef.current) setPlans(options);
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(''); }
+  }
+
   async function exportEdit() {
     const d = await open({ directory: true });
     if (typeof d !== 'string') return;
@@ -870,9 +898,9 @@ function App() {
   // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
   useEffect(() => {
     if (!cuts.length) return;
-    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts }) }).catch(() => {}); }, 1000);
+    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }) }).catch(() => {}); }, 1000);
     return () => clearTimeout(t);
-  }, [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab]);
+  }, [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
   const [home, setHome] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -901,6 +929,7 @@ function App() {
     const f = d.folder ?? d.videos ?? d.photos ?? '';
     if (f) await invoke('allow_folder', { folder: f });
     setFolder(f); setSubs(d.subs ?? true); setStab(d.stab ?? false);
+    setExcluded(d.excluded ?? []);
     setCuts(d.cuts); setSel(0);
     await setBgm(d.bgm ?? '', d.bgmStart ?? 0, d.bgmEnd ?? null);
   }
@@ -910,7 +939,14 @@ function App() {
   async function render() {
     setError(''); setReport(null); setPosted(null); setProg(['cut', 0, cuts.length]); setRenderAt(Date.now()); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { folder, bgm, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      const result = await invoke<Report>('render', { folder, bgm, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) });
+      setReport(result);
+      if (result.decode_ok) for (const s of Object.values(feedback.current.get(cuts) ?? {})) {
+        if (!s.liked && cuts.some(c => c.path === s.path && c.start < s.end && c.end > s.start)) continue;
+        try {
+          setTaste(await invoke<Taste>('taste_answer', { path: s.path, takenAt: s.taken_at, start: s.start, end: s.end, liked: s.liked, inferred: true }));
+        } catch (e) { setError('취향 반영 실패 · ' + String(e)); }
+      }
     } catch (e) { if (!String(e).includes('렌더를 취소')) setError(String(e)); } // a cancel just closes the bar
     setBusy(''); setProg(null); listRenders();
   }
@@ -944,6 +980,7 @@ function App() {
             </select>
             <input className="ask" value={request} onChange={(e) => setRequest(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !busy) void applyPlan(); }} placeholder="요청 (예: 잔잔하게, 바다 장면 위주)" spellCheck={false} disabled={!!busy} />
           </>}
+          <button className="txt" title="로컬 편집안 비교 · 제외한 사진 복원" disabled={!!busy || !cuts.length} onClick={compare}>비교</button>
           <button className="go" title={engine ? '이 요청으로 편집안 만들기 (렌더는 하지 않음)' : '분석 추천 구간으로 편집안 다시 만들기'} disabled={!!busy || !cuts.length} onClick={applyPlan}>적용</button>
         </span>
         <span className="grp"><i>3</i>
@@ -976,7 +1013,7 @@ function App() {
           ))}
           {drag && <i className="drop" style={{ left: drag.left, top: drag.top, height: drag.height }} />}
         </section>
-        <section className="panel">{cur && previewing ? <FullPreview cuts={cuts} sel={sel} onCut={setSel} onEdit={edit} onMenu={(e, i) => setMenu({ x: e.clientX, y: e.clientY, kind: 'cut', i })} subs={subs} bgm={bgm} bgmStart={bgmStart} bgmEnd={bgmEnd} onClose={() => setPreviewing(false)} /> : cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} pending={!!pending[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} /> : <p className="empty">폴더를 고르세요</p>}</section>
+        <section className="panel">{cur && previewing ? <FullPreview cuts={cuts} sel={sel} onCut={setSel} onEdit={(n,k) => edit(n,k,true)} onMenu={(e, i) => setMenu({ x: e.clientX, y: e.clientY, kind: 'cut', i })} subs={subs} bgm={bgm} bgmStart={bgmStart} bgmEnd={bgmEnd} onClose={() => setPreviewing(false)} /> : cur ? <Editor cut={cur} answer={answers[spanKey(cur)]} pending={!!pending[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} /> : <p className="empty">폴더를 고르세요</p>}</section>
       </main>
       {sync && (
         <div className="sync" onClick={() => setSync(null)}>
@@ -1069,6 +1106,14 @@ function App() {
           {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); invoke('forget_project', { folder: f }).then(() => setProjects((l) => l.filter((p) => p.folder !== f))).catch((e) => setError(String(e))); }}><Icon d="M6 6l12 12M18 6 6 18" />목록에서 빼기</button>}
         </div>
       )}
+      {plans && <ChoicesPanel plans={plans} excluded={excluded.filter(p => !cuts.some(c => c.path === p.path))} close={() => setPlans(null)}
+        choose={list => { edit(list); setSel(0); setPlans(null); setNote({ text: '편집안 적용됨', sel: -1 }); }}
+        restore={photo => {
+          const next = [...cuts], i = cuts.findIndex(c => c.taken_at > photo.taken_at);
+          const at = i < 0 ? cuts.length : i;
+          next.splice(at, 0, photo);
+          edit(next); setSel(at); setPlans(null); setNote({ text: '사진 복원됨', sel: -1 });
+        }} />}
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
       {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} end={bgmEnd} total={total} onClose={() => setChoosingStart(false)} onApply={(start, end) => { setBgmStart(start); setBgmEnd(end); setChoosingStart(false); }} />}
       {tapping && bgm && <TapPanel music={bgm} start={musicStart(bgmStart, bgmEnd, total, beats?.length ?? 0)} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}

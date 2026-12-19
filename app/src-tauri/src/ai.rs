@@ -39,7 +39,7 @@ fn prompt(brief: &Brief) -> String {
     let req = brief.request.trim();
     format!(
         "Follow SKILL.md in the current folder: read bundle.json and the reference images, then rewrite edit.json as the cut plan \
-         for a vlog of about {:.0} seconds. {}A video's referenceImage is its scene sheet: one frame every sceneStepSec seconds, \
+         for a vlog of about {:.0} seconds. {}A video's referenceImage is its scene sheet: use sceneSeconds for exact cell times, sceneStepSec is null for adaptive sampling, \
          row by row, each cell's yellow number is the second it shows; its analysis.subtitles are in seconds (startSec/endSec) on the same clock. \
          For each video pick its most fun span (a person's reaction or laugh, a line said to its end, the peak of a movement, \
          an action that starts and finishes in one shot) and give a one-line reason in the clip's \"reason\". \
@@ -96,6 +96,14 @@ pub fn edit_with(exe: &Path, args: impl Fn(&Path) -> Vec<String>, root: &Path, s
     CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     let name = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let dir = PathBuf::from(exchange::export(root, &chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string(), sources, timeline, brief)?);
+    // Providers tokenize differently. Bound both serialized input and visual references before launching a CLI.
+    let bytes = ["bundle.json", "edit.json"].iter().map(|p| dir.join(p).metadata().map(|m| m.len())).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    let images = std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten().filter(|e| !matches!(e.path().extension().and_then(|x| x.to_str()), Some("json" | "md"))).count();
+    // Approximate text at three UTF-8 bytes/token and reserve 1,024 tokens per sheet.
+    let estimated_tokens = bytes.iter().sum::<u64>().div_ceil(3) + 1024 * images as u64;
+    if estimated_tokens > 128_000 || images > 64 {
+        return Err("AI 입력 한도를 넘었어요. 컷 수를 줄이거나 로컬 편집안을 선택하세요.".into());
+    }
     let file = dir.join("edit.json");
     let before = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let a = args(&dir);
@@ -196,6 +204,9 @@ mod tests {
         };
         let timeline = [Clip { source_id: src[0].path.clone(), start: 0.0, dur: 2.0, subtitle: None, reason: None }];
         let b = brief(30.0, "");
+        let huge = brief(30., &"가".repeat(130_000));
+        let err = edit_with(&cmd, |_| panic!("must reject before CLI launch"), &root, &src, &timeline, &huge, 30, |_| {}).unwrap_err();
+        assert!(err.contains("입력 한도"));
         let clips = edit_with(&cmd, script(answer(5000)), &root, &src, &timeline, &b, 30, |_| {}).unwrap();
         assert_eq!(clips, vec![Clip { source_id: src[1].path.clone(), start: 5.0, dur: 3.0, subtitle: Some("맞춤법 고친 자막".into()), reason: None }]);
         // the CLI ran but left edit.json alone

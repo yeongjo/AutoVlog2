@@ -80,7 +80,8 @@ pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], 
     for (i, s) in sources.iter().enumerate() {
         let scene = (s.kind == "video").then_some(refs[i]).flatten().and_then(|p| {
             let f = format!("scenes_{i}.jpg");
-            scene_sheet(p, s.duration, &dir.join(&f)).ok().map(|step| (f, step))
+            let times = samples(s);
+            sheet(p, &times, &dir.join(&f)).ok().map(|_| (f, times))
         });
         let (reference, sheet_cell) = match &cell[i] {
             Some((f, k)) => (Some(f.clone()), Some(*k)),
@@ -94,12 +95,13 @@ pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], 
         media.push(json!({
             "source": {"path": s.path, "type": s.kind, "duration": ms(s.duration), "takenAt": s.taken_at},
             "analysis": {
-                "highlights": s.candidates.iter().map(|c| json!({"startSec": sec(c.start), "endSec": sec(c.end), "score": sec(c.score * 10.0) / 10.0})).collect::<Vec<_>>(),
-                "subtitles": s.speech.iter().map(|g| json!({"startSec": sec(g.start), "endSec": sec(g.end), "text": g.text})).collect::<Vec<_>>(),
+                "highlights": s.candidates.iter().take(16).map(|c| json!({"startSec": sec(c.start), "endSec": sec(c.end), "score": sec(c.score * 10.0) / 10.0})).collect::<Vec<_>>(),
+                "subtitles": speech_sample(s).map(|g| json!({"startSec": sec(g.start), "endSec": sec(g.end), "text": g.text})).collect::<Vec<_>>(),
             },
             "referenceImage": reference,
             "sheetCell": sheet_cell,
-            "sceneStepSec": scene.map(|x| x.1),
+            "sceneStepSec": scene.as_ref().filter(|x| x.1 == scene_secs(s.duration)).map(|_| scene_step(s.duration)),
+            "sceneSeconds": scene.map(|x| x.1),
         }));
     }
     let clips = |with_sub: bool| -> Vec<Value> {
@@ -166,19 +168,47 @@ pub fn scene_secs(duration: f64) -> Vec<usize> {
     (0..n).map(|k| k * step).collect()
 }
 
-/// One frame every `scene_step` seconds of a video tiled into one JPEG, each cell labeled with its second.
-/// Returns the step.
+// Keep speech around the top picks first, then cover the remaining clock.
+fn speech_sample(s: &Source) -> impl Iterator<Item = &crate::speech::Seg> {
+    let mut ids = std::collections::BTreeSet::new();
+    let n = s.speech.len();
+    for i in 0..n.min(48) { ids.insert(i * (n - 1) / n.clamp(2, 48).saturating_sub(1)); }
+    for c in s.candidates.iter().take(16) {
+        for (i, _) in s.speech.iter().enumerate().filter(|(_,g)| g.end > c.start && g.start < c.end).take(1) {
+            ids.insert(i);
+        }
+    }
+    ids.into_iter().map(|i| &s.speech[i])
+}
+
+fn samples(s: &Source) -> Vec<usize> {
+    if s.duration <= SCENE_CELLS as f64 || s.candidates.is_empty() { return scene_secs(s.duration); }
+    let mut times = std::collections::BTreeSet::new();
+    let last = s.duration.ceil() as usize - 1;
+    for i in 0..32 { times.insert(i * last / 31); }
+    for c in s.candidates.iter().take(16) {
+        times.insert((((c.start + c.end) / 2.) as usize).min(last));
+    }
+    times.into_iter().collect()
+}
+
+#[cfg(test)]
 pub fn scene_sheet(video: &str, duration: f64, out: &Path) -> Result<usize, String> {
-    let (step, n) = (scene_step(duration), scene_secs(duration).len());
+    sheet(video, &scene_secs(duration), out).map(|_| scene_step(duration))
+}
+
+fn sheet(video: &str, times: &[usize], out: &Path) -> Result<(), String> {
+    let n = times.len();
+    let select = times.iter().map(|t| format!("eq(n,{t})")).collect::<Vec<_>>().join("+");
     let (w, h) = SCENE_CELL;
     let (cols, rows) = (n.min(SCENE_COLS), n.div_ceil(SCENE_COLS));
     // keyframes only (the proxy has one every 12 frames): a frame is at most ~0.2 s off its label
     let vf = format!(
-        "fps=1/{step},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1,setsar=1,format=yuvj420p,\
-         drawtext=fontfile='C\\:/Windows/Fonts/arialbd.ttf':text='%{{eif\\:n*{step}\\:d}}':x=4:y=4:fontsize=26:fontcolor=yellow:box=1:boxcolor=black@0.75:boxborderw=4,\
+        "fps=1:round=up,select='{select}',scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1,setsar=1,format=yuvj420p,\
+         drawtext=fontfile='C\\:/Windows/Fonts/arialbd.ttf':text='%{{eif\\:t\\:d}}':x=4:y=4:fontsize=26:fontcolor=yellow:box=1:boxcolor=black@0.75:boxborderw=4,\
          tile={cols}x{rows}:padding=4:color=gray"
     );
-    crate::ff::ffmpeg(&["-y", "-v", "error", "-skip_frame", "nokey", "-i", video, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "3", out.to_str().unwrap()]).map(|_| step)
+    crate::ff::ffmpeg(&["-y", "-v", "error", "-skip_frame", "nokey", "-i", video, "-an", "-vf", &vf, "-frames:v", "1", "-q:v", "3", out.to_str().unwrap()]).map(|_| ())
 }
 
 /// Shortest AI pick kept as is (the longest is `speech::MAX_LEN`).
@@ -308,6 +338,17 @@ mod tests {
         let dir = PathBuf::from(export(&d, "one", &sources[..1], &tl[..0], &Brief::default()).unwrap());
         let b: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("bundle.json")).unwrap()).unwrap();
         assert_eq!((b["media"][0]["referenceImage"].as_str(), b["media"][0]["sheetCell"].as_u64()), (Some("reference_0.jpg"), None));
+    }
+
+    #[test]
+    fn long_video_keeps_coverage_and_picks_within_budget() {
+        let mut s = src("a", "video", 3600.);
+        s.candidates = crate::analysis::candidates(&Default::default(), &Default::default(), &[], s.duration);
+        assert!(s.candidates.iter().any(|c| c.start > 3000.));
+        let times = samples(&s);
+        assert!(times.len() <= 48 && times.contains(&1) && times.contains(&3599));
+        s.speech = (0..900).map(|i| crate::speech::Seg { start: i as f64, end: i as f64 + 1., text: String::new() }).collect();
+        assert!(speech_sample(&s).count() <= 64);
     }
 
     #[test]

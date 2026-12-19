@@ -49,7 +49,7 @@ pub struct Analysis {
     pub version: u32,
 }
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// seconds of gap kept between recommended spans, so back-to-back picks collapse into the better one
 const GAP: f64 = 3.0;
 
@@ -154,17 +154,28 @@ pub fn candidates(audio: &BTreeMap<usize, f64>, motion: &BTreeMap<usize, f64>, c
             let mean = |m| (s..s + secs).map(|i| at(m, i)).sum::<f64>() / secs as f64;
             let (a, mo) = (mean(audio), mean(motion));
             // a window that spans a scene cut shows two shots; mild penalty keeps single-scene windows ahead
-            let straddles = cuts.iter().any(|&c| c > s as f64 + 0.5 && c < s as f64 + len - 0.5);
+            let first = cuts.partition_point(|&c| c <= s as f64 + 0.5);
+            let straddles = cuts.get(first).is_some_and(|&c| c < s as f64 + len - 0.5);
             Candidate { start: s as f64, end: s as f64 + len, score: (0.6 * a + 0.4 * mo) * if straddles { 0.8 } else { 1.0 }, audio: a, motion: mo, ..Default::default() }
         })
         .collect();
     spans.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.start.total_cmp(&b.start)));
     let mut out: Vec<Candidate> = vec![];
+    // Reserve temporal coverage before filling remaining slots by score.
+    let regions = (duration / 45.0).floor().min(8.0) as usize;
+    let limit = MAX_CANDIDATES + regions;
+    for i in 0..regions {
+        if let Some(c) = spans.iter().find(|c| (c.start * regions as f64 / duration) as usize == i
+            && out.iter().all(|o| (o.start - c.start).abs() >= len + GAP)) {
+            out.push(c.clone());
+        }
+    }
     for c in spans {
-        if out.len() < MAX_CANDIDATES && out.iter().all(|o| (o.start - c.start).abs() >= len + GAP) {
+        if out.len() < limit && out.iter().all(|o| (o.start - c.start).abs() >= len + GAP) {
             out.push(c);
         }
     }
+    out.sort_by(|a,b| b.score.total_cmp(&a.score));
     out
 }
 

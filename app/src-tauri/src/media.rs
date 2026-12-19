@@ -11,6 +11,7 @@ pub struct Media {
     pub path: String,
     pub taken_at: String,
     pub duration: f64,
+    pub excluded: bool,
 }
 
 /// MP4 creation_time is UTC; EXIF is already local. Both end up as local wall-clock time.
@@ -69,7 +70,7 @@ pub fn scan(folder: &str) -> Vec<Media> {
 
 fn mk(kind: &'static str, p: &Path, t: NaiveDateTime, duration: f64) -> Media {
     let path = p.to_string_lossy().into_owned();
-    Media { id: path.clone(), kind, path, taken_at: t.format("%Y-%m-%d %H:%M:%S").to_string(), duration }
+    Media { excluded: false, id: path.clone(), kind, path, taken_at: t.format("%Y-%m-%d %H:%M:%S").to_string(), duration }
 }
 
 #[cfg(test)]

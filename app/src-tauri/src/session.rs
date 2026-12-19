@@ -40,6 +40,9 @@ pub fn load(dir: &Path, folder: Option<&str>) -> Option<String> {
         None => read(dir.join("session.json"))?,
         Some(f) => [folder_file(dir, f), dir.join("session.json")].into_iter().filter_map(read).find(|v| v["folder"].as_str().is_some_and(|g| norm(g) == norm(f)))?,
     };
+    if let Some(photos) = v.get_mut("excluded").and_then(Value::as_array_mut) {
+        photos.retain(|c| c["path"].as_str().is_some_and(|p| Path::new(p).exists()));
+    }
     let cuts = v.get_mut("cuts")?.as_array_mut()?;
     cuts.retain(|c| c["path"].as_str().is_some_and(|p| Path::new(p).exists()));
     (!cuts.is_empty()).then(|| v.to_string())

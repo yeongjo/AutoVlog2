@@ -43,7 +43,7 @@ fn allow_folder(app: tauri::AppHandle, folder: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn scan(app: tauri::AppHandle, folder: String) -> Result<Vec<media::Media>, String> {
+async fn scan(app: tauri::AppHandle, folder: String, include_excluded: Option<bool>) -> Result<Vec<media::Media>, String> {
     if folder.trim().is_empty() {
         return Err("폴더를 고르세요".into());
     }
@@ -52,9 +52,8 @@ async fn scan(app: tauri::AppHandle, folder: String) -> Result<Vec<media::Media>
         // an export folder for the day wins; otherwise keep the best photo of each duplicate group
         let mut list = media::scan(&folder);
         if export.is_none() {
-            let paths: Vec<String> = list.iter().filter(|m| m.kind == "photo").map(|m| m.path.clone()).collect();
-            let keep: std::collections::HashSet<String> = photos::select(&folder, &paths).into_iter().filter(|p| p.pick).map(|p| p.path).collect();
-            list.retain(|m| m.kind != "photo" || keep.contains(&m.path));
+            photos::mark_bursts(&mut list);
+            if include_excluded != Some(true) { list.retain(|m| !m.excluded); }
         }
         list
     }).await.map_err(|e| e.to_string())
@@ -190,8 +189,13 @@ fn span_candidate(a: &analysis::Analysis, cache: &std::path::Path, path: &str, s
     (c, emb)
 }
 
-/// Records one explicit answer. The legacy classifier learns only when CLIP is unavailable.
+#[cfg(test)]
 fn answer_in(dir: &std::path::Path, path: &str, taken_at: &str, start: f64, end: f64, liked: bool) -> Result<prefs::Status, String> {
+    record_span(dir, path, taken_at, start, end, liked, false)
+}
+
+/// Records a span. The legacy classifier learns only when CLIP is unavailable.
+fn record_span(dir: &std::path::Path, path: &str, taken_at: &str, start: f64, end: f64, liked: bool, inferred: bool) -> Result<prefs::Status, String> {
     let cache = dir.join("cache");
     let a = analysis::cached(path, &cache).ok_or("분석 전입니다")?;
     if !(start.is_finite() && end.is_finite() && start >= 0.0 && end > start) {
@@ -200,6 +204,7 @@ fn answer_in(dir: &std::path::Path, path: &str, taken_at: &str, start: f64, end:
     let (c, emb) = span_candidate(&a, &cache, path, start, end);
     let f = selector::model_features(&c, taken_at, emb.as_ref().map(|e| e.vec.as_slice()));
     taste_edit(dir, |st| {
+        if inferred && st.answered(path, start, end) { return Ok(()); }
         st.record(path, start, end, liked, f)?;
         if emb.is_none() {
             let file = dir.join("prefs.json");
@@ -211,11 +216,11 @@ fn answer_in(dir: &std::path::Path, path: &str, taken_at: &str, start: f64, end:
     })
 }
 
-/// 👍/👎 on the span [start, end) of a video. Only this explicit answer is learned; the answer for the same range is replaced.
+/// 👍/👎 on the span [start, end) of a video. Explicit answers override inferred preferences.
 #[tauri::command]
-async fn taste_answer(app: tauri::AppHandle, path: String, taken_at: String, start: f64, end: f64, liked: bool) -> Result<prefs::Status, String> {
+async fn taste_answer(app: tauri::AppHandle, path: String, taken_at: String, start: f64, end: f64, liked: bool, inferred: Option<bool>) -> Result<prefs::Status, String> {
     let dir = data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || answer_in(&dir, &path, &taken_at, start, end, liked)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || record_span(&dir, &path, &taken_at, start, end, liked, inferred.unwrap_or(false))).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

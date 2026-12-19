@@ -1,21 +1,13 @@
 //! Photo choice, reusing PhotoPick's analysis (quality + dHash + CLIP aesthetic score) as a path dependency.
 //! 1) A day with an export folder (`<root>/export/<day>`, or `<photos>/export`) uses exactly those photos.
 //! 2) Otherwise near-duplicates are grouped by dHash and the best photo of each group is picked.
-//! Without the CLIP models (see clip.rs) every photo stays, unscored.
+//! Sharpness and exposure work even without CLIP.
 use photopick::analysis::{self, Quality};
-use serde::Serialize;
+use crate::media::Media;
 use std::path::{Path, PathBuf};
 
-/// Same threshold PhotoPick uses to call two photos "similar" (Hamming distance of 64-bit dHash).
-const SIMILAR: u32 = 18;
-
-#[derive(Serialize, Clone)]
-pub struct Pick {
-    pub path: String,
-    /// aesthetic score, `None` when the model is missing
-    pub score: Option<f32>,
-    pub pick: bool,
-}
+/// Stricter threshold than PhotoPick uses to call two photos "similar" (Hamming distance of 64-bit dHash).
+const SIMILAR: u32 = 10;
 
 pub fn export_dir(photos: &Path) -> Option<PathBuf> {
     let day = photos.file_name()?;
@@ -36,7 +28,7 @@ fn similar(a: &Quality, b: &Quality) -> bool {
 }
 
 /// Groups consecutive-in-time near duplicates (`items` are in capture order) and returns the index of the best of each group.
-/// The aesthetic score decides. ponytail: only compares against the group's first photo (burst shots are adjacent).
+/// Compare against the first photo to avoid chaining different scenes.
 pub fn choose(items: &[(Quality, Option<f32>)]) -> Vec<bool> {
     let mut pick = vec![false; items.len()];
     let mut i = 0;
@@ -45,43 +37,39 @@ pub fn choose(items: &[(Quality, Option<f32>)]) -> Vec<bool> {
         while j < items.len() && similar(&items[i].0, &items[j].0) {
             j += 1;
         }
-        let best = (i..j).max_by(|a, b| items[*a].1.unwrap_or(0.0).total_cmp(&items[*b].1.unwrap_or(0.0))).unwrap();
+        let quality = |k: usize| {
+            let (q, aesthetic) = &items[k];
+            aesthetic.unwrap_or(5.0) + 0.55 * q.sharpness.ln_1p() - 3.0 * (q.clipped_dark + q.clipped_light)
+        };
+        let best = (i..j).max_by(|a, b| quality(*a).total_cmp(&quality(*b))).unwrap();
         pick[best] = true;
         i = j;
     }
     pick
 }
 
-/// `paths` in capture order. Returns one `Pick` each.
-pub fn select(photos_dir: &str, paths: &[String]) -> Vec<Pick> {
-    if let Some(ex) = export_dir(Path::new(photos_dir)) {
-        // exported photos are already the owner's choice: pick all of them, in the day's order of the files
-        let mut v: Vec<String> = std::fs::read_dir(ex).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_image(p)).map(|p| p.to_string_lossy().into_owned()).collect();
-        v.sort();
-        return v.into_iter().map(|path| Pick { path, score: None, pick: true }).collect();
+// Compare only consecutive photos within a burst. A video or unreadable photo ends the group.
+pub fn mark_bursts(list: &mut [Media]) {
+    let time = |m: &Media| chrono::NaiveDateTime::parse_from_str(&m.taken_at, "%Y-%m-%d %H:%M:%S").ok();
+    for group in list.chunk_by_mut(|a,b| a.kind == "photo" && b.kind == "photo"
+        && time(a).zip(time(b)).is_some_and(|(a,b)| (b-a).num_seconds().abs() <= 10)) {
+        if group.len() < 2 { continue; }
+        let mut items = vec![];
+        for m in group.iter() {
+            let Ok(img) = analysis::decode(Path::new(&m.path)) else {
+                items.push(None);
+                continue;
+            };
+            let score = crate::clip::with(|model| model.infer(&img).ok().map(|(_, s)| s)).flatten();
+            items.push(Some((analysis::quality(&img), score)));
+        }
+        let mut start = 0;
+        for run in items.split(Option::is_none) {
+            let selected = choose(&run.iter().flatten().cloned().collect::<Vec<_>>());
+            for (i, keep) in selected.into_iter().enumerate() { group[start+i].excluded = !keep; }
+            start += run.len() + 1;
+        }
     }
-    // no model -> no scores, so nothing can be ranked: show every photo
-    let scored = crate::clip::with(|m| {
-        paths
-            .iter()
-            .map(|p| {
-                let Ok(img) = analysis::decode(Path::new(p)) else { return (None, None) };
-                let score = m.infer(&img).ok().map(|(_, s)| s);
-                (Some(analysis::quality(&img)), score)
-            })
-            .collect::<Vec<(Option<Quality>, Option<f32>)>>()
-    });
-    let Some(items) = scored else {
-        return paths.iter().map(|p| Pick { path: p.clone(), score: None, pick: true }).collect();
-    };
-    // photos that fail to decode stay in (unscored) rather than silently vanishing
-    let ok: Vec<usize> = (0..items.len()).filter(|i| items[*i].0.is_some()).collect();
-    let chosen = choose(&ok.iter().map(|i| (items[*i].0.clone().unwrap(), items[*i].1)).collect::<Vec<_>>());
-    paths
-        .iter()
-        .enumerate()
-        .map(|(i, p)| Pick { path: p.clone(), score: items[i].1, pick: ok.iter().position(|o| *o == i).map(|k| chosen[k]).unwrap_or(true) })
-        .collect()
 }
 
 #[cfg(test)]
@@ -110,6 +98,11 @@ mod tests {
         std::fs::write(cam.join("export/b.png"), "x").unwrap();
         std::fs::remove_dir_all(root.join("export")).unwrap();
         assert_eq!(export_dir(&cam), Some(cam.join("export")));
+    }
+
+    #[test]
+    fn sharp_photo_wins_without_clip() {
+        assert_eq!(choose(&[(q("1", 80.), None), (q("0", 1.), None)]), vec![true, false]);
     }
 
     #[test]
