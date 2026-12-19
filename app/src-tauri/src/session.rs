@@ -181,3 +181,56 @@ mod tests {
         assert!(a.is_dir() && !d.join("session.json").exists());
     }
 }
+
+// Never prune a manual edit or replace the last open project during a batch.
+pub fn batch(dir: &Path, folder: &str, json: Option<&str>) -> Result<Option<String>, String> {
+    let dest = folder_file(dir, folder);
+    for file in [&dest, &dir.join("session.json")] {
+        let raw = match std::fs::read_to_string(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result.map_err(|e| e.to_string())?,
+        };
+        let v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if v["folder"].as_str().is_some_and(|f| norm(f) == norm(folder)) {
+            if json.is_some() || !v["cuts"].as_array().is_some_and(|cuts| !cuts.is_empty() &&
+                cuts.iter().all(|c| c["path"].as_str().is_some_and(|p| Path::new(p).is_file()))) {
+                return Err("기존 편집과 원본 파일을 확인해 주세요".into());
+            }
+            return Ok(Some(raw));
+        }
+        if file == &dest {
+            return Err("다른 프로젝트와 저장 이름이 겹칩니다".into());
+        }
+    }
+    if let Some(raw) = json {
+        let v: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        if v["folder"] != folder || !v["cuts"].as_array().is_some_and(|a| !a.is_empty()) {
+            return Err("저장할 편집이 없습니다".into());
+        }
+        std::fs::create_dir_all(dir.join("sessions")).map_err(|e| e.to_string())?;
+        let tmp = dest.with_extension(format!("{}.batch.tmp", std::process::id()));
+        std::fs::write(&tmp, raw).map_err(|e| e.to_string())?;
+        // Publish only if no editor saved this project in the meantime.
+        let result = std::fs::hard_link(&tmp, dest);
+        let _ = std::fs::remove_file(tmp);
+        result.map_err(|e| e.to_string())?;
+    }
+    Ok(None)
+}
+
+#[test]
+fn batch_preserves_manual_and_latest() {
+    let d = std::env::temp_dir().join(format!("av-batch-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let src = d.join("sample");
+    std::fs::write(&src, "test").unwrap();
+    let doc = |f: &str| serde_json::json!({"folder":f,"cuts":[{"path":src,"start":3}]}).to_string();
+    save(&d, &doc("manual")).unwrap();
+    assert!(batch(&d, "manual", Some(&doc("manual"))).is_err());
+    batch(&d, "new", Some(&doc("new"))).unwrap();
+    assert_eq!(batch(&d, "new", None).unwrap(), Some(doc("new")));
+    assert_eq!(load(&d, None), Some(doc("manual")));
+    std::fs::remove_file(src).unwrap();
+    assert!(batch(&d, "new", None).is_err());
+    std::fs::remove_dir_all(d).unwrap();
+}

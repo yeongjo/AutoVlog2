@@ -19,7 +19,7 @@ pub struct Render {
     /// the file was deleted; only the link is left
     #[serde(default)]
     pub gone: bool,
-    /// found in `out/` rather than recorded by a render: only the owner deletes it
+    /// Imported or batch output. Only the owner deletes it.
     #[serde(default)]
     pub keep: bool,
 }
@@ -88,7 +88,7 @@ pub fn of(dir: &Path, folder: &str) -> Result<Vec<Render>, String> {
 pub fn add(dir: &Path, new: Render) -> Result<(), String> {
     edit(dir, |l| {
         l.retain(|r| norm(&r.file) != norm(&new.file)); // taken in by a listing while the render was being checked
-        for r in l.iter_mut().filter(|r| !r.gone && !r.keep && norm(&r.folder) == norm(&new.folder)) {
+        for r in l.iter_mut().filter(|r| !new.keep && !r.gone && !r.keep && norm(&r.folder) == norm(&new.folder)) {
             r.gone = std::fs::remove_file(&r.file).is_ok();
         }
         l.retain(|r| !r.gone || r.url.is_some());
@@ -150,6 +150,12 @@ mod tests {
         remove(&d, &a3.to_string_lossy()).unwrap();
         assert!(!a3.exists());
         assert_eq!(all(&d).unwrap().len(), 1);
+        let manual = mk("manual.mp4", "day", 5);
+        let batch = d.join("batch.mp4");
+        std::fs::write(&batch, "x").unwrap();
+        add(&d, Render { folder: "day".into(), file: batch.to_string_lossy().into(), at: 6, duration: 60.0, url: None, gone: false, keep: true }).unwrap();
+        assert!(manual.exists() && batch.exists());
+        assert_eq!(of(&d, "day").unwrap().len(), 2);
     }
 
     #[test]

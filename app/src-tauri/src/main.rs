@@ -102,9 +102,12 @@ fn rank_in(dir: &std::path::Path, path: &str, taken_at: &str, a: &mut analysis::
 }
 
 #[tauri::command]
-async fn render(app: tauri::AppHandle, folder: String, cuts: Vec<render::Cut>, bgm: Option<String>, bgm_start: Option<f64>, bgm_end: Option<f64>) -> Result<render::Report, String> {
+async fn render(app: tauri::AppHandle, batch: Option<bool>, folder: String, cuts: Vec<render::Cut>, bgm: Option<String>, bgm_start: Option<f64>, bgm_end: Option<f64>) -> Result<render::Report, String> {
     let dir = data_dir(&app)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let lock = std::fs::File::options().create(true).read(true).write(true).truncate(false).open(dir.join("render.lock")).map_err(|e| e.to_string())?;
+    lock.try_lock().map_err(|_| "다른 렌더가 진행 중입니다".to_string())?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%f");
     let out = dir.join("out").join(format!("autovlog-{stamp}.mp4"));
     let work = dir.join("work");
     let file = out.to_string_lossy().to_string();
@@ -117,7 +120,7 @@ async fn render(app: tauri::AppHandle, folder: String, cuts: Vec<render::Cut>, b
     .map_err(|e| e.to_string())??;
     if !folder.trim().is_empty() {
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        renders::add(&dir, renders::Render { folder, file, at, duration: report.duration, url: None, gone: false, keep: false })?;
+        renders::add(&dir, renders::Render { folder, file, at, duration: report.duration, url: None, gone: false, keep: batch.unwrap_or(false) })?;
     }
     Ok(report)
 }
@@ -302,6 +305,11 @@ fn import_edit(file: String, sources: Vec<exchange::Source>) -> Result<Vec<excha
 
 /// Edit session (folders, BGM, cuts with their analysis) as one JSON text, autosaved by the screen.
 #[tauri::command]
+fn batch_session(app: tauri::AppHandle, folder: String, json: Option<String>) -> Result<Option<String>, String> {
+    session::batch(&data_dir(&app)?, &folder, json.as_deref())
+}
+
+#[tauri::command]
 fn save_session(app: tauri::AppHandle, json: String) -> Result<(), String> {
     session::save(&data_dir(&app)?, &json)
 }
@@ -436,7 +444,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, save_session, load_session, recent_projects, forget_project])
+        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, forget_project])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

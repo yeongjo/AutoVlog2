@@ -1,0 +1,12 @@
+.batchBar, .batchRow, .batchRecent { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.batchBar { margin-bottom: 18px; }
+.batchBar strong { flex: 1; font-size: 20px; }
+.batchBar span { flex: 1; font-size: 13px; color: var(--sub); }
+.batch select { font: inherit; }
+.batch progress { width: 100%; height: 10px; accent-color: var(--acc); margin-bottom: 8px; }
+.batchRow { background: var(--card); padding: 14px 18px; border-radius: 10px; margin-bottom: 6px; }
+.batchRow b { flex: 1; min-width: 150px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; direction: rtl; text-align: left; }
+.batchRow span { color: var(--sub); max-width: 50%; overflow-wrap: anywhere; }
+.batch .batchRow .err, .batch [role=alert] { flex: initial; white-space: normal; margin: 0; color: #b63624; }
+.batchActions { display: flex; justify-content: flex-end; gap: 10px; min-width: 154px; }
+.batchActions:empty { display: none; }

@@ -1,3 +1,5 @@
+import { Batch } from './BatchPanel';
+import { PHOTO_SECS, VIDEO_SECS, sources, timelineOf, fromClips, shakeOf, renderCuts } from './batch';
 import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
@@ -7,34 +9,28 @@ import { open, ask } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, trimAt, dragEdge, follow, artSlice, tiles, zoomAt, keepInView, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
-type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
+export type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
-type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
-type Analysis = { proxy: string; candidates: Cand[]; shake?: number[]; gyro?: boolean };
+export type Media = { id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
+export type Analysis = { proxy: string; candidates: Cand[]; shake?: number[]; gyro?: boolean };
 type Evaluation = { verdict: 'passed' | 'failed' | 'insufficient'; message: string; training_count: number; holdout_count: number; baseline_accuracy: number | null; candidate_accuracy: number | null; baseline_loss: number | null; candidate_loss: number | null };
 type Taste = { liked: number; disliked: number; version: number; can_rollback: boolean; evaluation: Evaluation | null };
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
-type Seg = { start: number; end: number; text: string };
+export type Seg = { start: number; end: number; text: string };
 // reason: the subscription AI's one line on why it picked this span
 // caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
-type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string };
+export type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
 // a folder edited before, as the start screen lists it (session::Project)
 type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
 // one entry of the render history (renders.rs); `gone` = file deleted, only the YouTube link is left;
 // `folder: ''` = an older version's render of no known folder ("이전 렌더")
 type Render = { folder: string; file: string; at: number; duration: number; url: string | null; gone: boolean; keep: boolean };
-type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
+export type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
 // default cut lengths: short cuts keep the vlog moving (speech stretches a video pick to its sentence end)
-const PHOTO_SECS = 1.3;
-const VIDEO_SECS = 2.5;
 // hand-shake at or above this gets stabilized (same threshold as the backend's shake::THRESHOLD)
 const SHAKY = 0.35;
-const shakeOf = (c: { kind: string; start: number; end: number; analysis?: Analysis }) => {
-  const b = c.analysis?.shake?.slice(Math.floor(c.start), Math.ceil(c.end)) ?? [];
-  return c.kind === 'video' && b.length ? b.reduce((x, y) => x + y, 0) / b.length : 0;
-};
 const LOOP = 'M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3';
 const PLAY = 'M7 4l13 8-13 8z';
 const PAUSE = 'M8 5v14M16 5v14';
@@ -66,10 +62,11 @@ function Icon({ d }: { d: string }) {
 }
 
 // Start screen: open a folder (button or drop) or pick up a folder edited before.
-function Home({ projects, hover, error, onOpen, onPick, onMenu }: { projects: Project[]; hover: boolean; error: string; onOpen: (folder: string) => void; onPick: () => void; onMenu: (e: React.MouseEvent, p: Project) => void }) {
+function Home({ projects, hover, error, onOpen, onPick, onBatch, onMenu }: { onBatch: () => void; projects: Project[]; hover: boolean; error: string; onOpen: (folder: string) => void; onPick: () => void; onMenu: (e: React.MouseEvent, p: Project) => void }) {
   return (
     <div className="home">
       <button className={'open' + (hover ? ' hover' : '')} onClick={onPick}><Icon d={FOLDER} />폴더 열기</button>
+      <button className="txt link" onClick={onBatch}>여러 폴더 일괄 편집 · 4K 렌더</button>
       {error && <p className="err">{error}</p>}
       {projects.length > 0 && <section><h2>최근 프로젝트</h2><div className="projects">
         {projects.map((p) => (
@@ -795,18 +792,6 @@ function App() {
     setBusy('');
   }
 
-  // distinct sources of the timeline, in the shape the exchange format wants; a video's reference is its proxy (the backend makes a scene sheet)
-  const sources = (list = cutsRef.current) => {
-    const seen = new Map<string, Cut>();
-    list.forEach((c) => { if (!seen.has(c.path)) seen.set(c.path, c); });
-    return [...seen.values()].map((c) => ({ path: c.path, kind: c.kind, taken_at: c.taken_at, duration: c.kind === 'video' ? c.duration : 0, reference: c.kind === 'photo' ? c.path : c.analysis?.proxy ?? null, speech: c.speech ?? [], candidates: c.analysis?.candidates ?? [] }));
-  };
-  const timelineOf = (list: Cut[]) => list.map((c) => ({ sourceId: c.path, start: c.start, dur: c.end - c.start, subtitle: null }));
-  // each clip becomes its own cut; the same source may appear several times
-  const fromClips = (clips: Clip[], list = cutsRef.current): Cut[] => {
-    const byPath = new Map(list.map((c) => [c.path, c]));
-    return clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined, reason: k.reason ?? undefined }));
-  };
   // 로컬 AI: every source once, in shooting order, on its best recommended span (kept off mid-sentence), photos at the default length
   const localPlan = (list: Cut[]) => {
     const seen = new Map<string, Cut>();
@@ -823,13 +808,13 @@ function App() {
     const d = await open({ directory: true });
     if (typeof d !== 'string') return;
     try {
-      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: sources(), timeline: timelineOf(cuts), target: total }));
+      setError(''); setBusy('편집안 내보냄: ' + await invoke<string>('export_edit', { parent: d, sources: sources(cutsRef.current), timeline: timelineOf(cuts), target: total }));
     } catch (e) { setError(String(e)); }
   }
   async function importEdit() {
     const f = await open({ filters: [{ name: '편집안', extensions: ['json'] }] });
     if (typeof f !== 'string') return;
-    try { edit(fromClips(await invoke<Clip[]>('import_edit', { file: f, sources: sources() }))); setSel(0); setError(''); } catch (e) { setError(String(e)); }
+    try { edit(fromClips(await invoke<Clip[]>('import_edit', { file: f, sources: sources(cutsRef.current) }), cutsRef.current)); setSel(0); setError(''); } catch (e) { setError(String(e)); }
   }
   // 구독 AI (claude / codex / agy CLI already signed in on this PC) writes the edit plan; analysis stays local
   const [engines, setEngines] = useState<[string, string, string[]][]>([]);
@@ -874,12 +859,13 @@ function App() {
     return () => clearTimeout(t);
   }, [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
+  const [batch, setBatch] = useState(false);
   const [home, setHome] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
   const [hover, setHover] = useState(false);
-  useEffect(() => { if (home) invoke<Project[]>('recent_projects').then(setProjects).catch((e) => setError(String(e))); }, [home]);
+  useEffect(() => { if (home && !batch) invoke<Project[]>('recent_projects').then(setProjects).catch((e) => setError(String(e))); }, [home, batch]);
   const openRef = useRef((_: string) => {});
-  openRef.current = (f: string) => { if (!busy) void load(f); };
+  openRef.current = (f: string) => { if (!busy && !batch) void load(f); };
   useEffect(() => {
     const p = getCurrentWebview().onDragDropEvent((e) => {
       const t = e.payload.type;
@@ -910,7 +896,7 @@ function App() {
   async function render() {
     setError(''); setReport(null); setPosted(null); setProg(['cut', 0, cuts.length]); setRenderAt(Date.now()); setBusy('렌더 중');
     try {
-      setReport(await invoke<Report>('render', { folder, bgm, bgmStart, bgmEnd, cuts: cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] })) }));
+      setReport(await invoke<Report>('render', { folder, bgm, bgmStart, bgmEnd, cuts: renderCuts(cuts, subs, stab) }));
     } catch (e) { if (!String(e).includes('렌더를 취소')) setError(String(e)); } // a cancel just closes the bar
     setBusy(''); setProg(null); listRenders();
   }
@@ -921,10 +907,16 @@ function App() {
 
   return (
     <div className="app">
-      {home ? <Home projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
+      {batch ? <Batch engines={engines} recent={projects.filter(p => !p.missing).map(p => p.folder)} progress={prog} reset={() => setProg(null)} close={() => setBatch(false)} />
+        : home ? <Home onBatch={() => setBatch(true)} projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
         onMenu={(e, p) => setMenu({ x: e.clientX, y: e.clientY, kind: 'project', folder: p.folder })} /> : <>
       <header>
-        <button className="icon" title="처음 화면" disabled={!!busy} onClick={() => setHome(true)}><Icon d="M3 11 12 4l9 7M5 10v10h5v-6h4v6h5V10" /></button>
+        <button className="icon" title="처음 화면" disabled={!!busy} onClick={async () => {
+          try {
+            if (cuts.length) await invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts }) });
+            setHome(true);
+          } catch (e) { setError(String(e)); }
+        }}><Icon d="M3 11 12 4l9 7M5 10v10h5v-6h4v6h5V10" /></button>
         {/* ① 불러오기 · ② AI 편집 · ③ 렌더·업로드 */}
         <span className="grp"><i>1</i>
           <button className="txt pick" title={folder} disabled={!!busy} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'load')}>{day || '폴더'}<Icon d={CARET} /></button>
