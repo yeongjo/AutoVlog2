@@ -36,6 +36,9 @@ pub struct Brief {
     pub target: f64,
     #[serde(default)]
     pub request: String,
+    /// timeline clips (by index) the owner pinned: the AI is told to keep them, and the screen puts them back if it did not
+    #[serde(default)]
+    pub pinned: Vec<usize>,
 }
 
 const SKILL: &str = include_str!("../../tools/autovlog-edit/SKILL.md");
@@ -105,10 +108,11 @@ pub fn export(parent: &Path, name: &str, sources: &[Source], timeline: &[Clip], 
         }));
     }
     let clips = |with_sub: bool| -> Vec<Value> {
-        timeline.iter().map(|c| {
+        timeline.iter().enumerate().map(|(i, c)| {
             let mut v = json!({"sourceId": c.source_id, "startMs": ms(c.start), "durationMs": ms(c.dur)});
             if with_sub {
                 if let Some(t) = &c.subtitle { v["subtitleText"] = json!(t); }
+                if brief.pinned.contains(&i) { v["pinned"] = json!(true); }
             }
             v
         }).collect()
@@ -221,16 +225,16 @@ pub fn local_pick(s: &Source) -> (f64, f64) {
 
 /// Validates an edited `edit.json` against the known sources and returns the clips in play order.
 pub fn import(text: &str, sources: &[Source]) -> Result<Vec<Clip>, String> {
-    read(text, sources, false)
+    read(text, sources, None)
 }
 
 /// Like `import`, for a subscription AI's answer: a video span outside the video or outside 2–8 s becomes the
-/// video's local pick, and every video span is kept off mid-sentence (`speech::protect`).
-pub fn import_ai(text: &str, sources: &[Source]) -> Result<Vec<Clip>, String> {
-    read(text, sources, true)
+/// video's local pick, and every video span is kept off mid-sentence (`speech::protect`). `pinned` spans pass as they are.
+pub fn import_ai(text: &str, sources: &[Source], pinned: &[&Clip]) -> Result<Vec<Clip>, String> {
+    read(text, sources, Some(pinned))
 }
 
-fn read(text: &str, sources: &[Source], ai: bool) -> Result<Vec<Clip>, String> {
+fn read(text: &str, sources: &[Source], ai: Option<&[&Clip]>) -> Result<Vec<Clip>, String> {
     let v: Value = serde_json::from_str(text).map_err(|_| "편집안이 올바른 JSON이 아닙니다.".to_string())?;
     let list = v["clips"].as_array().filter(|l| !l.is_empty() && v["version"] == 1 && v["projectId"] == project_id(sources));
     let list = list.ok_or("편집안 버전, 프로젝트 또는 clips를 확인해 주세요.")?;
@@ -242,7 +246,8 @@ fn read(text: &str, sources: &[Source], ai: bool) -> Result<Vec<Clip>, String> {
         }
         let s = sources.iter().find(|s| s.path == id).ok_or_else(|| format!("분석된 소스가 아닙니다: {id}"))?;
         let (subtitle, reason) = (e["subtitleText"].as_str().map(String::from), e["reason"].as_str().map(String::from));
-        if ai && s.kind == "video" {
+        let kept = ai.is_some_and(|p| p.iter().any(|c| c.source_id == id && (ms(c.start) - start).abs() <= 1 && (ms(c.dur) - dur).abs() <= 1));
+        if ai.is_some() && !kept && s.kind == "video" {
             let (a, d) = (start as f64 / 1000.0, dur as f64 / 1000.0);
             let fits = a >= 0.0 && a + d <= s.duration + 0.001 && (AI_MIN - 0.05..=crate::speech::MAX_LEN + 0.05).contains(&d);
             let (a, b) = if fits { (a, a + d) } else { local_pick(s) };
@@ -279,9 +284,10 @@ mod tests {
         let tl = vec![Clip { source_id: "b.jpg".into(), start: 0.0, dur: 2.0, subtitle: None, reason: None }, Clip { source_id: "a.mp4".into(), start: 3.0, dur: 4.0, subtitle: Some("안녕".into()), reason: None }];
         let d = std::env::temp_dir().join("autovlog_exchange_test");
         let _ = std::fs::remove_dir_all(&d);
-        let dir = export(&d, "e", &sources, &tl, &Brief { target: 6.0, request: " 밝게, 바다 위주 ".into() }).unwrap();
+        let dir = export(&d, "e", &sources, &tl, &Brief { target: 6.0, request: " 밝게, 바다 위주 ".into(), pinned: vec![1] }).unwrap();
         let b: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(&dir).join("bundle.json")).unwrap()).unwrap();
         assert_eq!((b["targetDurationMs"].as_i64(), b["request"].as_str()), (Some(6000), Some("밝게, 바다 위주")));
+        assert_eq!((b["timeline"]["clips"][0]["pinned"].as_bool(), b["timeline"]["clips"][1]["pinned"].as_bool()), (None, Some(true)));
         for f in ["bundle.json", "edit.json", "SKILL.md"] {
             assert!(Path::new(&dir).join(f).exists(), "{f}");
         }
@@ -383,7 +389,8 @@ mod tests {
         let cand = crate::analysis::Candidate { start: 10.0, end: 12.5, ..Default::default() };
         let sources = vec![Source { speech: vec![seg], candidates: vec![cand], ..src("a.mp4", "video", 30.0) }, src("b.jpg", "photo", 0.0)];
         let id = project_id(&sources);
-        let get = |clip: &str| import_ai(&format!(r#"{{"version":1,"projectId":"{id}","clips":[{clip}]}}"#), &sources).unwrap().remove(0);
+        let pinned = Clip { source_id: "a.mp4".into(), start: 20.0, dur: 1.2, subtitle: None, reason: None };
+        let get = |clip: &str| import_ai(&format!(r#"{{"version":1,"projectId":"{id}","clips":[{clip}]}}"#), &sources, &[&pinned]).unwrap().remove(0);
         let kept = get(r#"{"sourceId":"a.mp4","startMs":5000,"durationMs":3000,"reason":"웃음","subtitleText":"하하"}"#);
         assert_eq!((kept.start, kept.dur, kept.reason.as_deref(), kept.subtitle.as_deref()), (5.0, 3.0, Some("웃음"), Some("하하")));
         // too long, too short, past the end, negative: the best candidate 10–12.5, run on to the sentence end (14)
@@ -393,8 +400,10 @@ mod tests {
         }
         // an AI span ending mid-sentence is protected too
         assert_eq!(get(r#"{"sourceId":"a.mp4","startMs":10000,"durationMs":2000}"#).dur, 4.0);
+        // a pinned span comes back untouched even when it breaks the 2–8 s rule
+        assert_eq!(get(r#"{"sourceId":"a.mp4","startMs":20000,"durationMs":1200}"#).dur, 1.2);
         // photos and unknown sources stay strict; the manual import still refuses a bad range
-        assert!(import_ai(&format!(r#"{{"version":1,"projectId":"{id}","clips":[{{"sourceId":"b.jpg","startMs":500,"durationMs":1300}}]}}"#), &sources).is_err());
+        assert!(import_ai(&format!(r#"{{"version":1,"projectId":"{id}","clips":[{{"sourceId":"b.jpg","startMs":500,"durationMs":1300}}]}}"#), &sources, &[]).is_err());
         assert!(import(&format!(r#"{{"version":1,"projectId":"{id}","clips":[{{"sourceId":"a.mp4","startMs":29000,"durationMs":3000}}]}}"#), &sources).is_err());
     }
 }

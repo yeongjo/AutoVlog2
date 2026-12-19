@@ -10,11 +10,15 @@ pub fn norm(folder: &str) -> String {
 }
 
 /// ponytail: readable name, so two folders differing only in punctuation share a file; `load` checks the folder inside.
-fn folder_file(dir: &Path, folder: &str) -> PathBuf {
-    dir.join("sessions").join(norm(folder).chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect::<String>() + ".json")
+pub fn file_name(folder: &str) -> String {
+    norm(folder).chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect::<String>() + ".json"
 }
 
-fn write(file: &Path, json: &str) -> Result<(), String> {
+fn folder_file(dir: &Path, folder: &str) -> PathBuf {
+    dir.join("sessions").join(file_name(folder))
+}
+
+pub fn write(file: &Path, json: &str) -> Result<(), String> {
     let tmp = file.with_extension("json.tmp");
     std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, file)).map_err(|e| e.to_string())
 }

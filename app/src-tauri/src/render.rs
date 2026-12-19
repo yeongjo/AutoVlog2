@@ -75,7 +75,7 @@ fn vf((w, h): (u32, u32)) -> String {
 pub const OUT: (u32, u32) = (3840, 2160);
 
 /// Drone and screen-capture clips often have no audio track; their cuts get silence instead of failing the render.
-fn has_audio_stream(path: &str) -> bool {
+pub fn has_audio_stream(path: &str) -> bool {
     ffprobe_json(&["-select_streams", "a", "-show_entries", "stream=codec_type", path]).map(|j| j["streams"].as_array().is_some_and(|a| !a.is_empty())).unwrap_or(true)
 }
 
@@ -287,7 +287,7 @@ fn check(cuts: &[Cut], out: &str) -> Result<Report, String> {
     Ok(Report { lufs: loud.lufs, true_peak: loud.true_peak, out: out.into(), duration, expected: cuts.iter().map(|c| c.dur).sum(), decode_ok, decode_error, silences, unexpected_silences: unexpected, stabilized: 0, gyroflow: 0 })
 }
 
-fn parse_silences(log: &str, total: f64) -> Vec<(f64, f64)> {
+pub fn parse_silences(log: &str, total: f64) -> Vec<(f64, f64)> {
     let val = |l: &str, k: &str| l.split(k).nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse::<f64>().ok());
     let (mut v, mut start) = (vec![], None);
     for l in log.lines() {

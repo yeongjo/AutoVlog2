@@ -11,6 +11,8 @@ import { musicStart, starts, locate, musicAt, talkSpans, bgmGain, subtitleAt, se
 
 import { ChoicesPanel } from './ChoicesPanel';
 import { changes, styles, variant, type Signal } from './choices';
+import { archive, carry, hydrate, inspect, keepPinned, missing, ready, replaceRun, run, slim, unused, type Problem, type Version } from './assist';
+import { CheckPanel, ICONS, PinButton, RedoPanel, SaveState, SourceBin, useAutosave, VersionsPanel, type Range } from './AssistPanels';
 export type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
 export type Media = { excluded?: boolean; id: string; kind: 'photo' | 'video'; path: string; taken_at: string; duration: number };
@@ -20,8 +22,9 @@ type Taste = { liked: number; disliked: number; version: number; can_rollback: b
 // One timeline cut: a video span (start..end of the original) or a photo shown for `end - start` seconds.
 export type Seg = { start: number; end: number; text: string };
 // reason: the subscription AI's one line on why it picked this span
+// pinned: automatic edits leave this cut as it is (assist.ts keepPinned)
 // caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
-export type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string };
+export type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string; pinned?: boolean };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
 // a folder edited before, as the start screen lists it (session::Project)
 type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
@@ -611,12 +614,13 @@ function App() {
     try { setBeats(await invoke<Beats>('analyze_beats', { music: f })); } catch (e) { setError(String(e)); }
     setBusy('');
   }
-  // cut ends snapped to the beats (downbeats preferred); without regular beats, or when snapping fails, the list as it was
-  async function snapped(list: Cut[]) {
+  // cut ends snapped to the beats (downbeats preferred); without regular beats, or when snapping fails, the list as it was.
+  // Pinned cuts (or the ones `fixed` names) keep their span.
+  async function snapped(list: Cut[], fixed = (c: Cut) => !!c.pinned) {
     if (!beats?.regular) return list;
     try {
-      const r = await invoke<[number, number][]>('beat_snap', { beats, bgmStart, bgmEnd, cuts: list.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [] })) });
-      return list.map((c, i) => ({ ...c, start: r[i][0], end: r[i][1] }));
+      const r = await invoke<[number, number][]>('beat_snap', { beats, bgmStart, bgmEnd, cuts: list.map((c) => ({ video: c.kind === 'video', start: c.start, end: c.end, source: c.kind === 'video' ? c.duration : 0, onsets: c.onsets ?? [], speech: c.speech ?? [], fixed: fixed(c) })) });
+      return list.map((c, i) => (fixed(c) ? c : { ...c, start: r[i][0], end: r[i][1] }));
     } catch (e) { setError(String(e)); return list; }
   }
   // undo/redo: snapshots of the cut list; a burst of edits to one cut (slider drag) collapses into one step
@@ -643,8 +647,19 @@ function App() {
     if (!(key && last.current.key === key && (now - last.current.at < 800 || key.startsWith('edge')))) past.current.push(cutsRef.current);
     last.current = { key, at: now };
     future.current = [];
+    // sources leaving the timeline stay available in the source pool, with their analysis
+    const on = new Set(next.map((c) => c.path)), gone = cutsRef.current.filter((c) => !on.has(c.path));
+    if (gone.length) setExcluded((p) => archive(p, gone));
     setCuts(next);
   };
+  // every automatic plan (AI, compared plan, imported plan) and version lands here: the edit before it is kept as a version
+  const replace = (next: Cut[], kind: string, partial = false) => {
+    const before = cutsRef.current, signals = carry(feedback.current.get(before) ?? {}, before, next, partial);
+    invoke('version_add', { version: { folder, at: Date.now(), kind, cuts: slim(before) } }).catch((e) => setError(`이전 편집 저장 실패: ${e}`));
+    edit(next);
+    if (Object.keys(signals).length) feedback.current.set(next, signals);
+  };
+  const pin = (i: number) => edit(cuts.map((c, k) => (k === i ? { ...c, pinned: c.pinned ? undefined : true } : c)), '', true);
   const undo = () => { setNote(null); const p = past.current.pop(); if (p) { future.current.push(cutsRef.current); last.current.key = ''; setCuts(p); setSel((s) => Math.min(s, p.length - 1)); } };
   const redo = () => { const f = future.current.pop(); if (f) { past.current.push(cutsRef.current); last.current.key = ''; setCuts(f); } };
   const move = (d: number, from = sel) => { const j = from + d; if (j < 0 || j >= cuts.length) return; const n = [...cuts]; [n[from], n[j]] = [n[j], n[from]]; edit(n); setSel(j); };
@@ -658,7 +673,7 @@ function App() {
     const c = cuts[sel];
     if (!c) return;
     const start = Math.max(0, Math.min(at, c.duration - VIDEO_SECS));
-    edit([...cuts.slice(0, sel + 1), { ...c, id: crypto.randomUUID(), start, end: Math.min(start + VIDEO_SECS, c.duration) }, ...cuts.slice(sel + 1)]);
+    edit([...cuts.slice(0, sel + 1), { ...c, id: crypto.randomUUID(), pinned: undefined, start, end: Math.min(start + VIDEO_SECS, c.duration) }, ...cuts.slice(sel + 1)]);
     setSel(sel + 1);
   };
   // drag a grid card to a new place (one undo step); the dragged card ends up selected
@@ -769,7 +784,8 @@ function App() {
 
   // a folder edited before comes back as it was left; `fresh` re-reads and re-analyzes it from scratch
   async function load(f = folder, fresh = false) {
-    setError(''); setReport(null); setPosted(null); setHome(false); setPreviewing(false);
+    try { await autosave.flush(); } catch (e) { setError(`저장 실패: ${e}`); return; } // the last second's edit, before another folder replaces it
+    setError(''); setReport(null); setPosted(null); setHome(false); setPreviewing(false); setPanel(null);
     if (!fresh) {
       const j = await invoke<string | null>('load_session', { folder: f }).catch(() => null);
       if (j) { await resume(j); return; }
@@ -791,12 +807,12 @@ function App() {
           try {
             const analysis = await invoke<Analysis>('analyze', { path: c.path, duration: c.duration, takenAt: c.taken_at });
             const best = analysis.candidates[0];
-            setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best ? { start: best.start, end: best.end } : {}) } : x));
+            setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best && !x.pinned ? { start: best.start, end: best.end } : {}) } : x));
             // speech keeps the first pick from starting/ending mid-sentence; no SenseVoice -> no speech info, cut stays
             const speech = await invoke<Seg[]>('transcribe', { path: c.path, proxy: analysis.proxy }).catch(() => [] as Seg[]);
             const [s, e] = best ? await invoke<[number, number]>('protect', { start: best.start, end: best.end, segs: speech, duration: c.duration }) : [0, 0];
             const onsets = await invoke<number[]>('clip_onsets', { path: c.path, proxy: analysis.proxy }).catch(() => [] as number[]);
-            setCuts((all) => all.map((x) => x.id === id ? { ...x, speech, onsets, ...(best && x.start === best.start && x.end === best.end ? { start: s, end: e } : {}) } : x));
+            setCuts((all) => all.map((x) => x.id === id ? { ...x, speech, onsets, ...(best && !x.pinned && x.start === best.start && x.end === best.end ? { start: s, end: e } : {}) } : x));
           } catch (e) { setError(`${name(c.path)}: ${e}`); }
           setBusy(`분석 ${++done}/${vids.length}`);
         }
@@ -826,7 +842,7 @@ function App() {
           if (!c.speech?.length || !c.analysis?.candidates.length) continue;
           [c.start, c.end] = await invoke<[number, number]>('protect', { start: c.start, end: c.end, segs: c.speech, duration: c.duration });
         }
-        return snapped(list);
+        return snapped(keepPinned(cuts, list));
       }));
       if (cuts === cutsRef.current) setPlans(options);
     } catch (e) { setError(String(e)); }
@@ -843,7 +859,7 @@ function App() {
   async function importEdit() {
     const f = await open({ filters: [{ name: '편집안', extensions: ['json'] }] });
     if (typeof f !== 'string') return;
-    try { edit(fromClips(await invoke<Clip[]>('import_edit', { file: f, sources: sources(cutsRef.current) }), cutsRef.current)); setSel(0); setError(''); } catch (e) { setError(String(e)); }
+    try { setError(''); const plan = fromClips(await invoke<Clip[]>('import_edit', { file: f, sources: sources(cutsRef.current) }), cutsRef.current); replace(keepPinned(cutsRef.current, plan), '편집안 불러오기'); setSel(0); } catch (e) { setError(String(e)); }
   }
   // 구독 AI (claude / codex / agy CLI already signed in on this PC) writes the edit plan; analysis stays local
   const [engines, setEngines] = useState<[string, string, string[]][]>([]);
@@ -875,18 +891,78 @@ function App() {
     if (engine) setAiRun({ at: Date.now(), step: '' });
     const target = length || list.reduce((t, c) => t + c.end - c.start, 0);
     try {
-      const plan = engine ? fromClips(await invoke<Clip[]>('ai_edit', { engine, model, sources: sources(list), timeline: timelineOf(list), brief: { target, request } }), list) : await localPlan(list);
-      edit(await snapped(plan)); setSel(0); setNote({ text: '편집안 적용됨', sel: -1 });
+      const plan = engine ? fromClips(await invoke<Clip[]>('ai_edit', { engine, model, sources: sources(list), timeline: timelineOf(list), brief: { target, request, pinned: pinsOf(list) } }), list) : await localPlan(list);
+      const next = await snapped(keepPinned(cutsRef.current, plan));
+      replace(keepPinned(cutsRef.current, next), engine ? 'AI 편집' : '로컬 편집'); setSel(0); setNote({ text: '편집안 적용됨', sel: -1 });
     } catch (e) { setError(String(e)); }
     setBusy(''); setAiRun(null);
   }
+  const pinsOf = (list: Cut[]) => list.flatMap((c, i) => (c.pinned ? [i] : []));
+  // only these cuts (numbers from 0, one unbroken run) go to the subscription AI; nothing changes unless its plan is valid
+  async function redoCuts(indexes: number[], engine: string, request: string) {
+    const r = run(indexes, cutsRef.current.length);
+    if (!r) { setError('이어진 컷만 다시 편집할 수 있습니다'); return; }
+    const part = cutsRef.current.slice(r[0], r[1] + 1), inside = new Set(part.map((c) => c.id));
+    if (part.every((c) => c.pinned)) { setError('고른 컷이 모두 고정되어 있습니다'); return; }
+    setError(''); setBusy(`${r[0] + 1}–${r[1] + 1}번 편집 중`); setAiRun({ at: Date.now(), step: '' });
+    try {
+      const target = part.reduce((t, c) => t + c.end - c.start, 0);
+      const clips = await invoke<Clip[]>('ai_edit', { engine, model: engine === engineRef.current.engine ? engineRef.current.model : '', sources: sources(part), timeline: timelineOf(part), brief: { target, request, pinned: pinsOf(part) } });
+      const put = (plan: Cut[]) => { const n = replaceRun(cutsRef.current, part, plan); if (!n) throw Error('그사이 구간이 바뀌어 적용하지 않았습니다'); return n; };
+      const plan = fromClips(clips, part), fresh = new Set(plan.map((c) => c.id));
+      const tuned = (await snapped(put(plan), (c) => !fresh.has(c.id))).filter((c) => fresh.has(c.id));
+      const next = put(tuned);
+      replace(next, '구간 편집', true); setPanel(null); setNote({ text: '구간 편집 적용됨', sel: -1 });
+      setSel(Math.max(0, next.findIndex((c) => fresh.has(c.id) || inside.has(c.id))));
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    setBusy(''); setAiRun(null);
+  }
+  const engineRef = useRef({ engine, model });
+  engineRef.current = { engine, model };
+  // one side panel at a time: re-edit a range, the source pool, versions or the render check
+  const [panel, setPanel] = useState<{ kind: 'redo' } & Range | { kind: 'bin' } | { kind: 'versions' } | { kind: 'check'; found: Problem[] } | null>(null);
+  const [binBusy, setBinBusy] = useState(false);
+  const [adding, setAdding] = useState('');
+  async function openBin() {
+    if (panel?.kind === 'bin') { setPanel(null); return; }
+    setPanel({ kind: 'bin' }); setBinBusy(true);
+    // the folder as it is now: also what older edits dropped and files added since
+    try { const all = await invoke<Media[]>('folder_media', { folder }); setExcluded((p) => archive(p, unused(all.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : 0 })), cutsRef.current))); }
+    catch (e) { setError(String(e)); }
+    setBinBusy(false);
+  }
+  // a source from the pool (or a restored photo) as a new cut before cut `slot`; without one, after the selected cut
+  async function addSource(source: Cut, slot = sel + 1) {
+    const next = cutsRef.current[slot]?.id, prev = cutsRef.current[slot - 1]?.id;
+    try {
+      if (source.kind === 'video' && !source.analysis) { setAdding(source.path); setBusy('원본 분석 중'); }
+      const c = await ready(source, invoke), list = cutsRef.current;
+      setExcluded((p) => archive(p, [c]));
+      // analysis takes a while: the place is found again by its neighbours
+      const a = list.findIndex((x) => x.id === next), b = list.findIndex((x) => x.id === prev), at = a >= 0 ? a : b >= 0 ? b + 1 : Math.min(slot, list.length);
+      edit([...list.slice(0, at), { ...c, id: crypto.randomUUID() }, ...list.slice(at)]); setSel(at); setNote({ text: source.kind === 'photo' ? '사진 추가됨' : '영상 추가됨', sel: -1 });
+    } catch (e) { setError(`${name(source.path)}: ${e}`); }
+    if (source.kind === 'video' && !source.analysis) { setAdding(''); setBusy(''); }
+  }
+  const [versions, setVersions] = useState<Version[] | null>(null);
+  function openVersions() {
+    if (panel?.kind === 'versions') { setPanel(null); return; }
+    setVersions(null); setPanel({ kind: 'versions' });
+    invoke<Version[]>('version_list', { folder }).then(setVersions).catch((e) => { setVersions([]); setError(String(e)); });
+  }
+  async function restoreVersion(v: Version) {
+    const list = hydrate(v.cuts, [...cutsRef.current, ...excluded]);
+    // a source this session never analyzed (the folder was read again since) is analyzed now; one that fails stays for the render check
+    const bare = new Set(list.filter((c) => c.kind === 'video' && !c.analysis).map((c) => c.path));
+    if (bare.size) setBusy('원본 분석 중');
+    const got: Cut[] = [];
+    for (const p of bare) { try { got.push(await ready(list.find((c) => c.path === p)!, invoke)); } catch (e) { setError(`${name(p)}: ${e}`); } }
+    if (bare.size) setBusy('');
+    replace(got.length ? hydrate(list, got) : list, '되돌아가기'); setSel(0); setPanel(null); setNote({ text: '이전 편집으로 돌아감', sel: -1 });
+  }
 
   // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
-  useEffect(() => {
-    if (!cuts.length) return;
-    const t = setTimeout(() => { invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }) }).catch(() => {}); }, 1000);
-    return () => clearTimeout(t);
-  }, [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded]);
+  const autosave = useAutosave(cuts.length > 0, () => JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }), [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
   const [batch, setBatch] = useState(false);
   const [home, setHome] = useState(true);
@@ -923,6 +999,18 @@ function App() {
 
   if (import.meta.env.DEV) (window as any).__av = { invoke, load, setHome, setStab, setFolder, setEngine, setModel, setRequest, setLength, applyPlan, render, setBgm, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
+  // a render from the button looks for problems first: missing files stop it, the rest only asks once, nothing found = straight on
+  async function checkedRender(anyway = false) {
+    setError(''); setBusy('점검 중');
+    let found: Problem[] = [];
+    try { found = anyway ? await missing(cuts, bgm, invoke) : await inspect(cuts, bgm, subs, invoke); }
+    catch (e) { setError(String(e)); setBusy(''); return; }
+    setBusy('');
+    if (found.length) { setPanel({ kind: 'check', found }); return; }
+    setPanel(null);
+    await render();
+  }
+  const jump = (i: number) => { setSel(i); requestAnimationFrame(() => document.querySelector('.strip .cut.on')?.scrollIntoView({ block: 'nearest' })); };
   async function render() {
     setError(''); setReport(null); setPosted(null); setProg(['cut', 0, cuts.length]); setRenderAt(Date.now()); setBusy('렌더 중');
     try {
@@ -940,6 +1028,7 @@ function App() {
 
   const total = useMemo(() => cuts.reduce((s, c) => s + c.end - c.start, 0), [cuts]);
   const cur = cuts[sel];
+  const redoRange = panel?.kind === 'redo' && cuts.length > 0 ? { from: Math.min(panel.from, cuts.length - 1), to: Math.min(panel.to, cuts.length - 1) } : null;
   const update = (c: Cut) => edit(cuts.map((x, i) => (i === sel ? c : x)), c.id);
 
   return (
@@ -950,8 +1039,8 @@ function App() {
       <header>
         <button className="icon" title="처음 화면" disabled={!!busy} onClick={async () => {
           try {
-            if (cuts.length) await invoke('save_session', { json: JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }) });
-            setHome(true);
+            await autosave.flush();
+            setPanel(null); setHome(true);
           } catch (e) { setError(String(e)); }
         }}><Icon d="M3 11 12 4l9 7M5 10v10h5v-6h4v6h5V10" /></button>
         {/* ① 불러오기 · ② AI 편집 · ③ 렌더·업로드 */}
@@ -977,10 +1066,12 @@ function App() {
           <button className="go" title={engine ? '이 요청으로 편집안 만들기 (렌더는 하지 않음)' : '분석 추천 구간으로 편집안 다시 만들기'} disabled={!!busy || !cuts.length} onClick={applyPlan}>적용</button>
         </span>
         <span className="grp"><i>3</i>
-          <button className="go" disabled={!!busy || !cuts.length} onClick={render}>렌더</button>
+          <button className="go" disabled={!!busy || !cuts.length} onClick={() => checkedRender()}>렌더</button>
           <button className="txt pick" disabled={!!busy || !day} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'out')}>내보내기/정리<Icon d={CARET} /></button>
         </span>
         <span className="tools">
+          <button className={'icon' + (panel?.kind === 'bin' ? ' on' : '')} title="원본 보관함" disabled={!folder} onClick={openBin}><Icon d={ICONS.bin} /></button>
+          <button className={'icon' + (panel?.kind === 'versions' ? ' on' : '')} title="이전 편집" disabled={!folder} onClick={openVersions}><Icon d={ICONS.history} /></button>
           <button className="icon" title="되돌리기 (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><Icon d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></button>
           <button className="icon" title="다시하기 (Ctrl+Shift+Z)" disabled={!future.current.length} onClick={redo}><Icon d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></button>
           <button className={'icon' + (tasteOpen ? ' on' : '')} title="더 보기" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'more')}><Icon d={MORE} /></button>
@@ -995,13 +1086,14 @@ function App() {
       <main>
         <section className={'strip' + (drag ? ' dragging' : '')} ref={stripRef}>
           {cuts.map((c, i) => (
-            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '') + (drag?.from === i ? ' lift' : '')} onClick={() => { if (!clickBlocked.current) setSel(i); }}
+            <div key={c.id} role="button" tabIndex={0} className={'cut' + (i === sel ? ' on' : '') + (drag?.from === i ? ' lift' : '') + (redoRange && i >= redoRange.from && i <= redoRange.to ? ' inrun' : '')} onClick={() => { if (!clickBlocked.current) setSel(i); }}
               onPointerDown={(e) => { if (e.button === 0) press.current = { i, x: e.clientX, y: e.clientY }; }} onContextMenu={(e) => { e.preventDefault(); setSel(i); setMenu({ x: e.clientX, y: e.clientY, kind: 'cut', i }); }}>
               {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" draggable={false} /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
                 <span className="len"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><path d={PLAY} /></svg>{(c.end - c.start).toFixed(1)}초</span>
                 {/* where in the whole video this cut comes from; other cuts of the same video in a faint tone */}
                 <span className="span">{cuts.filter((x) => x.path === c.path).map((x) => <i key={x.id} className={x.id === c.id ? 'on' : ''} style={{ left: `${(x.start / c.duration) * 100}%`, width: `${((x.end - x.start) / c.duration) * 100}%` }} />)}</span></div>}
               <span className="meta" title={`${c.taken_at.slice(11, 16)}${c.kind === 'video' ? ` · ${clock(c.start)}–${clock(c.end)} / ${clock(c.duration)}` : ''}`}><b>{i + 1}</b>{c.kind === 'video' ? `${clock(c.start)}–${clock(c.end)}` : c.taken_at.slice(11, 16)}{shakeOf(c) >= SHAKY && <i className="shaky" title="흔들림"><Icon d={WAVE} /></i>}{c.kind === 'photo' && <em>{(c.end - c.start).toFixed(1)}s</em>}</span>
+              <PinButton on={c.pinned} toggle={() => pin(i)} />
             </div>
           ))}
           {drag && <i className="drop" style={{ left: drag.left, top: drag.top, height: drag.height }} />}
@@ -1044,6 +1136,7 @@ function App() {
       )}
       <footer>
         <span className="total">{cuts.length ? `${cuts.length}컷 · ${fmt(total)}` : ''}</span>
+        <SaveState {...autosave} />
         {busy && <span className="status">{busy}</span>}
         {report && (
           <span className="report">
@@ -1073,6 +1166,8 @@ function App() {
           {menu.kind === 'cut' && <>
             <button role="menuitem" disabled={menu.i! < 1} onClick={() => { move(-1, menu.i); setMenu(null); }}><Icon d="m15 18-6-6 6-6" />앞으로</button>
             <button role="menuitem" disabled={menu.i! >= cuts.length - 1} onClick={() => { move(1, menu.i); setMenu(null); }}><Icon d="m9 18 6-6-6-6" />뒤로</button>
+            <button role="menuitem" onClick={() => { pin(menu.i!); setMenu(null); }}><Icon d={ICONS.pin} />{cuts[menu.i!]?.pinned ? '고정 해제' : '고정'}</button>
+            <button role="menuitem" disabled={!!busy || !engines.length} title={engines.length ? '' : '로그인된 Claude·Codex·Antigravity가 필요합니다'} onClick={() => { setPanel({ kind: 'redo', from: menu.i!, to: menu.i! }); setMenu(null); }}><Icon d={ICONS.redo} />구간만 다시 편집</button>
             <hr />
             <button role="menuitem" className="danger" onClick={() => { remove(menu.i); setMenu(null); }}><Icon d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />삭제<kbd>Del</kbd></button>
           </>}
@@ -1099,14 +1194,17 @@ function App() {
           {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); invoke('forget_project', { folder: f }).then(() => setProjects((l) => l.filter((p) => p.folder !== f))).catch((e) => setError(String(e))); }}><Icon d="M6 6l12 12M18 6 6 18" />목록에서 빼기</button>}
         </div>
       )}
-      {plans && <ChoicesPanel plans={plans} excluded={excluded.filter(p => !cuts.some(c => c.path === p.path))} close={() => setPlans(null)}
-        choose={list => { edit(list); setSel(0); setPlans(null); setNote({ text: '편집안 적용됨', sel: -1 }); }}
+      {plans && <ChoicesPanel plans={plans} excluded={unused(excluded, cuts).filter(p => p.excluded)} close={() => setPlans(null)}
+        choose={list => { replace(keepPinned(cutsRef.current, list), '편집안 선택'); setSel(0); setPlans(null); setNote({ text: '편집안 적용됨', sel: -1 }); }}
         restore={photo => {
-          const next = [...cuts], i = cuts.findIndex(c => c.taken_at > photo.taken_at);
-          const at = i < 0 ? cuts.length : i;
-          next.splice(at, 0, photo);
-          edit(next); setSel(at); setPlans(null); setNote({ text: '사진 복원됨', sel: -1 });
+          const i = cuts.findIndex(c => c.taken_at > photo.taken_at);
+          setPlans(null); void addSource(photo, i < 0 ? cuts.length : i);
         }} />}
+      {!home && !batch && redoRange && panel?.kind === 'redo' && <RedoPanel range={redoRange} count={cuts.length} engines={engines} engine={engine} busy={!!busy}
+        setRange={(r) => setPanel({ kind: 'redo', ...r })} start={(e, q) => redoCuts(Array.from({ length: redoRange.to - redoRange.from + 1 }, (_, k) => redoRange.from + k), e, q)} close={() => setPanel(null)} />}
+      {!home && !batch && panel?.kind === 'bin' && <SourceBin list={unused(excluded, cuts)} loading={binBusy} adding={adding} add={(c, slot) => { if (!busy) void addSource(c, slot); }} close={() => setPanel(null)} />}
+      {!home && !batch && panel?.kind === 'versions' && <VersionsPanel list={versions} busy={!!busy} restore={restoreVersion} close={() => setPanel(null)} />}
+      {!home && !batch && panel?.kind === 'check' && <CheckPanel found={panel.found} cuts={cuts} busy={!!busy} jump={jump} render={() => checkedRender(!panel.found.some((p) => p.kind === 'missing'))} close={() => setPanel(null)} />}
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
       {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} end={bgmEnd} total={total} onClose={() => setChoosingStart(false)} onApply={(start, end) => { setBgmStart(start); setBgmEnd(end); setChoosingStart(false); }} />}
       {tapping && bgm && <TapPanel music={bgm} start={musicStart(bgmStart, bgmEnd, total, beats?.length ?? 0)} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}

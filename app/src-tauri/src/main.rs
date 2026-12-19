@@ -10,6 +10,7 @@ mod gyro;
 mod media;
 mod mix;
 mod photos;
+mod precheck;
 mod prefs;
 #[cfg(test)]
 mod real;
@@ -20,6 +21,7 @@ mod selector;
 mod shake;
 mod session;
 mod speech;
+mod versions;
 
 use std::path::PathBuf;
 use tauri::{Emitter, Manager};
@@ -58,6 +60,36 @@ async fn scan(app: tauri::AppHandle, folder: String, include_excluded: Option<bo
         }
         list
     }).await.map_err(|e| e.to_string())
+}
+
+/// Every photo and video of the folder as it is now, without the (slow) burst choice of `scan`.
+#[tauri::command]
+async fn folder_media(app: tauri::AppHandle, folder: String) -> Result<Vec<media::Media>, String> {
+    allow(&app, &folder)?;
+    tauri::async_runtime::spawn_blocking(move || media::scan(&folder)).await.map_err(|e| e.to_string())
+}
+
+/// Which of these files are gone.
+#[tauri::command]
+fn missing_files(paths: Vec<String>) -> Vec<String> {
+    precheck::missing(paths)
+}
+
+/// Seconds of silence in each span.
+#[tauri::command]
+async fn silences(spans: Vec<precheck::Span>) -> Result<Vec<f64>, String> {
+    tauri::async_runtime::spawn_blocking(move || precheck::silences(&spans)).await.map_err(|e| e.to_string())
+}
+
+/// Earlier versions of a folder's edit, oldest first.
+#[tauri::command]
+fn version_list(app: tauri::AppHandle, folder: String) -> Result<Vec<serde_json::Value>, String> {
+    versions::list(&data_dir(&app)?, &folder)
+}
+
+#[tauri::command]
+fn version_add(app: tauri::AppHandle, version: serde_json::Value) -> Result<(), String> {
+    versions::add(&data_dir(&app)?, version)
 }
 
 #[tauri::command]
@@ -284,7 +316,7 @@ fn protect(start: f64, end: f64, segs: Vec<speech::Seg>, duration: f64) -> (f64,
 /// Writes the Codex/Claude edit bundle into `parent/autovlog_edit_<time>`; returns that folder.
 #[tauri::command]
 fn export_edit(parent: String, sources: Vec<exchange::Source>, timeline: Vec<exchange::Clip>, target: f64) -> Result<String, String> {
-    exchange::export(std::path::Path::new(&parent), &format!("autovlog_edit_{}", chrono::Local::now().format("%Y%m%d-%H%M%S")), &sources, &timeline, &exchange::Brief { target, request: String::new() })
+    exchange::export(std::path::Path::new(&parent), &format!("autovlog_edit_{}", chrono::Local::now().format("%Y%m%d-%H%M%S")), &sources, &timeline, &exchange::Brief { target, ..Default::default() })
 }
 
 /// Installed subscription AI CLIs, as (id, label, models).
@@ -455,7 +487,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, forget_project])
+        .invoke_handler(tauri::generate_handler![scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, forget_project])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

@@ -1,0 +1,36 @@
+.savestate { display: inline-flex; align-items: center; gap: 4px; color: var(--sub); white-space: nowrap; }
+.savestate svg { width: 14px; height: 14px; }
+.savestate.failed { color: #d9534f; gap: 8px; }
+.savestate .txt { color: var(--ink); }
+/* quick buttons over a cut: shown on hover or focus; a pinned cut always shows its pin */
+.cut { position: relative; }
+.pin { position: absolute; right: 6px; top: 6px; z-index: 2; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: rgba(0,0,0,.6); color: #fff; opacity: 0; }
+.pin svg { width: 15px; height: 15px; }
+.cut:hover .pin, .pin:focus-visible, .pin.on { opacity: 1; }
+.pin.on { background: var(--acc); }
+.cut.inrun { box-shadow: 0 0 0 2px var(--acc); }
+.assist { position: fixed; z-index: 6; top: 64px; right: 16px; width: 360px; max-height: calc(100vh - 150px); display: flex; flex-direction: column; gap: 10px; padding: 14px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,.18); }
+.assist .row { display: flex; align-items: center; gap: 8px; }
+.assist .row > .icon { margin-left: auto; width: 28px; height: 28px; }
+.assist select, .assist input { min-width: 0; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; }
+.assist input { flex: 1; }
+.assist .none { margin: 0; color: var(--sub); }
+.assist .list { display: flex; flex-direction: column; overflow-y: auto; margin: 0 -6px; }
+.assist .list button { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border: 0; border-radius: 6px; background: none; text-align: left; font-variant-numeric: tabular-nums; }
+.assist .list button:hover:not(:disabled) { background: var(--bg); }
+.assist .list button:disabled { cursor: default; }
+.assist .list svg { flex: none; width: 16px; height: 16px; color: #b8741a; }
+.assist .list .missing svg, .assist .list .missing span { color: #d9534f; }
+.assist .list span { color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assist .list b { font-weight: 600; white-space: nowrap; }
+.assist .list em { margin-left: auto; color: var(--sub); font-style: normal; white-space: nowrap; }
+.assist .bin { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; overflow-y: auto; }
+.assist .bin button { display: block; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: var(--bg); touch-action: none; user-select: none; cursor: grab; }
+.assist .bin button:hover:not(:disabled), .assist .bin button:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.assist .bin button:disabled { opacity: .5; cursor: default; }
+.assist .bin .adding { opacity: 1; color: var(--acc); }
+.assist .bin span { display: block; padding: 3px 6px 4px; color: var(--sub); font-size: 12px; text-align: left; font-variant-numeric: tabular-nums; }
+.assist .bin img, .assist .bin video, .noart { display: grid; place-items: center; width: 100%; height: 62px; object-fit: cover; background: #222; color: #aaa; pointer-events: none; }
+.binghost { position: fixed; z-index: 31; width: 110px; border-radius: 8px; overflow: hidden; opacity: .75; pointer-events: none; }
+.binghost img, .binghost video { display: block; width: 100%; height: 62px; object-fit: cover; }
+.bindrop { position: fixed; z-index: 30; width: 6px; border-radius: 3px; background: var(--acc); pointer-events: none; }

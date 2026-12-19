@@ -39,7 +39,7 @@ fn prompt(brief: &Brief) -> String {
     let req = brief.request.trim();
     format!(
         "Follow SKILL.md in the current folder: read bundle.json and the reference images, then rewrite edit.json as the cut plan \
-         for a vlog of about {:.0} seconds. {}A video's referenceImage is its scene sheet: use sceneSeconds for exact cell times, sceneStepSec is null for adaptive sampling, \
+         for a vlog of about {:.0} seconds. {}{}A video's referenceImage is its scene sheet: use sceneSeconds for exact cell times, sceneStepSec is null for adaptive sampling, \
          row by row, each cell's yellow number is the second it shows; its analysis.subtitles are in seconds (startSec/endSec) on the same clock. \
          For each video pick its most fun span (a person's reaction or laugh, a line said to its end, the peak of a movement, \
          an action that starts and finishes in one shot) and give a one-line reason in the clip's \"reason\". \
@@ -50,8 +50,9 @@ fn prompt(brief: &Brief) -> String {
          For every video clip that has speech, put the bundle's subtitles inside its range into subtitleText, corrected into natural Korean: \
          fix typos, doubled syllables and broken spacing from context, keep the meaning, do not invent lines. \
          Write only edit.json in this folder; do not ask questions, do not touch other files.",
-        brief.target.max(10.0),
-        if req.is_empty() { String::new() } else { format!("The owner's request (bundle.json \"request\"): \"{req}\". ") }
+        brief.target.max(2.0),
+        if req.is_empty() { String::new() } else { format!("The owner's request (bundle.json \"request\"): \"{req}\". ") },
+        if brief.pinned.is_empty() { "" } else { "Timeline clips marked \"pinned\" in bundle.json are fixed: include each with the same start and duration, in the same relative order. " }
     )
 }
 
@@ -117,7 +118,8 @@ pub fn edit_with(exe: &Path, args: impl Fn(&Path) -> Vec<String>, root: &Path, s
     if after == before {
         return Err(format!("{name}가 편집안을 만들지 않았습니다 ({})", dir.display()));
     }
-    exchange::import_ai(&after, sources).map_err(|e| format!("{name} 편집안 오류: {e}"))
+    let pinned: Vec<&Clip> = brief.pinned.iter().filter_map(|&i| timeline.get(i)).collect();
+    exchange::import_ai(&after, sources, &pinned).map_err(|e| format!("{name} 편집안 오류: {e}"))
 }
 
 pub fn edit(engine: &str, model: &str, root: &Path, sources: &[Source], timeline: &[Clip], brief: &Brief, progress: impl FnMut(&str)) -> Result<Vec<Clip>, String> {
@@ -139,7 +141,7 @@ mod tests {
     }
 
     fn brief(target: f64, request: &str) -> Brief {
-        Brief { target, request: request.into() }
+        Brief { target, request: request.into(), pinned: vec![] }
     }
 
     #[test]
@@ -150,7 +152,8 @@ mod tests {
         assert_eq!(a[0], "-p");
         assert!(a.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]) && a.windows(2).any(|w| w == ["--output-format", "stream-json"]));
         assert!(a[1].contains("SKILL.md") && a[1].contains("60 seconds") && a[1].contains("sheetCell") && a[1].contains("subtitleText") && a[1].contains("sceneStepSec") && a[1].contains("reason"));
-        assert!(!a[1].contains("request"), "no request, no mention");
+        assert!(!a[1].contains("request") && !a[1].contains("pinned"), "no request, no mention");
+        assert!(args("claude", "", d, &Brief { pinned: vec![0], ..brief(60.0, "") }).unwrap()[1].contains("pinned"));
         assert!(!a.contains(&"--model".to_string()), "default model: no --model");
         let a = args("codex", "", d, &b).unwrap();
         assert!(a.windows(2).any(|w| w == ["-s", "workspace-write"]) && a.windows(2).any(|w| w == ["-C", "C:/x"]));

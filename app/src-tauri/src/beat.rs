@@ -125,6 +125,9 @@ pub struct CutIn {
     pub source: f64,
     pub onsets: Vec<f64>,
     pub speech: Vec<Seg>,
+    /// keeps its span (a pinned cut, or one outside the range being re-edited); the cuts after it still snap
+    #[serde(default)]
+    pub fixed: bool,
 }
 
 pub fn music_len(b: &Beats) -> f64 {
@@ -154,6 +157,10 @@ pub fn snap(cuts: &[CutIn], b: &Beats, pin: crate::mix::Pin) -> Vec<(f64, f64)> 
     let mut out: Vec<(f64, f64)> = cuts.iter()
         .map(|c| {
             let (mut s, d0) = (c.start, c.end - c.start);
+            if c.fixed {
+                t += d0;
+                return (c.start, c.end);
+            }
             if c.video {
                 // a strong sound goes onto the nearest beat at or after the cut start; only if that needs a small, speech-safe shift
                 for &o in c.onsets.iter().filter(|o| **o >= c.start && **o < c.end) {
@@ -182,11 +189,12 @@ pub fn snap(cuts: &[CutIn], b: &Beats, pin: crate::mix::Pin) -> Vec<(f64, f64)> 
             (s, s + dur)
         })
         .collect();
-    if let (crate::mix::Pin::End(_), Some(c), Some(&(s, e))) = (pin, cuts.last(), out.last()) {
+    if let (crate::mix::Pin::End(_), Some(i)) = (pin, cuts.iter().rposition(|c| !c.fixed)) {
+        let (c, (s, e)) = (&cuts[i], out[i]);
         // ponytail: a last cut too short (or a source too short) to absorb the change shifts the grid a little; the end still lands exactly
         let max = if c.video { c.source - s } else { f64::MAX };
         let before: f64 = out.iter().map(|(a, b)| b - a).sum::<f64>() - (e - s);
-        *out.last_mut().unwrap() = (s, s + (total - before).clamp(0.1, max));
+        out[i] = (s, s + (total - before).clamp(0.1, max));
     }
     out
 }
@@ -203,7 +211,7 @@ mod tests {
     }
 
     fn cut(video: bool, s: f64, e: f64, onsets: Vec<f64>, speech: Vec<Seg>) -> CutIn {
-        CutIn { video, start: s, end: e, source: 60.0, onsets, speech }
+        CutIn { video, start: s, end: e, source: 60.0, onsets, speech, fixed: false }
     }
 
     #[test]
@@ -236,6 +244,22 @@ mod tests {
         let t0: f64 = r[..2].iter().map(|(s, e)| e - s).sum();
         let at = t0 + (21.9 - r[2].0);
         assert!(b.beats.iter().any(|x| (x - at).abs() < 1e-6), "onset at {at}");
+    }
+
+    #[test]
+    fn fixed_cuts_keep_their_span_while_the_rest_snaps() {
+        let b = grid(0.5, 80);
+        let mut cuts = vec![cut(false, 0.0, 2.2, vec![], vec![]), cut(true, 10.0, 13.3, vec![11.1], vec![]), cut(true, 20.0, 24.1, vec![], vec![]), cut(true, 30.0, 31.7, vec![], vec![])];
+        (cuts[1].fixed, cuts[3].fixed) = (true, true);
+        for pin in [Pin::Start(0.0), Pin::End(30.0)] {
+            let r = snap(&cuts, &b, pin);
+            assert_eq!((r[1], r[3]), ((10.0, 13.3), (30.0, 31.7)));
+        }
+        let r = snap(&cuts, &b, Pin::Start(0.0));
+        let t: f64 = r[..3].iter().map(|(s, e)| e - s).sum();
+        assert!((t % 0.5).min(0.5 - t % 0.5) < 1e-6, "the cut after a fixed one still ends on a beat: {t}");
+        let total = |v: &[(f64, f64)]| v.iter().map(|(s, e)| e - s).sum::<f64>();
+        assert!((total(&snap(&cuts, &b, Pin::End(30.0))) - (2.2 + 3.3 + 4.1 + 1.7)).abs() < 1e-9);
     }
 
     #[test]

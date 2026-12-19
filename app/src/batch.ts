@@ -17,7 +17,7 @@ export const timelineOf = (list: Cut[]) => list.map((c) => ({ sourceId: c.path, 
 // each clip becomes its own cut; the same source may appear several times
 export const fromClips = (clips: Clip[], list: Cut[]): Cut[] => {
   const byPath = new Map(list.map((c) => [c.path, c]));
-  return clips.map((k, i) => ({ ...byPath.get(k.sourceId)!, id: `${byPath.get(k.sourceId)!.id}#${i}`, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined, reason: k.reason ?? undefined }));
+  return clips.map((k) => ({ ...byPath.get(k.sourceId)!, id: crypto.randomUUID(), pinned: undefined, start: k.start, end: k.start + k.dur, caption: k.subtitle ?? undefined, reason: k.reason ?? undefined }));
 };
 export const renderCuts = (cuts: Cut[], subs: boolean, stab: boolean) => cuts.map((c) => ({ kind: c.kind, path: c.path, start: c.start, dur: c.end - c.start, stabilize: stab, shake: shakeOf(c), gyro: !!c.analysis?.gyro, talk: (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g): [number, number] => [Math.max(g.start, c.start) - c.start, Math.min(g.end, c.end) - c.start]), caption: subs && c.caption != null ? c.caption : null, subs: subs ? (c.speech ?? []).filter((g) => g.end > c.start && g.start < c.end).map((g) => ({ ...g, start: Math.max(g.start, c.start) - c.start, end: Math.min(g.end, c.end) - c.start })) : [] }));
 
