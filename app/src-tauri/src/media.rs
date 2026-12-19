@@ -24,7 +24,7 @@ fn mtime(p: &Path) -> NaiveDateTime {
     t.map(|t| utc_to_local(DateTime::<Utc>::from(t), &Local)).unwrap_or_default()
 }
 
-fn photo_time(p: &Path) -> NaiveDateTime {
+pub fn photo_time(p: &Path) -> NaiveDateTime {
     let parse = || {
         let f = std::fs::File::open(p).ok()?;
         let e = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(f)).ok()?;

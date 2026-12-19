@@ -3,6 +3,7 @@ mod ai;
 mod analysis;
 mod beat;
 mod clip;
+mod cull;
 mod exchange;
 mod ff;
 mod gemma;
@@ -12,6 +13,7 @@ mod mix;
 mod photos;
 mod precheck;
 mod prefs;
+mod rapidraw;
 #[cfg(test)]
 mod real;
 mod render;
@@ -443,6 +445,74 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
     }).await.map_err(|e| e.to_string())?
 }
 
+static CULL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Every shot of a day folder scored, grouped and with the person's stars; emits `cull-progress` (done, total).
+#[tauri::command]
+async fn cull_scan(app: tauri::AppHandle, folder: String) -> Result<cull::Scan, String> {
+    allow(&app, &folder)?;
+    let d = cull::Dirs::new(&data_dir(&app)?, &folder);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _g = CULL_LOCK.lock().map_err(|e| e.to_string())?;
+        cull::scan(&folder, &d, |i, n| { let _ = app.emit("cull-progress", (i, n)); })
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// A person's stars (0 = none) or rejection for one shot, written into its RapidRAW/XMP sidecars and the photo taste.
+#[tauri::command]
+async fn cull_rate(app: tauri::AppHandle, folder: String, files: Vec<String>, rating: u8, rejected: bool) -> Result<(), String> {
+    if rating > 5 || files.is_empty() { return Err("별점은 0~5".into()); }
+    let d = cull::Dirs::new(&data_dir(&app)?, &folder);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _g = CULL_LOCK.lock().map_err(|e| e.to_string())?;
+        let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        let mark = rapidraw::Mark { rating, rejected };
+        rapidraw::write(&paths, mark)?;
+        let cache: std::collections::BTreeMap<String, cull::Feat> = std::fs::read_to_string(&d.cache).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if let Some(f) = cache.get(&analysis::cache_key(&files[0])) {
+            let mut t = cull::Taste::load(&d.taste);
+            t.note(&files[0], f, Some(mark).filter(|m| m.rating > 0 || m.rejected), &folder);
+            t.save(&d.taste)?;
+        }
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// The sidecar stars and RapidRAW edits of these shots as they are now (RapidRAW may have changed them).
+#[tauri::command(async)]
+fn cull_marks(shots: Vec<Vec<String>>) -> Vec<(Option<rapidraw::Mark>, bool)> {
+    shots.iter().map(|files| {
+        let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        (rapidraw::read(&paths).filter(|m| m.rating > 0 || m.rejected), paths.iter().any(|p| rapidraw::edited(p)))
+    }).collect()
+}
+
+/// Opens photos of the folder in RapidRAW; returns how many went (the command line has a length limit).
+#[tauri::command]
+fn cull_open(folder: String, files: Vec<String>) -> Result<usize, String> {
+    let root = session::norm(&folder);
+    if files.iter().any(|f| !session::norm(f).starts_with(&format!("{root}/"))) {
+        return Err("이 폴더의 사진이 아닙니다".into());
+    }
+    rapidraw::open(&files)
+}
+
+/// Brings the day's export folder in line with the 5-star photos (RapidRAW develops edited and RAW-only ones).
+#[tauri::command]
+async fn cull_export(app: tauri::AppHandle, folder: String) -> Result<cull::Report, String> {
+    let data = data_dir(&app)?;
+    let d = cull::Dirs::new(&data, &folder);
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let _g = CULL_LOCK.lock().map_err(|e| e.to_string())?;
+        let scan = cull::scan(&folder, &d, |_, _| {})?;
+        let mut ledger = cull::Ledger::load(&d.ledger);
+        let r = cull::export(&scan.photos, std::path::Path::new(&scan.export), &mut ledger, &rapidraw::export, |i, n| { let _ = app.emit("cull-progress", (i, n)); });
+        ledger.save(&d.ledger)?;
+        Ok::<_, String>(r)
+    }).await.map_err(|e| e.to_string())??;
+    Ok(r)
+}
+
 static SYNC_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SYNC_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SYNC_CANCELLED: &str = "업로드를 취소했어요";
@@ -487,7 +557,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, forget_project])
+        .invoke_handler(tauri::generate_handler![scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, forget_project, cull_scan, cull_rate, cull_marks, cull_open, cull_export])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

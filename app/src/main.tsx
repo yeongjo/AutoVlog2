@@ -11,6 +11,7 @@ import { musicStart, dropAt, renderStatus, uploadStatus, type RenderStep, type U
 
 import { ChoicesPanel } from './ChoicesPanel';
 import { Workspace } from './Workspace';
+import { CullScreen } from './CullScreen';
 import { Inspector } from './Inspector';
 import { CutActions, type CutAction } from './CutActions';
 import { ThemeButton } from './theme';
@@ -51,14 +52,18 @@ const MORE = 'M12 6h.01M12 12h.01M12 18h.01';
 const YT = 'M2 8a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3zM10 9l5 3-5 3z';
 const UPLOAD = 'M12 15V3m0 0L8 7m4-4 4 4M5 21h14';
 const CARET = 'm6 9 6 6 6-6';
+const STAR = 'M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z';
 const when = (ms: number) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 // Start screen: open a folder (button or drop) or pick up a folder edited before.
-function Home({ projects, hover, error, onOpen, onPick, onBatch, onMenu }: { onBatch: () => void; projects: Project[]; hover: boolean; error: string; onOpen: (folder: string) => void; onPick: () => void; onMenu: (e: React.MouseEvent, p: Project) => void }) {
+function Home({ projects, hover, error, onOpen, onPick, onCull, onBatch, onMenu }: { onCull: () => void; onBatch: () => void; projects: Project[]; hover: boolean; error: string; onOpen: (folder: string) => void; onPick: () => void; onMenu: (e: React.MouseEvent, p: Project) => void }) {
   return (
     <div className="home">
       <ThemeButton />
-      <button className={'open' + (hover ? ' hover' : '')} onClick={onPick}><Icon d={FOLDER} />폴더 열기</button>
+      <div className="row">
+        <button className={'open' + (hover ? ' hover' : '')} onClick={onPick}><Icon d={FOLDER} />폴더 열기</button>
+        <button className="open" onClick={onCull}><Icon d={STAR} />사진 고르기</button>
+      </div>
       <button className="txt link" onClick={onBatch}>여러 폴더 일괄 편집 · 4K 렌더</button>
       {error && <p className="err">{error}</p>}
       {projects.length > 0 && <section><h2>최근 프로젝트</h2><div className="projects">
@@ -700,12 +705,13 @@ function App() {
   const autosave = useAutosave(cuts.length > 0, () => JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }), [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
   const [batch, setBatch] = useState(false);
+  const [cull, setCull] = useState(''); // the folder whose photos are being picked
   const [home, setHome] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
   const [hover, setHover] = useState(false);
   useEffect(() => { if (home && !batch) invoke<Project[]>('recent_projects').then(setProjects).catch((e) => setError(String(e))); }, [home, batch]);
   const openRef = useRef((_: string) => {});
-  openRef.current = (f: string) => { if (!busy && !batch) void load(f); };
+  openRef.current = (f: string) => { if (!busy && !batch && !cull) void load(f); };
   useEffect(() => {
     const p = getCurrentWebview().onDragDropEvent((e) => {
       const t = e.payload.type;
@@ -732,7 +738,7 @@ function App() {
     await setBgm(d.bgm ?? '', d.bgmStart ?? 0, d.bgmEnd ?? null);
   }
 
-  if (import.meta.env.DEV) (window as any).__av = { invoke, load, setHome, setStab, setFolder, setEngine, setModel, setRequest, setLength, applyPlan, render, setBgm, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
+  if (import.meta.env.DEV) (window as any).__av = { invoke, load, setCull, setHome, setStab, setFolder, setEngine, setModel, setRequest, setLength, applyPlan, render, setBgm, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
 
   // a render from the button looks for problems first: missing files stop it, the rest only asks once, nothing found = straight on
   async function checkedRender(anyway = false) {
@@ -768,8 +774,9 @@ function App() {
 
   return (
     <div className="app">
-      {batch ? <Batch engines={engines} recent={projects.filter(p => !p.missing).map(p => p.folder)} progress={prog} reset={() => setProg(null)} close={() => setBatch(false)} />
-        : home ? <Home onBatch={() => setBatch(true)} projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
+      {cull ? <CullScreen folder={cull} onHome={() => { setCull(''); setHome(true); }} onEdit={() => { const f = cull; setCull(''); void load(f); }} />
+        : batch ? <Batch engines={engines} recent={projects.filter(p => !p.missing).map(p => p.folder)} progress={prog} reset={() => setProg(null)} close={() => setBatch(false)} />
+        : home ? <Home onBatch={() => setBatch(true)} onCull={async () => { const d = await open({ directory: true }); if (typeof d === 'string') setCull(d); }} projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
         onMenu={(e, p) => setMenu({ x: e.clientX, y: e.clientY, kind: 'project', folder: p.folder })} /> : <>
       <header>
         <button className="icon" title="처음 화면" disabled={!!busy} onClick={async () => {
@@ -929,6 +936,7 @@ function App() {
             <button role="menuitem" disabled={!cuts.length} onClick={() => { setMenu(null); void exportEdit(); }}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" />편집안 내보내기</button>
             <button role="menuitem" disabled={!cuts.length} onClick={() => { setMenu(null); void importEdit(); }}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" />편집안 불러오기</button>
           </>}
+          {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); setCull(f); }}><Icon d={STAR} />사진 고르기</button>}
           {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); invoke('forget_project', { folder: f }).then(() => setProjects((l) => l.filter((p) => p.folder !== f))).catch((e) => setError(String(e))); }}><Icon d="M6 6l12 12M18 6 6 18" />목록에서 빼기</button>}
         </div>
       )}
