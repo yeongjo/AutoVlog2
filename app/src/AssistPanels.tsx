@@ -10,7 +10,7 @@ import './assist.css';
 const file = (p: string) => p.split(/[\\/]/).pop();
 const when = (ms: number) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const PATHS = { missing: 'M4 4l16 16M20 4 4 20', silent: 'M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6', subtitle: 'M3 5h18v14H3zM7 15h5M15 15h2' };
-export const ICONS = { pin: 'M9 3h6l-1 7 4 4H6l4-4zM12 14v7', bin: 'M3 7h18v13H3zM3 7l3-4h12l3 4M9 12h6', history: 'M3 12a9 9 0 1 0 3-6.7M3 3v6h6M12 8v4l3 2', redo: 'M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1z' };
+export const ICONS = { gone: PATHS.missing, pin: 'M9 3h6l-1 7 4 4H6l4-4zM12 14v7', bin: 'M3 7h18v13H3zM3 7l3-4h12l3 4M9 12h6', history: 'M3 12a9 9 0 1 0 3-6.7M3 3v6h6M12 8v4l3 2', redo: 'M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1z' };
 
 // ---- autosave ----
 // Saves `json()` a second after the last change of `deps`. The state is the real result: 'saving' from the first unsaved
@@ -145,14 +145,14 @@ export function VersionsPanel({ list, busy, restore, close }: { list: Version[] 
   </Panel>;
 }
 
-// ---- check before a render ----
-export function CheckPanel({ found, cuts, busy, jump, render, close }: { found: Problem[]; cuts: Cut[]; busy: boolean; jump: (i: number) => void; render: () => void; close: () => void }) {
+// ---- check before a render, and (without `render`) the sources found gone when a project opens ----
+export function CheckPanel({ title = '렌더 전 점검', found, cuts, busy, jump, render, close }: { title?: string; found: Problem[]; cuts: Cut[]; busy: boolean; jump: (i: number) => void; render?: () => void; close: () => void }) {
   const rows = found.map((p) => ({ ...p, i: cuts.findIndex((c) => c.id === p.id) })).filter((p) => !p.id || p.i >= 0); // a cut deleted since is no problem any more
   const stop = rows.some((p) => p.kind === 'missing');
-  return <Panel title="렌더 전 점검" close={close}>
+  return <Panel title={title} close={close}>
     <div className="list">{rows.map((p, k) => <button key={k} className={p.kind} disabled={p.i < 0} onClick={() => jump(p.i)}>
       <Glyph d={PATHS[p.kind]} />{p.i >= 0 && <b>{p.i + 1}번</b>}<span>{p.text}</span>
     </button>)}</div>
-    <button className="go" disabled={busy} onClick={render}>{stop ? '다시 점검' : rows.length ? '그대로 렌더' : '렌더'}</button>
+    {render && <button className="go" disabled={busy} onClick={render}>{stop ? '다시 점검' : rows.length ? '그대로 렌더' : '렌더'}</button>}
   </Panel>;
 }

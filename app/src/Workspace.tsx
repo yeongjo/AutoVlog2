@@ -21,10 +21,10 @@ export type Art = { strip: string; img: string; n: number; ar: number; wave: str
 // Every cut plays in order. Video cuts alternate between two <video> slots, so the next one is already
 // loaded and parked on its start when the cut changes; photos run on the wall clock with the render's blur + zoom.
 // Editing goes on while it plays: any edit keeps the frame on screen (follow). `picked` = the multi-selection (cut ids).
-export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onCut, onEdit, onPick, onUnpick, onMove, onRemove, extra, onMenu, subs, bgm, bgmStart, bgmEnd }: {
+export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, gone, onCut, onEdit, onPick, onUnpick, onMove, onRemove, extra, onMenu, subs, bgm, bgmStart, bgmEnd }: {
   cuts: Cut[]; sel: number; picked: string[]; keys: boolean; grid: ReactNode;
   inspector: (p: { pos: number; peek: Peek | null; art?: Art; hold: () => void; onPeek: (p: Peek | null) => void }) => ReactNode;
-  quick: (i: number) => CutAction[]; onCut: (i: number) => void; onEdit: (next: Cut[], key?: string) => void;
+  quick: (i: number) => CutAction[]; gone: Set<string>; onCut: (i: number) => void; onEdit: (next: Cut[], key?: string) => void;
   onPick: (i: number, e: React.PointerEvent) => void; onUnpick: () => void; onMove: (d: -1 | 1) => void; onRemove: () => void; extra?: ReactNode;
   onMenu: (e: React.MouseEvent, i: number) => void; subs: boolean; bgm: string; bgmStart: number; bgmEnd: number | null;
 }) {
@@ -90,7 +90,8 @@ export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onC
     stale.current = false;
     [0, 1].forEach((s) => {
       const el = slots[s].current, k = holds[s];
-      if (!el || k < 0 || !cuts[k].analysis) return;
+      if (!el) return;
+      if (k < 0 || !cuts[k].analysis) { el.pause(); return; } // no cut left for it: its last one must not play on, unseen but heard
       const want = cuts[k].start + (k === i ? off : 0);
       if (Math.abs(el.currentTime - want) > 0.05) el.currentTime = want;
       if (k === i && run) el.play().catch(() => {}); else el.pause();
@@ -114,7 +115,7 @@ export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onC
       const [k] = locate(durs, tRef.current);
       const c = cuts[k], el = c?.kind === 'video' && c.analysis ? slots[slotOf[k]].current : null;
       let nt = tRef.current;
-      if (!el) nt += dt;
+      if (!el || el.error) nt += dt; // a proxy that cannot play must not hold up the rest
       else if (el.ended) nt = at[k + 1];
       else if (!el.paused && !el.seeking && el.readyState >= 2) nt = Math.max(nt, at[k] + el.currentTime - c.start);
       nt = Math.min(nt, at[k + 1]);
@@ -233,7 +234,7 @@ export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onC
   }, [arts, pps, fh]);
   const cells = useMemo(() => cuts.map((c, k) => {
     const css: React.CSSProperties = { left: pct(at[k]), width: pct(durs[k]) };
-    if (c.kind === 'photo') return <i key={c.id} className="cell" style={{ ...css, backgroundImage: `url("${convertFileSrc(c.path)}")`, backgroundSize: `auto ${fh}px`, backgroundRepeat: 'repeat-x' }} />;
+    if (c.kind === 'photo') return <i key={c.id} className="cell" style={gone.has(c.path) ? css : { ...css, backgroundImage: `url("${convertFileSrc(c.path)}")`, backgroundSize: `auto ${fh}px`, backgroundRepeat: 'repeat-x' }} />;
     const a = c.analysis && arts[c.analysis.proxy], tw = fh * (a?.ar || 16 / 9);
     const wave = a?.wave ? artSlice(c.start, c.end, c.duration) : null;
     const src = a?.img && `url("${convertFileSrc(a.img)}")`;
@@ -243,7 +244,7 @@ export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onC
         {wave && <b className="wv" style={{ height: vh - fh, backgroundImage: `url("${convertFileSrc(a!.wave)}")`, backgroundSize: `${wave.size} 100%`, backgroundPosition: `${wave.pos} 0` }} />}
       </i>
     );
-  }), [cuts, arts, at, pps, vh]);
+  }), [cuts, arts, at, pps, vh, gone]);
   useEffect(() => {
     const el = view.current;
     if (!el || zoom === 1) return;
@@ -251,6 +252,7 @@ export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onC
     if (s !== el.scrollLeft) el.scrollLeft = s;
   }, [t]);
   const p = durs[i] ? off / durs[i] : 0;
+  const shown = (x: Cut) => (x.kind === 'video' ? !!x.analysis : !gone.has(x.path)); // a video plays from its proxy, with or without the original
   const kb = 1 + (0.05 / 3) * (i % 2 === 0 ? p : 1 - p); // render.rs PHOTO_ZOOM: even cuts zoom in, odd out
   const next = cuts[i + 1];
   const sub = subs && c ? subtitleAt(c, off) : '';
@@ -271,9 +273,9 @@ export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onC
                 const k = holds[s], a = k >= 0 ? cuts[k].analysis : undefined;
                 return <video key={s} ref={slots[s]} src={a ? convertFileSrc(a.proxy) : undefined} preload="auto" className={k === i ? 'on' : ''} />;
               })}
-              {c?.kind === 'photo' && <div className="photo" style={{ transform: `scale(${kb})` }}><img className="blur" src={convertFileSrc(c.path)} alt="" /><img src={convertFileSrc(c.path)} alt="" /></div>}
-              {c?.kind === 'video' && !c.analysis && <span className="wait">분석 중</span>}
-              {next?.kind === 'photo' && <img hidden src={convertFileSrc(next.path)} alt="" />}
+              {c?.kind === 'photo' && shown(c) && <div className="photo" style={{ transform: `scale(${kb})` }}><img className="blur" src={convertFileSrc(c.path)} alt="" /><img src={convertFileSrc(c.path)} alt="" /></div>}
+              {c && !shown(c) && <span className="wait">{gone.has(c.path) ? '원본 없음' : '분석 중'}</span>}
+              {next?.kind === 'photo' && shown(next) && <img hidden src={convertFileSrc(next.path)} alt="" />}
               {sub && !peeking && <p className="pv-sub">{sub}</p>}
               {peeking && <>
                 <video className="peek" ref={peekEl} src={convertFileSrc(c.analysis!.proxy)} preload="auto" onTimeUpdate={(e) => {
@@ -321,6 +323,7 @@ export function Workspace({ cuts, sel, picked, keys, grid, inspector, quick, onC
           onPointerUp={(e) => { grab.current = null; setEdge(edgeAt(e)); }} onPointerCancel={() => { grab.current = null; setEdge(-1); }} onPointerLeave={() => { setEdge(-1); setHover(-1); }}
           onContextMenu={(e) => { e.preventDefault(); if (cuts.length) onMenu(e, cutAt(e)); }}>
           {cells}
+          {cuts.map((x, k) => gone.has(x.path) && <i key={x.id} className="lost" style={{ left: pct(at[k]), width: pct(durs[k]) }} />)}
           {cuts.map((x, k) => on.has(x.id) && <i key={x.id} className="pick" style={{ left: pct(at[k]), width: pct(durs[k]) }} />)}
           {cuts.length > 0 && <i className="cur" style={{ left: pct(at[i]), width: pct(durs[i] ?? 0) }} />}
           {edge > 0 && edge < at.length - 1 && <i className="tick" style={{ left: pct(at[edge]) }} />}

@@ -69,8 +69,8 @@ async fn folder_media(app: tauri::AppHandle, folder: String) -> Result<Vec<media
     tauri::async_runtime::spawn_blocking(move || media::scan(&folder)).await.map_err(|e| e.to_string())
 }
 
-/// Which of these files are gone.
-#[tauri::command]
+/// Which of these files are gone. Off the main thread: a dropped network drive answers slowly.
+#[tauri::command(async)]
 fn missing_files(paths: Vec<String>) -> Vec<String> {
     precheck::missing(paths)
 }
@@ -357,7 +357,7 @@ fn save_session(app: tauri::AppHandle, json: String) -> Result<(), String> {
     session::save(&data_dir(&app)?, &json)
 }
 
-/// The latest saved session, or the given folder's, minus cuts whose source file is gone; None when there is none.
+/// The latest saved session, or the given folder's, as it was saved; None when there is none.
 #[tauri::command]
 fn load_session(app: tauri::AppHandle, folder: Option<String>) -> Option<String> {
     session::load(&data_dir(&app).ok()?, folder.as_deref())

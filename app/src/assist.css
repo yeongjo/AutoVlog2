@@ -4,6 +4,9 @@
 .savestate .txt { color: var(--ink); }
 .cutacts button.on { background: var(--fill); }
 .pin.on { background: var(--acc); }
+.cut .lost { position: absolute; left: 6px; top: 53px; display: flex; align-items: center; gap: 3px; padding: 2px 6px 2px 5px; border-radius: 5px; background: #b3261e; color: #fff; font-size: 11px; font-weight: 600; line-height: 14px; }
+.cut .lost svg { width: 10px; height: 10px; }
+.tl .lost { z-index: 1; top: auto; height: 4px; background: var(--red); }
 .cut.inrun { box-shadow: 0 0 0 2px var(--acc); }
 .assist { position: fixed; z-index: 6; top: 64px; right: 16px; width: 360px; max-height: calc(100vh - 150px); display: flex; flex-direction: column; gap: 10px; padding: 14px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 20px var(--shadow); }
 .assist .row { display: flex; align-items: center; gap: 8px; }

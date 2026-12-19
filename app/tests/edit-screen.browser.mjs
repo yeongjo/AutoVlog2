@@ -29,8 +29,12 @@ const session = { folder: dir, cuts: [video('A', 0, 2, 6), photo('B', 0), video(
 
 const server = await createServer({ server: { port: 14233, strictPort: false, hmr: false, fs: { allow: [process.cwd(), dir] } }, logLevel: 'error' });
 await server.listen();
+// compile everything before the page asks for it, so a busy PC does not spend the page's own waiting time on it
+await server.warmupRequest('/src/main.tsx'); await server.waitForRequestsIdle();
 const url = server.resolvedUrls.local[0];
-const edge = spawn(process.env.EDGE ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--remote-debugging-port=0', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--no-first-run', `--user-data-dir=${at('edge')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+// --guest: a fresh profile signs in with the Windows account by itself and syncs that person's extensions, whose welcome tabs
+// open in front some 13 s later. The page under test is then hidden: no frames, input unanswered, playback stopped.
+const edge = spawn(process.env.EDGE ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--guest', '--remote-debugging-port=0', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--no-first-run', `--user-data-dir=${at('edge')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 let ws;
 try {
   const port = await new Promise((ok, no) => { let s = ''; edge.stderr.on('data', (d) => { const m = (s += d).match(/127\.0\.0\.1:(\d+)/); if (m) ok(m[1]); }); edge.on('error', no); setTimeout(() => no(Error('Edge did not start')), 20000).unref(); });
@@ -59,6 +63,19 @@ try {
   const cur = () => js(`[...document.querySelectorAll('.strip .cut')].findIndex(c=>c.classList.contains('on'))`);
   const head = () => js(`parseFloat(document.querySelector('.tl .head').style.left)/100*__av.plan().reduce((s,c)=>s+c.end-c.start,0)`);
   const rect = (sel) => js(`(()=>{const r=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})()`);
+  // Every frame the page notes the plan, the play head and the source second on screen. An edit is judged between the frames
+  // just before and after it: the head moved by `shift` and the picture stayed, give or take the time that passed between them.
+  // (Asking for the head before and after over the wire also counts however long the PC took to answer.)
+  const trace = () => js(`(async()=>{window.__trace=[];const first=async()=>{while(!__trace.length)await new Promise(requestAnimationFrame)};if(window.__tracing)return first();window.__tracing=1;const f=()=>{const p=__av.plan(),e=document.querySelector('.tl .head');if(e&&p.length){
+    const head=parseFloat(e.style.left)/100*p.reduce((s,c)=>s+c.end-c.start,0);let k=0,at=0;while(k<p.length-1&&head>=at+p[k].end-p[k].start-1e-3){at+=p[k].end-p[k].start;k++}
+    __trace.push({now:performance.now(),plan:p.map(c=>c.id+c.start+'-'+c.end).join(),head,on:p[k].id,len:p[k].end-p[k].start,src:p[k].start+head-at})}requestAnimationFrame(f)};requestAnimationFrame(f);await first()})()`);
+  const stayed = async (shift, what) => {
+    await wait(`__trace.some((f,k)=>k&&f.plan!==__trace[k-1].plan)`, what);
+    const [a, b] = await js(`(()=>{const k=__trace.findIndex((f,k)=>k&&f.plan!==__trace[k-1].plan);return [__trace[k-1],__trace[k]]})()`), d = (b.now - a.now) / 1000 + 0.1;
+    const again = b.src < a.src - d ? b.len : 0; // the looped cut started over between the two
+    assert.equal(b.on, a.on, what + ': another cut'); near(b.src + again, a.src, d, what + ': source second'); near(b.head + again, a.head + shift, d, what + ': head');
+  };
+  const played = (to) => wait(`parseFloat(document.querySelector('.tl .head').style.left)/100*__av.plan().reduce((s,c)=>s+c.end-c.start,0)>${to}`, 'playing on to ' + to);
   const toPlay = async (want) => { if ((await js(`document.querySelector('.pvbar > button').title.includes('일시정지')`)) !== want) await key(' ', 'Space'); };
   const near = (a, b, d, what) => assert.ok(Math.abs(a - b) <= d, `${what}: ${a} is not ${b} ±${d}`);
 
@@ -66,7 +83,7 @@ try {
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `(()=>{
     const session=${JSON.stringify(JSON.stringify(session))};
     const answers={recent_projects:()=>[{folder:${JSON.stringify(dir)},cuts:7,duration:17,modified:1766000000000,missing:false,thumb:['photo',${JSON.stringify(at('p0.jpg'))},0],rendered:true,uploaded:false}],
-      load_session:()=>session, save_session:(a)=>{window.__saved=a.json}, ai_engines:()=>[['claude','Claude',['sonnet']]], render_list:()=>[],
+      load_session:()=>localStorage.getItem('kept')??session, save_session:(a)=>{window.__saved=a.json}, missing_files:(a)=>{const g=JSON.parse(localStorage.getItem('gone')??'[]');return a.paths.filter(p=>g.includes(p))}, silences:()=>[], render:(a)=>{window.__rendered=a.cuts.length;throw 'stop'}, ai_engines:()=>[['claude','Claude',['sonnet']]], render_list:()=>[],
       taste_status:()=>({liked:3,disliked:1,version:1,can_rollback:false,evaluation:null}), strip:(a)=>[a.proxy.replace('.mp4','.jpg'),a.proxy.replace('.mp4','.png')], frames:(a)=>[a.proxy.replace('.mp4','.jpg'),14]};
     let id=0;
     window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main',windowLabel:'main'}},transformCallback:()=>++id,unregisterCallback(){},convertFileSrc:(p)=>'/@fs/'+p.replaceAll('\\\\','/'),
@@ -103,25 +120,26 @@ try {
   for (const t of ['ink', 'sub', 'acc', 'red', 'green', 'amber']) for (const b of ['bg', 'card']) assert.ok(ratio(colors[t], colors[b]) >= 4.5, `${t} on ${b}: ${ratio(colors[t], colors[b])}`);
   assert.ok(ratio('#ffffff', colors.fill) >= 4.5);
 
-  // editing while the whole video plays: the frame on screen stays
-  await click(await mid('.strip .cut', 2)); await toPlay(true); await sleep(900);
+  // editing while it plays: the frame on screen stays. The cut loops, so it is still the playing one however long the PC takes.
+  await click('.pvbar button[title="이 컷만 반복"]'); await click(await mid('.strip .cut', 2)); await toPlay(true); await played(5.6);
   assert.equal(await cur(), 2);
-  let h = await head();
-  assert.ok(h > 5.6, 'it plays: ' + h);
   const quick = async (card, what) => { const p = await mid('.strip .cut', card); await mouse('mouseMoved', p); await sleep(60); await click(await mid(`.strip .cut:nth-child(${card + 1}) .cutacts button[title="${what}"]`)); };
-  h = await head(); await quick(0, '삭제'); // a 4 s cut before the playing one
-  assert.equal(await ids(), 'BCDEFG'); assert.equal(await cur(), 1); near(await head(), h - 4, 1, 'head after deleting an earlier cut');
-  h = await head(); await undo(); assert.equal(await ids(), 'ABCDEFG'); near(await head(), h + 4, 1, 'head after undo');
+  await trace(); await quick(0, '삭제'); // a 4 s cut before the playing one
+  assert.equal(await ids(), 'BCDEFG'); await stayed(-4, 'deleting an earlier cut'); assert.equal(await cur(), 1);
+  await trace(); await undo(); assert.equal(await ids(), 'ABCDEFG'); await stayed(4, 'undo');
   await toPlay(false); await click(await mid('.strip .cut', 2)); await click(await mid('.strip .cut', 1)); await click(await mid('.strip .cut', 2)); await toPlay(true);
-  h = await head(); await drag(await mid('.strip .cut', 2), (await mid('.strip .cut', 0)).map((v, k) => v - (k ? 0 : 50)));
-  assert.equal(await ids(), 'CABDEFG'); assert.equal(await cur(), 0); near(await head(), h - 5.5, 1.2, 'head after moving the playing cut');
+  await trace(); await drag(await mid('.strip .cut', 2), (await mid('.strip .cut', 0)).map((v, k) => v - (k ? 0 : 50)));
+  assert.equal(await ids(), 'CABDEFG'); await stayed(-5.5, 'moving the playing cut'); assert.equal(await cur(), 0);
   assert.ok(await js(`document.querySelector('.pvbar > button').title.includes('일시정지')`), 'still playing');
   await undo(); await toPlay(false);
   await click(await mid('.strip .cut', 2)); await quick(2, '복제');
   assert.equal(await ids(), 'ABC+DEFG'); assert.equal(await cur(), 2); await undo();
   // trimming while it plays: the cut gets shorter, the picture does not jump
-  await click(await mid('.strip .cut', 1)); await click(await mid('.strip .cut', 2)); await toPlay(true); await sleep(1200);
-  h = await head(); await key('w', 'KeyW'); const cut = (await lens())[2]; assert.ok(cut >= 0.5 && cut < 3.9, 'trimmed to ' + cut); near(await head(), h, 1, 'head after W'); await toPlay(false); await undo();
+  await click(await mid('.strip .cut', 1)); await click(await mid('.strip .cut', 2)); await toPlay(true); await trace();
+  // pressed by the page itself, in the middle of the cut (W is refused near its start)
+  await js(`new Promise(ok=>{const f=()=>{const t=__trace.at(-1)?.src;if(t>6.5&&t<8){document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'w',code:'KeyW',bubbles:true}));ok()}else requestAnimationFrame(f)};f()})`); const cut = (await lens())[2]; assert.ok(cut >= 0.5 && cut < 3.9, 'trimmed to ' + cut); await stayed(0, 'W'); await toPlay(false); await undo(); await click('.pvbar button[title="이 컷만 반복"]');
+  // past the last video cut of a player, that player stops (its sound would go on under the photos)
+  await click(await mid('.strip .cut', 3)); await toPlay(true); await played(10); assert.deepEqual(await js(`[...document.querySelectorAll('.pv > video')].map(v=>v.paused)`), [true, true]); await toPlay(false);
   // the source bar of a video shows the original without leaving the screen
   await click(await mid('.strip .cut', 1)); await click(await mid('.strip .cut', 2)); await click('.track'); await sleep(500);
   assert.ok(await js(`!!document.querySelector('.peek')`)); await shot('source-peek');
@@ -168,6 +186,36 @@ try {
   await click('header .tools button[title="더 보기"]'); await shot('menu-light'); await key('Escape'); await click('header .theme');
   await click('header .tools button[title="더 보기"]'); await shot('menu-dark'); await key('Escape');
   await js(`[...document.querySelectorAll('header button')].find(b=>b.textContent==='비교').click()`); await seen('dialog.choices'); await shot('choices-dark');
+  await js(`[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='닫기').click()`);
+
+  // sources that are gone: their cuts stay through open -> autosave -> open, are listed and marked, and hold the render back
+  const plan = async () => JSON.parse(await js('JSON.stringify(__av.plan())')), rows = () => js(`[...document.querySelectorAll('.assist .list button')].map(b=>b.textContent)`);
+  const reopen = async (paths) => { await js(`localStorage.setItem('gone',${JSON.stringify(JSON.stringify(paths))});window.__saved&&localStorage.setItem('kept',window.__saved)`); await reload(); await openProject(); };
+  await reopen([at('p0.jpg'), at('v1.mp4')]); await seen('.assist');
+  assert.equal(await ids(), 'ABCDEFG');
+  assert.deepEqual(await rows(), ['2번p0.jpg 없음', '3번v1.mp4 없음']);
+  assert.equal(await js(`document.querySelectorAll('.strip .lost').length`), 2);
+  await shot('missing-dark'); await click('.assist .list button'); assert.equal(await cur(), 1); await shot('missing-photo');
+  await click('header .theme'); await shot('missing-light'); await click('header .theme');
+  await js(`document.querySelectorAll('.strip .cut')[1].querySelector('.cutacts button[title="고정"]').click()`);
+  await wait(`!!window.__saved&&JSON.parse(__saved).cuts[1].pinned`, 'the autosave');
+  const before1 = await plan(); await reopen([at('p0.jpg'), at('v1.mp4')]); assert.deepEqual(await plan(), before1);
+  const press = (text) => js(`[...document.querySelectorAll('button')].find(b=>b.textContent==='${text}').click()`);
+  await press('렌더'); await wait(`[...document.querySelectorAll('.assist button')].some(b=>b.textContent==='다시 점검')`); assert.ok(!(await js('window.__rendered')));
+  // it plays over a gone photo, and the files coming back clear the marks by themselves
+  await click(await mid('.strip .cut', 1)); await toPlay(true); await played(6); await toPlay(false);
+  await js(`localStorage.removeItem('gone')`); await wait(`!document.querySelector('.strip .lost')`); assert.ok(await js(`!!document.querySelectorAll('.strip .cut')[1].querySelector('img')`));
+  // every source gone: still the whole edit; with the gone cuts deleted the render goes ahead
+  const all = [0, 1].map((n) => at(`v${n}.mp4`)).concat([0, 1, 2, 3].map((n) => at(`p${n}.jpg`)));
+  await reopen(all); await seen('.assist'); assert.deepEqual(await plan(), before1); assert.equal((await rows()).length, 7); await shot('missing-all');
+  await reopen([at('p0.jpg'), at('v1.mp4')]); await click(await mid('.strip .cut', 1)); await key('Delete'); await click(await mid('.strip .cut', 1)); await key('Delete');
+  assert.equal(await ids(), 'ADEFG'); assert.ok(await js(`!document.querySelector('.assist')`));
+  await press('렌더'); await wait('!!window.__rendered'); assert.equal(await js('window.__rendered'), 5);
+  // the proxy of a video is gone as well: playback goes on past that cut
+  const bare = { ...session, cuts: session.cuts.map((c) => (c.id === 'C' ? { ...c, analysis: { ...c.analysis, proxy: at('none.mp4') } } : c)) };
+  await js(`localStorage.setItem('kept',${JSON.stringify(JSON.stringify(bare))})`); await reload(); await click('.project'); await seen('.strip .cut:nth-child(7)');
+  await click(await mid('.strip .cut', 2)); await toPlay(true); await played(9.6); await toPlay(false);
+  assert.equal(await js('document.visibilityState'), 'visible', 'another tab covered the page');
   assert.deepEqual(errors, []);
   console.log('edit screen ok');
 } finally {

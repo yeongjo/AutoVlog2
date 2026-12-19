@@ -17,7 +17,7 @@ import { ThemeButton } from './theme';
 import { pick, gather, step } from './multi';
 import { COPY, DOWN, Icon, NEXT, PLAY, PREV, SHAKY, TRASH, UP, WAVE, clock, fmt } from './ui';
 import { changes, styles, variant, type Signal } from './choices';
-import { archive, carry, hydrate, inspect, keepPinned, missing, ready, replaceRun, run, slim, unused, type Problem, type Version } from './assist';
+import { archive, carry, hydrate, inspect, keepPinned, lost, missing, ready, replaceRun, run, slim, unused, type Problem, type Version } from './assist';
 import { CheckPanel, ICONS, RedoPanel, SaveState, SourceBin, useAutosave, VersionsPanel, type Range } from './AssistPanels';
 export type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -631,7 +631,7 @@ function App() {
   const engineRef = useRef({ engine, model });
   engineRef.current = { engine, model };
   // one side panel at a time: re-edit a range, the source pool, versions or the render check
-  const [panel, setPanel] = useState<{ kind: 'redo' } & Range | { kind: 'bin' } | { kind: 'versions' } | { kind: 'check'; found: Problem[] } | null>(null);
+  const [panel, setPanel] = useState<{ kind: 'redo' } & Range | { kind: 'bin' } | { kind: 'versions' } | { kind: 'gone' } | { kind: 'check'; found: Problem[] } | null>(null);
   // the range re-edit works on the selection when it is one unbroken run
   const runOf = (ids: string[]) => run(cuts.flatMap((c, i) => (ids.includes(c.id) ? [i] : [])), cuts.length);
   const canRedo = (ids: string[]) => !busy && engines.length > 0 && !!runOf(ids);
@@ -678,7 +678,25 @@ function App() {
     replace(got.length ? hydrate(list, got) : list, '되돌아가기'); setSel(0); setPanel(null); setNote({ text: '이전 편집으로 돌아감', sel: -1 });
   }
 
-  // session: autosaved while there are cuts; the header button brings it back (cuts whose source is gone are dropped by the backend)
+  // source files that are gone (an unplugged drive): their cuts stay, marked, and work again once the files are back.
+  // Looked up when the files in use change, then every few seconds while some are gone.
+  const [gone, setGone] = useState<Set<string>>(new Set());
+  const paths = useMemo(() => [...new Set([...cuts, ...excluded].map((c) => c.path).concat(bgm || []))].sort().join('\n'), [cuts, excluded, bgm]);
+  useEffect(() => {
+    if (!paths) { setGone(new Set()); return; }
+    let timer = 0, off = false;
+    const look = async () => {
+      const list = await invoke<string[]>('missing_files', { paths: paths.split('\n') }).catch(() => null);
+      if (off) return;
+      if (list) setGone((g) => (g.size === list.length && list.every((p) => g.has(p)) ? g : new Set(list)));
+      if (list?.length) timer = window.setTimeout(look, 3000);
+    };
+    void look();
+    return () => { off = true; clearTimeout(timer); };
+  }, [paths]);
+  const away = lost(cuts, bgm, gone);
+
+  // session: autosaved while there are cuts; opening its folder brings it back
   const autosave = useAutosave(cuts.length > 0, () => JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }), [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
   const [batch, setBatch] = useState(false);
@@ -710,7 +728,7 @@ function App() {
     if (f) await invoke('allow_folder', { folder: f });
     setFolder(f); setSubs(d.subs ?? true); setStab(d.stab ?? false);
     setExcluded(d.excluded ?? []);
-    setCuts(d.cuts); setSel(0);
+    setCuts(d.cuts); setSel(0); setPanel({ kind: 'gone' }); // shows only when something is gone
     await setBgm(d.bgm ?? '', d.bgmStart ?? 0, d.bgmEnd ?? null);
   }
 
@@ -805,16 +823,17 @@ function App() {
         onCut={setSel} onEdit={(n, k) => edit(n, k, true)} onPick={choose} onUnpick={() => setPicked([])} onMove={(d) => move(d, picked)} onRemove={() => remove(picked)}
         extra={<button className="icon" title={redoTip(picked)} aria-label="구간만 다시 편집" disabled={!canRedo(picked)} onClick={() => openRedo(picked)}><Icon d={ICONS.redo} /></button>}
         onMenu={(e, i) => setMenu({ x: e.clientX, y: e.clientY, kind: 'cut', i })} subs={subs} bgm={bgm} bgmStart={bgmStart} bgmEnd={bgmEnd}
-        inspector={(p) => cur && <Inspector cut={cur} {...p} answer={answers[spanKey(cur)]} pending={!!pending[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} />}
+        gone={gone} inspector={(p) => cur && <Inspector cut={cur} {...p} answer={answers[spanKey(cur)]} pending={!!pending[spanKey(cur)]} onAnswer={answer} onChange={update} onSplit={split} onAdd={add} />}
         grid={<section className={'strip' + (drag ? ' dragging' : '')} ref={stripRef}>
           {cuts.map((c, i) => (
             <div key={c.id} role="button" tabIndex={0} aria-selected={picked.includes(c.id)} className={'cut' + (i === sel ? ' on' : '') + (picked.includes(c.id) ? ' pick' : '') + (drag && targets(drag.from).includes(c.id) ? ' lift' : '') + (redoRange && i >= redoRange.from && i <= redoRange.to ? ' inrun' : '')} onClick={(e) => { if (!clickBlocked.current) choose(i, e); }}
               onPointerDown={(e) => { if (e.button === 0) press.current = { i, x: e.clientX, y: e.clientY }; }} onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, kind: 'cut', i }); }}>
-              {c.kind === 'photo' ? <img src={convertFileSrc(c.path)} loading="lazy" draggable={false} /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
+              {c.kind === 'photo' ? gone.has(c.path) ? <div className="vid" /> : <img src={convertFileSrc(c.path)} loading="lazy" draggable={false} /> : <div className="vid">{c.analysis ? <video src={convertFileSrc(c.analysis.proxy) + `#t=${c.start}`} preload="metadata" muted /> : null}
                 <span className="len"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><path d={PLAY} /></svg>{(c.end - c.start).toFixed(1)}초</span>
                 {/* where in the whole video this cut comes from; other cuts of the same video in a faint tone */}
                 <span className="span">{cuts.filter((x) => x.path === c.path).map((x) => <i key={x.id} className={x.id === c.id ? 'on' : ''} style={{ left: `${(x.start / c.duration) * 100}%`, width: `${((x.end - x.start) / c.duration) * 100}%` }} />)}</span></div>}
               <span className="meta" title={`${c.taken_at.slice(11, 16)}${c.kind === 'video' ? ` · ${clock(c.start)}–${clock(c.end)} / ${clock(c.duration)}` : ''}`}><b>{i + 1}</b>{c.kind === 'video' ? `${clock(c.start)}–${clock(c.end)}` : c.taken_at.slice(11, 16)}{shakeOf(c) >= SHAKY && <i className="shaky" title="흔들림"><Icon d={WAVE} /></i>}{c.kind === 'photo' && <em>{(c.end - c.start).toFixed(1)}s</em>}</span>
+              {gone.has(c.path) && <span className="lost"><Icon d={ICONS.gone} />원본 없음</span>}
               <CutActions items={quick(i)} />
             </div>
           ))}
@@ -913,7 +932,7 @@ function App() {
           {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); invoke('forget_project', { folder: f }).then(() => setProjects((l) => l.filter((p) => p.folder !== f))).catch((e) => setError(String(e))); }}><Icon d="M6 6l12 12M18 6 6 18" />목록에서 빼기</button>}
         </div>
       )}
-      {plans && <ChoicesPanel plans={plans} excluded={unused(excluded, cuts).filter(p => p.excluded)} close={() => setPlans(null)}
+      {plans && <ChoicesPanel plans={plans} excluded={unused(excluded, cuts).filter(p => p.excluded && !gone.has(p.path))} close={() => setPlans(null)}
         choose={list => { replace(keepPinned(cutsRef.current, list), '편집안 선택'); setSel(0); setPlans(null); setNote({ text: '편집안 적용됨', sel: -1 }); }}
         restore={photo => {
           const i = cuts.findIndex(c => c.taken_at > photo.taken_at);
@@ -921,9 +940,10 @@ function App() {
         }} />}
       {!home && !batch && redoRange && panel?.kind === 'redo' && <RedoPanel range={redoRange} count={cuts.length} engines={engines} engine={engine} busy={!!busy}
         setRange={(r) => setPanel({ kind: 'redo', ...r })} start={(e, q) => redoCuts(Array.from({ length: redoRange.to - redoRange.from + 1 }, (_, k) => redoRange.from + k), e, q)} close={() => setPanel(null)} />}
-      {!home && !batch && panel?.kind === 'bin' && <SourceBin list={unused(excluded, cuts)} loading={binBusy} adding={adding} add={(c, slot) => { if (!busy) void addSource(c, slot); }} close={() => setPanel(null)} />}
+      {!home && !batch && panel?.kind === 'bin' && <SourceBin list={unused(excluded, cuts).filter((c) => !gone.has(c.path))} loading={binBusy} adding={adding} add={(c, slot) => { if (!busy) void addSource(c, slot); }} close={() => setPanel(null)} />}
       {!home && !batch && panel?.kind === 'versions' && <VersionsPanel list={versions} busy={!!busy} restore={restoreVersion} close={() => setPanel(null)} />}
       {!home && !batch && panel?.kind === 'check' && <CheckPanel found={panel.found} cuts={cuts} busy={!!busy} jump={jump} render={() => checkedRender(!panel.found.some((p) => p.kind === 'missing'))} close={() => setPanel(null)} />}
+      {!home && !batch && panel?.kind === 'gone' && away.length > 0 && <CheckPanel title="원본 없음" found={away} cuts={cuts} busy={!!busy} jump={jump} close={() => setPanel(null)} />}
       {tasteOpen && taste && <TastePanel t={taste} run={runTaste} onClose={() => setTasteOpen(false)} />}
       {choosingStart && bgm && <BgmStartPanel music={bgm} start={bgmStart} end={bgmEnd} total={total} onClose={() => setChoosingStart(false)} onApply={(start, end) => { setBgmStart(start); setBgmEnd(end); setChoosingStart(false); }} />}
       {tapping && bgm && <TapPanel music={bgm} start={musicStart(bgmStart, bgmEnd, total, beats?.length ?? 0)} onDone={(b) => { setBeats(b); setTapping(false); }} onClose={() => setTapping(false)} />}

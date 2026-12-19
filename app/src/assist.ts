@@ -130,10 +130,12 @@ export function subtitleProblems(cuts: Cut[]): Problem[] {
 }
 
 const file = (p: string) => p.split(/[\\/]/).pop();
-export async function missing(cuts: Cut[], bgm: string, call: typeof invoke): Promise<Problem[]> {
-  const gone = new Set(await call<string[]>('missing_files', { paths: [...new Set([...cuts.map((c) => c.path), ...(bgm ? [bgm] : [])])] }));
-  return [...(gone.has(bgm) ? [{ kind: 'missing' as const, text: `${file(bgm)} 없음` }] : []),
+export const lost = (cuts: Cut[], bgm: string, gone: Set<string>): Problem[] =>
+  [...(gone.has(bgm) ? [{ kind: 'missing' as const, text: `${file(bgm)} 없음` }] : []),
     ...cuts.filter((c) => gone.has(c.path)).map((c) => ({ kind: 'missing' as const, id: c.id, text: `${file(c.path)} 없음` }))];
+export async function missing(cuts: Cut[], bgm: string, call: typeof invoke): Promise<Problem[]> {
+  const gone = await call<string[]>('missing_files', { paths: [...new Set([...cuts.map((c) => c.path), ...(bgm ? [bgm] : [])])] });
+  return lost(cuts, bgm, new Set(gone));
 }
 
 // Everything worth a look before rendering. Music covers silence, and photos are silent by design, so only video cuts

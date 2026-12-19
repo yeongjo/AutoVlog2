@@ -36,20 +36,15 @@ pub fn save(dir: &Path, json: &str) -> Result<(), String> {
 }
 
 /// The latest session, or with `folder` that folder's own (falling back to the latest when it was that folder,
-/// for sessions saved before per-folder files). Cuts whose source no longer exists are dropped; None when there is
-/// no readable session or nothing is left.
+/// for sessions saved before per-folder files). A source that is gone (an unplugged drive) keeps its cut: the next
+/// autosave writes back what is returned here. None when there is no readable session or it has no cuts.
 pub fn load(dir: &Path, folder: Option<&str>) -> Option<String> {
     let read = |file: PathBuf| -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok() };
-    let mut v = match folder {
+    let v = match folder {
         None => read(dir.join("session.json"))?,
         Some(f) => [folder_file(dir, f), dir.join("session.json")].into_iter().filter_map(read).find(|v| v["folder"].as_str().is_some_and(|g| norm(g) == norm(f)))?,
     };
-    if let Some(photos) = v.get_mut("excluded").and_then(Value::as_array_mut) {
-        photos.retain(|c| c["path"].as_str().is_some_and(|p| Path::new(p).exists()));
-    }
-    let cuts = v.get_mut("cuts")?.as_array_mut()?;
-    cuts.retain(|c| c["path"].as_str().is_some_and(|p| Path::new(p).exists()));
-    (!cuts.is_empty()).then(|| v.to_string())
+    v["cuts"].as_array().is_some_and(|c| !c.is_empty()).then(|| v.to_string())
 }
 
 /// One card of the start screen.
@@ -121,22 +116,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_drops_missing_sources_and_rejects_garbage() {
+    fn roundtrip_keeps_missing_sources_and_rejects_garbage() {
         let d = std::env::temp_dir().join("autovlog_session_test");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let here = d.join("a.jpg");
         std::fs::write(&here, "x").unwrap();
-        let doc = serde_json::json!({ "bgm": "m.wav", "bgmStart": 3.2, "bgmEnd": 95.5, "cuts": [{ "path": here, "start": 1.5 }, { "path": d.join("gone.mp4"), "start": 0 }] });
+        let doc = serde_json::json!({ "bgm": "m.wav", "bgmStart": 3.2, "bgmEnd": 95.5, "folder": d,
+            "cuts": [{ "path": d.join("gone.mp4"), "start": 2, "end": 5, "caption": "안녕", "pinned": true }, { "path": here, "start": 1.5 }, { "path": d.join("gone.jpg"), "start": 0 }],
+            "excluded": [{ "path": d.join("gone2.mp4"), "analysis": { "proxy": "p.mp4" } }] });
         save(&d, &doc.to_string()).unwrap();
-        let back: Value = serde_json::from_str(&load(&d, None).unwrap()).unwrap();
-        assert_eq!(back["cuts"].as_array().unwrap().len(), 1);
-        assert_eq!(back["cuts"][0]["start"], 1.5);
-        assert_eq!(back["bgm"], "m.wav");
-        assert_eq!(back["bgmStart"], 3.2);
-        assert_eq!(back["bgmEnd"], 95.5);
+        // open -> autosave -> open again: every cut and pool entry is as it was, with some or all sources gone
+        for _ in 0..2 {
+            for folder in [None, d.to_str()] {
+                let back = load(&d, folder).unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&back).unwrap(), doc);
+                save(&d, &back).unwrap();
+            }
+            let _ = std::fs::remove_file(&here);
+        }
         assert!(save(&d, "not json").is_err());
-        assert_eq!(load(&d, None).is_some(), true); // the failed save left the old session intact
+        assert!(load(&d, None).is_some()); // the failed save left the old session intact
+        save(&d, r#"{"cuts":[]}"#).unwrap();
+        assert!(load(&d, None).is_none());
     }
 
     #[test]
