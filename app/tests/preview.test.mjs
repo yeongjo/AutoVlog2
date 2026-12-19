@@ -1,7 +1,7 @@
 // npm test (node --test strips the TypeScript types of preview.ts)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, selAfterRemove, dropAt, reorder, uploadStatus, trimAt, dragEdge, follow, MIN_CUT } from '../src/preview.ts';
+import { starts, locate, musicAt, musicStart, talkSpans, bgmGain, subtitleAt, dropAt, uploadStatus, trimAt, dragEdge, follow, MIN_CUT } from '../src/preview.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -43,19 +43,7 @@ test('caption wins over the raw lines', () => {
   assert.equal(subtitleAt({ ...c, caption: '' }, 1.5), '');
 });
 
-test('deleting a cut selects the next one, or the one before at the end', () => {
-  assert.equal(selAfterRemove(1, 4), 1); // the old #2 is now at index 1
-  assert.equal(selAfterRemove(3, 4), 2);
-  assert.equal(selAfterRemove(0, 1), 0);
-});
-
-test('a dragged card lands in the gap it was dropped at', () => {
-  const l = ['a', 'b', 'c', 'd'];
-  assert.deepEqual(reorder(l, 0, 3), [['b', 'c', 'a', 'd'], 2]); // before d
-  assert.deepEqual(reorder(l, 0, 4), [['b', 'c', 'd', 'a'], 3]); // after the last
-  assert.deepEqual(reorder(l, 3, 1), [['a', 'd', 'b', 'c'], 1]);
-  assert.deepEqual(reorder(l, 1, 1), [l, 1]); // its own gaps change nothing
-  assert.deepEqual(reorder(l, 1, 2), [l, 1]);
+test('a dragged card aims at the nearest gap', () => {
   // 2-column grid of 100x80 cards: right half of the second card = after it, left half of the third = before it
   const r = [[0, 0], [110, 0], [0, 90], [110, 90]].map(([left, top]) => ({ left, top, width: 100, height: 80 }));
   assert.deepEqual(dropAt(r, 190, 40), [1, true]);
@@ -112,10 +100,15 @@ test('preview keeps its frame across edits', () => {
   near(follow([a, b, c], [a, b, c], 3), 3);
   near(follow([a, b, c], [b, a, c], 3), 1); // b moved first: same frame, 1 s in
   near(follow([a, b, c], [a, { ...b, start: 11 }, c], 3), 2); // Q at 11 s: the cut's new start
-  near(follow([a, b, c], [a, { ...b, end: 11 }, c], 3.5), 3); // W before the frame: held at the cut's end
+  near(follow([a, b, c], [a, { ...b, end: 11 }, c], 3.5), 3 - 1 / 30); // trimmed off: held on the cut's last frame, not the next cut
   near(follow([a, b, c], [a, c], 3), 2); // b deleted: c slid in
   near(follow([a, b, c], [a, b], 6.5), 2); // the last deleted: the one before
   near(follow([a, b, c], [], 3), 0);
+  near(follow([a, b, c], [a, { ...b, start: 20, end: 24 }, c], 5), 2); // another span picked: from its start
+  near(follow([a, b, c], [c], 3), 0); // a and b deleted: on to c
+  near(follow([a, b, c], [b, c], 5), 3); // a cut before it deleted: same frame
+  const v = { ...b, path: 'v' };
+  near(follow([a, { ...v, end: 12 }, { ...v, id: 'b2', start: 12 }, c], [a, v, c], 5), 5); // split undone: same frame
 });
 
 test('zoomed bar: cut art slices, pointer-anchored zoom, head stays on screen', async () => {

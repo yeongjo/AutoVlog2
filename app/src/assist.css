@@ -1,15 +1,11 @@
 .savestate { display: inline-flex; align-items: center; gap: 4px; color: var(--sub); white-space: nowrap; }
 .savestate svg { width: 14px; height: 14px; }
-.savestate.failed { color: #d9534f; gap: 8px; }
+.savestate.failed { color: var(--red); gap: 8px; }
 .savestate .txt { color: var(--ink); }
-/* quick buttons over a cut: shown on hover or focus; a pinned cut always shows its pin */
-.cut { position: relative; }
-.pin { position: absolute; right: 6px; top: 6px; z-index: 2; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: rgba(0,0,0,.6); color: #fff; opacity: 0; }
-.pin svg { width: 15px; height: 15px; }
-.cut:hover .pin, .pin:focus-visible, .pin.on { opacity: 1; }
+.cutacts button.on { background: var(--fill); }
 .pin.on { background: var(--acc); }
 .cut.inrun { box-shadow: 0 0 0 2px var(--acc); }
-.assist { position: fixed; z-index: 6; top: 64px; right: 16px; width: 360px; max-height: calc(100vh - 150px); display: flex; flex-direction: column; gap: 10px; padding: 14px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,.18); }
+.assist { position: fixed; z-index: 6; top: 64px; right: 16px; width: 360px; max-height: calc(100vh - 150px); display: flex; flex-direction: column; gap: 10px; padding: 14px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 20px var(--shadow); }
 .assist .row { display: flex; align-items: center; gap: 8px; }
 .assist .row > .icon { margin-left: auto; width: 28px; height: 28px; }
 .assist select, .assist input { min-width: 0; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; }
@@ -19,8 +15,8 @@
 .assist .list button { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border: 0; border-radius: 6px; background: none; text-align: left; font-variant-numeric: tabular-nums; }
 .assist .list button:hover:not(:disabled) { background: var(--bg); }
 .assist .list button:disabled { cursor: default; }
-.assist .list svg { flex: none; width: 16px; height: 16px; color: #b8741a; }
-.assist .list .missing svg, .assist .list .missing span { color: #d9534f; }
+.assist .list svg { flex: none; width: 16px; height: 16px; color: var(--amber); }
+.assist .list .missing svg, .assist .list .missing span { color: var(--red); }
 .assist .list span { color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assist .list b { font-weight: 600; white-space: nowrap; }
 .assist .list em { margin-left: auto; color: var(--sub); font-style: normal; white-space: nowrap; }

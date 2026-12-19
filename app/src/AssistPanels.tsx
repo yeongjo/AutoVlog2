@@ -1,21 +1,16 @@
-// Small panels around the edit: save state, pin button, partial AI re-edit, source pool, versions, check before a render.
+// Small panels around the edit: save state, partial AI re-edit, source pool, versions, check before a render.
 import { useEffect, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import type { Cut } from './main';
 import type { Problem, Version } from './assist';
 import { dropAt } from './preview';
+import { CLOSE, clock, Icon as Glyph } from './ui';
 import './assist.css';
 
 const file = (p: string) => p.split(/[\\/]/).pop();
-const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const when = (ms: number) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-const X = 'M6 6l12 12M18 6 6 18';
-const PIN = 'M9 3h6l-1 7 4 4H6l4-4zM12 14v7';
 const PATHS = { missing: 'M4 4l16 16M20 4 4 20', silent: 'M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6', subtitle: 'M3 5h18v14H3zM7 15h5M15 15h2' };
-export function Glyph({ d }: { d: string }) {
-  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
-}
-export const ICONS = { pin: PIN, bin: 'M3 7h18v13H3zM3 7l3-4h12l3 4M9 12h6', history: 'M3 12a9 9 0 1 0 3-6.7M3 3v6h6M12 8v4l3 2', redo: 'M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1z' };
+export const ICONS = { pin: 'M9 3h6l-1 7 4 4H6l4-4zM12 14v7', bin: 'M3 7h18v13H3zM3 7l3-4h12l3 4M9 12h6', history: 'M3 12a9 9 0 1 0 3-6.7M3 3v6h6M12 8v4l3 2', redo: 'M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1z' };
 
 // ---- autosave ----
 // Saves `json()` a second after the last change of `deps`. The state is the real result: 'saving' from the first unsaved
@@ -55,15 +50,9 @@ export function SaveState({ state, why, flush }: ReturnType<typeof useAutosave>)
   </span>;
 }
 
-// ---- pin ----
-export function PinButton({ on, toggle }: { on?: boolean; toggle: () => void }) {
-  return <button className={'pin' + (on ? ' on' : '')} title={on ? '고정 해제' : '고정 (AI가 바꾸지 않음)'} aria-label="고정" aria-pressed={!!on}
-    onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); toggle(); }}><Glyph d={PIN} /></button>;
-}
-
 function Panel({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
   return <section className="assist" aria-label={title}>
-    <div className="row"><b>{title}</b><button className="icon" title="닫기" onClick={close}><Glyph d={X} /></button></div>
+    <div className="row"><b>{title}</b><button className="icon" title="닫기" onClick={close}><Glyph d={CLOSE} /></button></div>
     {children}
   </section>;
 }
@@ -91,17 +80,23 @@ export function RedoPanel({ range, count, engines, engine, busy, setRange, start
 }
 
 // ---- sources not on the timeline ----
-// Drag one onto the timeline, or click it to add it after the selected cut. `adding` = the source being analyzed.
+// Drag one onto the timeline or the cut grid, or click it to add it after the selected cut. `adding` = the source being analyzed.
 export function SourceBin({ list, loading, adding, add, close }: { list: Cut[]; loading: boolean; adding: string; add: (c: Cut, slot?: number) => void; close: () => void }) {
   const press = useRef<{ c: Cut; x: number; y: number; moved: boolean } | null>(null);
   const [drag, setDrag] = useState<{ c: Cut; x: number; y: number; line: { slot: number; left: number; top: number; height: number } | null } | null>(null);
   const aim = (x: number, y: number) => {
-    const strip = document.querySelector('.strip'), r = strip?.getBoundingClientRect();
-    if (!strip || !r || x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
-    const all = [...strip.querySelectorAll('.cut')].map((e) => e.getBoundingClientRect());
-    if (!all.length) return { slot: 0, left: r.left + 8, top: r.top + 12, height: 80 };
-    const [k, after] = dropAt(all, x, y);
-    return { slot: k + (after ? 1 : 0), left: after ? all[k].right + 2 : all[k].left - 8, top: all[k].top, height: all[k].height };
+    for (const [box, item] of [['.strip', '.cut'], ['.tlw', '.cell']]) {
+      const r = document.querySelector(box)?.getBoundingClientRect();
+      if (!r || x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+      const all = [...document.querySelectorAll(`${box} ${item}`)].map((e) => e.getBoundingClientRect());
+      if (!all.length) return { slot: 0, left: r.left + 8, top: r.top + 8, height: Math.min(80, r.height - 16) };
+      const flat = box === '.tlw'; // one row: only the sideways position counts, and the gap is the boundary itself
+      const k = flat ? all.findIndex((c) => x < c.left + c.width / 2) : 0;
+      if (flat) { const last = all[all.length - 1]; return { slot: k < 0 ? all.length : k, left: (k < 0 ? last.right : all[k].left) - 3, top: last.top, height: last.height }; }
+      const [n, after] = dropAt(all, x, y);
+      return { slot: n + (after ? 1 : 0), left: after ? all[n].right + 2 : all[n].left - 8, top: all[n].top, height: all[n].height };
+    }
+    return null;
   };
   const last = useRef(drag);
   last.current = drag;
