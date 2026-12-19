@@ -15,6 +15,7 @@ mod prefs;
 mod real;
 mod render;
 mod renders;
+mod thumbnail;
 mod selector;
 mod shake;
 mod session;
@@ -126,8 +127,13 @@ async fn render(app: tauri::AppHandle, batch: Option<bool>, folder: String, cuts
 
 /// A day folder's renders and those of no known folder, newest first (files deleted outside the app drop out).
 #[tauri::command]
-fn render_list(app: tauri::AppHandle, folder: String) -> Result<Vec<renders::Render>, String> {
-    renders::of(&data_dir(&app)?, &folder)
+fn render_list(app: tauri::AppHandle, folder: String) -> Result<Vec<thumbnail::Row>, String> {
+    Ok(renders::of(&data_dir(&app)?, &folder)?.into_iter().map(|render| {
+        let thumb = out_file(&app, &render.file).ok()
+            .map(|_| PathBuf::from(&render.file).with_extension("jpg"))
+            .filter(|p| p.is_file() && !p.is_symlink() && app.asset_protocol_scope().allow_file(p).is_ok());
+        thumbnail::Row { render, thumb }
+    }).collect())
 }
 
 /// Deletes a render (file and record).

@@ -27,7 +27,7 @@ type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boole
 type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
 // one entry of the render history (renders.rs); `gone` = file deleted, only the YouTube link is left;
 // `folder: ''` = an older version's render of no known folder ("이전 렌더")
-type Render = { folder: string; file: string; at: number; duration: number; url: string | null; gone: boolean; keep: boolean };
+type Render = { thumb?: string | null; folder: string; file: string; at: number; duration: number; url: string | null; gone: boolean; keep: boolean };
 export type Report = { out: string; duration: number; expected: number; decode_ok: boolean; decode_error: string; silences: [number, number][]; unexpected_silences: number; lufs: number; true_peak: number; stabilized: number; gyroflow: number };
 
 // default cut lengths: short cuts keep the vlog moving (speech stretches a video pick to its sentence end)
@@ -588,6 +588,7 @@ function App() {
   }
   const renderRow = (r: Render) => (
     <div key={r.file} className="rrow">
+      {r.thumb && <img width="64" height="36" style={{ borderRadius: 4, marginRight: 6 }} src={convertFileSrc(r.thumb)} alt="썸네일" title={r.thumb} />}
       <span title={r.gone ? '파일은 지움' : r.file}>{when(r.at)} · {clock(r.duration)}</span>
       {!r.gone && <button title="재생" onClick={() => invoke('open_out', { target: r.file, folder: false }).catch((e) => setError(String(e)))}><Icon d={PLAY} /></button>}
       {!r.gone && <button title="폴더 열기" onClick={() => invoke('open_out', { target: r.file, folder: true }).catch((e) => setError(String(e)))}><Icon d={FOLDER} /></button>}
