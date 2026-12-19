@@ -96,7 +96,7 @@ fn quantize_cuts(cuts: &[Cut]) -> Vec<Cut> {
 }
 
 /// Video-only segment for one cut (audio is cut separately as exact PCM, see `audio_args`).
-pub fn cut_args(c: &Cut, size: (u32, u32), out: &str, srt: Option<&str>, stab: Option<&str>, zoom_in: bool) -> Vec<String> {
+fn cut_args(encoder: &[&str], c: &Cut, size: (u32, u32), out: &str, srt: Option<&str>, stab: Option<&str>, zoom_in: bool) -> Vec<String> {
     let (s, d) = (format!("{:.3}", c.start), format!("{:.3}", c.dur));
     let mut a: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     let mut put = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
@@ -111,8 +111,9 @@ pub fn cut_args(c: &Cut, size: (u32, u32), out: &str, srt: Option<&str>, stab: O
         };
         put(&["-ss", &s, "-t", &d, "-i", &c.path, "-vf", &vf]);
     }
-    // crf 18: 4K video cuts come out around 30-60 Mbps, YouTube's recommended range for 4K30
-    put(&["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-t", &d, out]);
+    put(&["-an", "-c:v"]);
+    put(encoder);
+    put(&["-t", &d, out]);
     a
 }
 
@@ -171,46 +172,57 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
     let cuts = quantize_cuts(cuts);
     let cuts = &cuts[..];
     let size = OUT;
-    let (mut list, mut alist) = (String::new(), String::new());
-    let (mut stabilized, mut gyroflow) = (0, 0);
-    let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
-    for (i, c) in cuts.iter().enumerate() {
-        go_on()?;
-        progress("cut", i, cuts.len());
-        let seg = work.join(format!("seg{i:03}.mp4"));
-        let srt = work.join(format!("seg{i:03}.srt"));
-        let subs = match &c.caption {
-            Some(t) if t.trim().is_empty() => vec![],
-            Some(t) => vec![crate::speech::Seg { start: 0.0, end: c.dur, text: t.trim().into() }],
-            None => c.subs.clone(),
-        };
-        let has_subs = c.kind == "video" && !subs.is_empty();
-        if has_subs {
-            std::fs::write(&srt, to_srt(&subs)).map_err(|e| e.to_string())?;
+    const CPU: &[&str] = &["libx264", "-preset", "veryfast", "-crf", "18"];
+    let mut encoder: &[&str] = &["h264_nvenc", "-preset", "p4", "-cq", "23", "-b:v", "0"];
+    // Restart on encoder failure so concat never mixes H.264 parameter sets.
+    let (list, alist, stabilized, gyroflow) = 'retry: loop {
+        let (mut list, mut alist) = (String::new(), String::new());
+        let (mut stabilized, mut gyroflow) = (0, 0);
+        let mut audio_cache: std::collections::HashMap<String, bool> = Default::default();
+        for (i, c) in cuts.iter().enumerate() {
+            go_on()?;
+            progress("cut", i, cuts.len());
+            let seg = work.join(format!("seg{i:03}.mp4"));
+            let srt = work.join(format!("seg{i:03}.srt"));
+            let subs = match &c.caption {
+                Some(t) if t.trim().is_empty() => vec![],
+                Some(t) => vec![crate::speech::Seg { start: 0.0, end: c.dur, text: t.trim().into() }],
+                None => c.subs.clone(),
+            };
+            let has_subs = c.kind == "video" && !subs.is_empty();
+            if has_subs {
+                std::fs::write(&srt, to_srt(&subs)).map_err(|e| e.to_string())?;
+            }
+            // only shaky cuts are stabilized: Gyroflow when the source has gyro data (falls back to vidstab if it fails)
+            let shaky = c.stabilize && c.kind == "video" && c.shake >= crate::shake::THRESHOLD;
+            let gf = (shaky && c.gyro).then(|| crate::gyro::stabilize(&c.path, c.start, c.dur, work, &format!("gf{i:03}"))).and_then(Result::ok);
+            let stab = (shaky && gf.is_none()).then(|| stabilize_filter(c, size, work, i)).flatten();
+            stabilized += (gf.is_some() || stab.is_some()) as usize;
+            gyroflow += gf.is_some() as usize;
+            // the Gyroflow file holds just this cut, starting at its time 0; sound still comes from the original
+            let vcut = gf.as_ref().map_or_else(|| c.clone(), |f| Cut { path: f.to_string_lossy().into_owned(), start: 0.0, ..c.clone() });
+            let args = cut_args(encoder, &vcut, size, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref(), i % 2 == 0);
+            // the slow step (4K decode, stabilization): killed at once on cancel
+            if let Err(e) = crate::ff::run_watch(None, "ffmpeg", &args.iter().map(String::as_str).collect::<Vec<_>>(), 3600, |_| go_on().is_ok())
+            {
+                go_on()?;
+                if encoder == CPU { return Err(e); }
+                encoder = CPU;
+                continue 'retry;
+            }
+            let wav = work.join(format!("seg{i:03}.wav"));
+            let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
+            // a stalled audio chain (late-starting source audio) is cut off after 60 s and that cut falls back to silence
+            let try_audio = |has: bool| ffmpeg_timeout(&audio_args(c, wav.to_str().unwrap(), has).iter().map(String::as_str).collect::<Vec<_>>(), 60);
+            if let Err(e) = try_audio(has_audio) {
+                if !has_audio { return Err(e); }
+                try_audio(false)?;
+            }
+            alist += &format!("file '{}'\n", wav.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
+            list += &format!("file '{}'\n", seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
         }
-        // only shaky cuts are stabilized: Gyroflow when the source has gyro data (falls back to vidstab if it fails)
-        let shaky = c.stabilize && c.kind == "video" && c.shake >= crate::shake::THRESHOLD;
-        let gf = (shaky && c.gyro).then(|| crate::gyro::stabilize(&c.path, c.start, c.dur, work, &format!("gf{i:03}"))).and_then(Result::ok);
-        let stab = (shaky && gf.is_none()).then(|| stabilize_filter(c, size, work, i)).flatten();
-        stabilized += (gf.is_some() || stab.is_some()) as usize;
-        gyroflow += gf.is_some() as usize;
-        // the Gyroflow file holds just this cut, starting at its time 0; sound still comes from the original
-        let vcut = gf.as_ref().map_or_else(|| c.clone(), |f| Cut { path: f.to_string_lossy().into_owned(), start: 0.0, ..c.clone() });
-        let args = cut_args(&vcut, size, seg.to_str().unwrap(), has_subs.then(|| srt.to_str().unwrap()), stab.as_deref(), i % 2 == 0);
-        // the slow step (4K decode, stabilization): killed at once on cancel
-        crate::ff::run_watch(None, "ffmpeg", &args.iter().map(String::as_str).collect::<Vec<_>>(), 3600, |_| go_on().is_ok())
-            .map_err(|e| if e.contains("취소") { CANCELLED.into() } else { e })?;
-        let wav = work.join(format!("seg{i:03}.wav"));
-        let has_audio = c.kind == "video" && *audio_cache.entry(c.path.clone()).or_insert_with(|| has_audio_stream(&c.path));
-        // a stalled audio chain (late-starting source audio) is cut off after 60 s and that cut falls back to silence
-        let try_audio = |has: bool| ffmpeg_timeout(&audio_args(c, wav.to_str().unwrap(), has).iter().map(String::as_str).collect::<Vec<_>>(), 60);
-        if let Err(e) = try_audio(has_audio) {
-            if !has_audio { return Err(e); }
-            try_audio(false)?;
-        }
-        alist += &format!("file '{}'\n", wav.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
-        list += &format!("file '{}'\n", seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
-    }
+        break (list, alist, stabilized, gyroflow);
+    };
     go_on()?;
     progress("join", cuts.len(), cuts.len());
     let lp = work.join("list.txt");
@@ -234,7 +246,9 @@ pub fn render(cuts: &[Cut], bgm: Option<(&str, crate::mix::Pin)>, out: &Path, wo
     crate::mix::finalize(&joined, &joined_wav, bgm, &crate::mix::merge(spans), t, work, o)?;
     let _ = std::fs::remove_dir_all(work);
     progress("check", cuts.len(), cuts.len());
-    check(cuts, o).map(|r| Report { stabilized, gyroflow, ..r })
+    let report = check(cuts, o)?;
+    if report.decode_ok { crate::thumbnail::create(out, cuts); }
+    Ok(Report { stabilized, gyroflow, ..report })
 }
 
 fn to_srt(subs: &[crate::speech::Seg]) -> String {

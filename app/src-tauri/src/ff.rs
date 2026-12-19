@@ -1,7 +1,7 @@
 //! ffmpeg / ffprobe as external commands.
 use std::process::{Command, Output};
 
-fn cmd(exe: &str, args: &[String]) -> Result<Output, String> {
+pub(crate) fn cmd(exe: &str, args: &[String]) -> Result<Output, String> {
     let mut c = Command::new(exe);
     c.args(args);
     #[cfg(windows)]
