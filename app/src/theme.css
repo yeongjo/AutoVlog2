@@ -1,0 +1,9 @@
+/* Colors that differ between the themes. Dark is pure gray (no tint), so it does not sway how the footage's colors look. */
+:root { --fill: #2f6fed; --soft: #eaf1ff; --red: #c0392b; --green: #2e7d32; --amber: #b8741a; --shadow: rgba(0,0,0,.12); }
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --bg: #171717; --card: #242424; --line: #3d3d3d; --ink: #ededed; --sub: #adadad; --acc: #7fabff;
+  --soft: #333; --red: #ff8a80; --green: #81c784; --amber: #e5a54b; --shadow: rgba(0,0,0,.5);
+}
+.home { position: relative; }
+.home > .theme { position: absolute; top: 12px; right: 16px; width: 34px; }

@@ -43,22 +43,11 @@ export function bgmGain(spans: [number, number][], t: number, total: number) {
 export const subtitleAt = (c: Span & { caption?: string; speech?: Talk[] }, off: number) =>
   c.caption != null ? c.caption : c.speech?.find((g) => g.start <= c.start + off && c.start + off < g.end)?.text ?? '';
 
-// selection after deleting cut i of n: the next cut slides into i, or the one before when i was the last
-export const selAfterRemove = (i: number, n: number) => Math.max(0, Math.min(i, n - 2));
-
 // grid drag: the card nearest the pointer and whether the drop goes after it (pointer on its right half)
 export function dropAt(rects: { left: number; top: number; width: number; height: number }[], x: number, y: number): [number, boolean] {
   let best = 0, d = Infinity;
   rects.forEach((r, i) => { const e = (x - r.left - r.width / 2) ** 2 + (y - r.top - r.height / 2) ** 2; if (e < d) { d = e; best = i; } });
   return [best, !!rects.length && x >= rects[best].left + rects[best].width / 2];
-}
-
-// move item `from` into gap `slot` (0..n, the gap before item `slot`); returns the new list and where the item landed
-export function reorder<T>(list: T[], from: number, slot: number): [T[], number] {
-  const to = slot > from ? slot - 1 : slot;
-  const n = list.filter((_, i) => i !== from);
-  n.splice(to, 0, list[from]);
-  return [n, to];
 }
 
 // render-progress (render.rs) -> the line under the render: what it is doing, how far (0..1), seconds left or null.
@@ -87,7 +76,7 @@ export function uploadStatus([sent, size]: UploadStep, elapsed: number): { label
 }
 
 // ---- trimming in the whole preview ----
-type Piece = { id?: string; kind: string; start: number; end: number; duration: number };
+type Piece = { id?: string; path?: string; kind: string; start: number; end: number; duration: number };
 // shortest cut a trim leaves (the editor's handles keep the same gap)
 export const MIN_CUT = 0.5;
 
@@ -114,15 +103,25 @@ export function dragEdge<T extends Piece>(cuts: T[], b: number, d: number): [T[]
 }
 
 // After an edit, keep the preview on the frame it was showing: the same cut (by id) at the same source second,
-// held inside the cut if it was trimmed. A deleted cut hands over to the start of the cut that slid into its place.
+// held inside the cut if it was trimmed (its last frame, so the next cut is not shown instead), or at its start if the cut now
+// shows another span. A gone cut whose frame another cut of that video still shows (undone split) continues there;
+// a deleted one hands over to the start of the next cut left, or of the one before.
 export function follow(prev: Piece[], next: Piece[], t: number): number {
   if (!next.length) return 0;
   const at = starts(next.map((c) => c.end - c.start));
   const [k, off] = locate(prev.map((c) => c.end - c.start), t), c = prev[k];
-  const j = c ? next.findIndex((x) => x.id === c.id) : -1;
-  if (j < 0) return at[Math.min(k, next.length - 1)];
-  const n = next[j];
-  return at[j] + Math.min(Math.max(c.start + off - n.start, 0), n.end - n.start);
+  if (!c) return 0;
+  const find = (id?: string) => next.findIndex((x) => x.id === id), s = c.start + off;
+  let j = find(c.id);
+  if (j < 0 && c.kind === 'video' && c.path) j = next.findIndex((x) => x.path === c.path && x.start <= s && s < x.end);
+  if (j < 0) {
+    for (const x of [...prev.slice(k + 1), ...prev.slice(0, k).reverse()]) if ((j = find(x.id)) >= 0) return at[j];
+    return at[Math.min(k, next.length - 1)];
+  }
+  const n = next[j], len = n.end - n.start;
+  if (n.start >= c.end || n.end <= c.start) return at[j];
+  if (s - n.start < len) return at[j] + Math.max(s - n.start, 0);
+  return at[j] + (j === next.length - 1 ? len : Math.max(0, len - 1 / 30));
 }
 
 // ---- the preview bar as a zoomable editor timeline ----
