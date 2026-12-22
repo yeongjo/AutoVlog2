@@ -42,14 +42,18 @@ fn video_info(p: &Path) -> (NaiveDateTime, f64) {
     (t.map(|t| utc_to_local(t.with_timezone(&Utc), &Local)).unwrap_or_else(|| mtime(p)), dur)
 }
 
+/// Every file under `folder` (any depth) except the export folder and Sony's video thumbnails (`THMBNL`).
+pub fn files(folder: &Path) -> Vec<std::path::PathBuf> {
+    let skip = |e: &walkdir::DirEntry| e.depth() > 0 && e.file_type().is_dir() && matches!(e.file_name().to_string_lossy().to_lowercase().as_str(), "export" | "thmbnl");
+    WalkDir::new(folder).into_iter().filter_entry(|e| !skip(e)).flatten().filter(|e| e.file_type().is_file()).map(|e| e.into_path()).collect()
+}
+
 /// Every photo and video under `folder` (any depth), in capture order.
 /// Photos come from the day's export folder when there is one (the owner's pick); the export folder and
 /// Sony's video thumbnails (`THMBNL`) are never read as photos of their own.
 pub fn scan(folder: &str) -> Vec<Media> {
     let mut v: Vec<(NaiveDateTime, Media)> = vec![];
     let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let skip = |e: &walkdir::DirEntry| e.depth() > 0 && e.file_type().is_dir() && matches!(e.file_name().to_string_lossy().to_lowercase().as_str(), "export" | "thmbnl");
-    let files = |d: &Path| WalkDir::new(d).into_iter().filter_entry(|e| !skip(e)).flatten().filter(|e| e.file_type().is_file()).map(|e| e.into_path()).collect::<Vec<_>>();
     let all = files(Path::new(folder));
     let export = crate::photos::export_dir(Path::new(folder));
     let photos = match &export {

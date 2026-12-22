@@ -19,6 +19,10 @@ const SAME_CLIP: f32 = 0.90;
 fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
 }
+pub fn is_photo(p: &Path) -> bool {
+    let x = ext(p);
+    RAW.contains(&x.as_str()) || PICTURE.contains(&x.as_str())
+}
 fn is_raw(p: &Path) -> bool {
     RAW.contains(&ext(p).as_str())
 }
@@ -26,19 +30,20 @@ fn is_raw(p: &Path) -> bool {
 /// Every shot under `folder`: the files sharing a folder and a stem (`DSC1.JPG` + `DSC1.ARW`), in name order.
 /// The export folder and Sony's video thumbnails are not shots.
 pub fn shots(folder: &Path) -> Vec<Vec<PathBuf>> {
-    let skip = |e: &walkdir::DirEntry| e.depth() > 0 && e.file_type().is_dir() && matches!(e.file_name().to_string_lossy().to_lowercase().as_str(), "export" | "thmbnl");
+    group(crate::media::files(folder))
+}
+
+/// The photo files of `files` grouped into shots (see `shots`).
+pub fn group(files: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
     let mut by: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for p in walkdir::WalkDir::new(folder).into_iter().filter_entry(|e| !skip(e)).flatten().filter(|e| e.file_type().is_file()).map(|e| e.into_path()) {
-        let x = ext(&p);
-        if RAW.contains(&x.as_str()) || PICTURE.contains(&x.as_str()) {
-            by.entry(p.with_extension("").to_string_lossy().to_lowercase()).or_default().push(p);
-        }
+    for p in files.into_iter().filter(|p| is_photo(p)) {
+        by.entry(p.with_extension("").to_string_lossy().to_lowercase()).or_default().push(p);
     }
     by.into_values().map(|mut v| { v.sort(); v }).collect()
 }
 
 /// The file whose pixels are analyzed and shown: a camera JPG beats the RAW's small embedded preview.
-fn picture(files: &[PathBuf]) -> Option<&PathBuf> {
+pub fn picture(files: &[PathBuf]) -> Option<&PathBuf> {
     files.iter().find(|p| matches!(ext(p).as_str(), "jpg" | "jpeg")).or_else(|| files.iter().find(|p| !is_raw(p)))
 }
 

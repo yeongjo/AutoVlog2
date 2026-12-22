@@ -1,0 +1,26 @@
+/* Start screen: the shooting folder's day folders, one row each */
+.daysBar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.daysBar h2 { margin: 0 !important; }
+.daysBar .grow { flex: 1; }
+.daysBar .txt { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.days .muted { color: var(--sub); font-size: 13px; }
+.days .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); flex: none; }
+.dayList { display: flex; flex-direction: column; gap: 6px; }
+.day { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; border: 1px solid var(--line); border-left: 4px solid transparent; border-radius: 10px; background: var(--card); }
+.day.on { border-color: var(--acc); }
+.day input { width: 16px; height: 16px; accent-color: var(--acc); flex: none; }
+.dayOpen { flex: 1; min-width: 0; display: grid; grid-template-columns: 72px minmax(90px, 1fr) 96px 56px 48px 92px; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: left; font-variant-numeric: tabular-nums; }
+.dayOpen img, .dayOpen .blank { width: 72px; height: 48px; border-radius: 6px; object-fit: cover; background: var(--line); }
+.dayOpen b { display: flex; align-items: center; gap: 8px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dayOpen span { display: flex; align-items: center; gap: 5px; font-size: 13px; white-space: nowrap; }
+.dayOpen span svg { width: 15px; height: 15px; color: var(--sub); flex: none; }
+.dayOpen .zero { color: var(--sub); opacity: .55; }
+.dayOpen .five svg { color: var(--amber); fill: var(--amber); }
+.dayOpen .state { color: var(--sub); }
+.dayOpen .state.rendered, .dayOpen .state.uploaded { color: var(--green); }
+.dayOpen .state.rendered svg, .dayOpen .state.uploaded svg { color: var(--green); }
+.dayOpen .state.editing, .dayOpen .state.editing svg { color: var(--acc); }
+.day:hover { border-color: var(--acc); }
+.day.todo, .day.todo:hover { border-left-color: var(--amber); }
+.day .icon { width: 30px; height: 30px; flex: none; }
+.day .icon svg { width: 16px; height: 16px; }

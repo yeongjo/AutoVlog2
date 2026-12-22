@@ -12,11 +12,12 @@ import { musicStart, dropAt, renderStatus, uploadStatus, type RenderStep, type U
 import { ChoicesPanel } from './ChoicesPanel';
 import { Workspace } from './Workspace';
 import { CullScreen } from './CullScreen';
+import { Days } from './Days';
 import { Inspector } from './Inspector';
 import { CutActions, type CutAction } from './CutActions';
 import { ThemeButton } from './theme';
 import { pick, gather, step } from './multi';
-import { COPY, DOWN, Icon, NEXT, PLAY, PREV, SHAKY, TRASH, UP, WAVE, clock, fmt } from './ui';
+import { COPY, DOWN, Icon, NEXT, PLAY, PREV, SHAKY, STAR, TRASH, UP, WAVE, YT, clock, fmt } from './ui';
 import { changes, styles, variant, type Signal } from './choices';
 import { archive, carry, hydrate, inspect, keepPinned, lost, missing, ready, replaceRun, run, slim, unused, type Problem, type Version } from './assist';
 import { CheckPanel, ICONS, RedoPanel, SaveState, SourceBin, useAutosave, VersionsPanel, type Range } from './AssistPanels';
@@ -49,14 +50,12 @@ const PRIVACY: Record<string, string> = { unlisted: '일부공개', private: '�
 const name = (p: string) => p.split(/[\\/]/).pop();
 const FOLDER = 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
 const MORE = 'M12 6h.01M12 12h.01M12 18h.01';
-const YT = 'M2 8a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3zM10 9l5 3-5 3z';
 const UPLOAD = 'M12 15V3m0 0L8 7m4-4 4 4M5 21h14';
 const CARET = 'm6 9 6 6 6-6';
-const STAR = 'M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z';
 const when = (ms: number) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 // Start screen: open a folder (button or drop) or pick up a folder edited before.
-function Home({ projects, hover, error, onOpen, onPick, onCull, onBatch, onMenu }: { onCull: () => void; onBatch: () => void; projects: Project[]; hover: boolean; error: string; onOpen: (folder: string) => void; onPick: () => void; onMenu: (e: React.MouseEvent, p: Project) => void }) {
+function Home({ projects, hover, error, onOpen, onPick, onCull, onBatch, onMenu, days }: { days: React.ReactNode; onCull: () => void; onBatch: () => void; projects: Project[]; hover: boolean; error: string; onOpen: (folder: string) => void; onPick: () => void; onMenu: (e: React.MouseEvent, p: Project) => void }) {
   return (
     <div className="home">
       <ThemeButton />
@@ -66,6 +65,7 @@ function Home({ projects, hover, error, onOpen, onPick, onCull, onBatch, onMenu 
       </div>
       <button className="txt link" onClick={onBatch}>여러 폴더 일괄 편집 · 4K 렌더</button>
       {error && <p className="err">{error}</p>}
+      {days}
       {projects.length > 0 && <section><h2>최근 프로젝트</h2><div className="projects">
         {projects.map((p) => (
           <button key={p.folder} className={'project' + (p.missing ? ' gone' : '')} title={p.missing ? `원본 폴더가 없습니다: ${p.folder}` : p.folder}
@@ -704,7 +704,7 @@ function App() {
   // session: autosaved while there are cuts; opening its folder brings it back
   const autosave = useAutosave(cuts.length > 0, () => JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }), [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
-  const [batch, setBatch] = useState(false);
+  const [batch, setBatch] = useState<string[] | null>(null); // null = not open; the folders it starts with
   const [cull, setCull] = useState(''); // the folder whose photos are being picked
   const [home, setHome] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -775,8 +775,8 @@ function App() {
   return (
     <div className="app">
       {cull ? <CullScreen folder={cull} onHome={() => { setCull(''); setHome(true); }} onEdit={() => { const f = cull; setCull(''); void load(f); }} />
-        : batch ? <Batch engines={engines} recent={projects.filter(p => !p.missing).map(p => p.folder)} progress={prog} reset={() => setProg(null)} close={() => setBatch(false)} />
-        : home ? <Home onBatch={() => setBatch(true)} onCull={async () => { const d = await open({ directory: true }); if (typeof d === 'string') setCull(d); }} projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
+        : batch ? <Batch engines={engines} initial={batch} recent={projects.filter(p => !p.missing).map(p => p.folder)} progress={prog} reset={() => setProg(null)} close={() => setBatch(null)} />
+        : home ? <Home onBatch={() => setBatch([])} days={<Days onOpen={(f) => void load(f)} onCull={setCull} onBatch={setBatch} />} onCull={async () => { const d = await open({ directory: true }); if (typeof d === 'string') setCull(d); }} projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
         onMenu={(e, p) => setMenu({ x: e.clientX, y: e.clientY, kind: 'project', folder: p.folder })} /> : <>
       <header>
         <button className="icon" title="처음 화면" disabled={!!busy} onClick={async () => {

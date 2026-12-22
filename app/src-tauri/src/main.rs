@@ -22,6 +22,7 @@ mod thumbnail;
 mod selector;
 mod shake;
 mod session;
+mod overview;
 mod speech;
 mod versions;
 
@@ -384,6 +385,24 @@ fn recent_projects(app: tauri::AppHandle) -> Result<Vec<session::Project>, Strin
     Ok(list)
 }
 
+/// The day folders under the registered shooting folder with their counts and edit state (start screen).
+#[tauri::command]
+async fn shoot_days(app: tauri::AppHandle, root: String) -> Result<Vec<overview::Day>, String> {
+    let dir = data_dir(&app)?;
+    app.asset_protocol_scope().allow_directory(dir.join("cache"), true).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let history = renders::all(&dir).unwrap_or_default();
+        overview::list(std::path::Path::new(&root), &dir, &session::recent(&dir), &history)
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// A small cached JPG of one day folder's cover file (in the cache folder the webview may load).
+#[tauri::command]
+async fn shoot_thumb(app: tauri::AppHandle, file: String) -> Result<String, String> {
+    let dir = data_dir(&app)?.join("cache").join("overview");
+    tauri::async_runtime::spawn_blocking(move || overview::thumb(&file, &dir)).await.map_err(|e| e.to_string())?
+}
+
 /// Drops a folder from the start screen (its saved edit only; the source files stay).
 #[tauri::command]
 fn forget_project(app: tauri::AppHandle, folder: String) -> Result<(), String> {
@@ -557,7 +576,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, forget_project, cull_scan, cull_rate, cull_marks, cull_open, cull_export])
+        .invoke_handler(tauri::generate_handler![scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, shoot_days, shoot_thumb, forget_project, cull_scan, cull_rate, cull_marks, cull_open, cull_export])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

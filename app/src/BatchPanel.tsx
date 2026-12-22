@@ -5,14 +5,15 @@ import { enqueue, runBatch, type Job } from './batch';
 import { renderStatus, type RenderStep } from './preview';
 import './batch.css';
 
-export function Batch({ engines, recent, progress, reset, close }: {
+export function Batch({ engines, initial, recent, progress, reset, close }: {
   engines: [string, string, string[]][];
+  initial: string[];
   recent: string[];
   progress: RenderStep | null;
   reset: () => void;
   close: () => void;
 }) {
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobs, setJobs] = useState<Job[]>(() => enqueue([], initial));
   const [engine, setEngine] = useState('');
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);

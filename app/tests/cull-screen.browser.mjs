@@ -1,4 +1,4 @@
-// The photo culling screen in a hidden Edge with made-up photos and mock Tauri answers (no app window, no user files).
+// The start screen's shooting folder list and the photo culling screen in a hidden Edge with made-up photos and mock Tauri answers (no app window, no user files).
 // Run through `npm run test:ui [screenshot folder]`. Needs ffmpeg on PATH and Edge (or EDGE=path).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -16,6 +16,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const looks = ['gradients=s=1200x800:seed=1:n=4', 'gradients=s=1200x800:seed=2:n=4', 'gradients=s=1200x800:seed=3:n=4', 'color=c=0x101010:s=1200x800', 'testsrc2=s=1200x800', 'gradients=s=800x1200:seed=9:n=3'];
 looks.forEach((l, n) => execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', l, '-frames:v', '1', at(`DSC${n}.JPG`)]));
 const photo = (n, auto, group, size, best, why = '', reasons = []) => ({ key: at(`DSC${n}.JPG`), files: n === 4 ? [at(`DSC${n}.ARW`), at(`DSC${n}.JPG`)] : [at(`DSC${n}.JPG`)], view: at(`DSC${n}.JPG`), thumb: at(`DSC${n}.JPG`), taken_at: `2026-05-17 10:0${n}:00`, auto, reasons, mark: null, group, size, best, why, edited: false, exported: false });
+// the shooting folder's day folders as overview::list gives them; the first one is the folder whose photos are picked
+const day = (folder, name, videos, seconds, photos, five, state, todo) => ({ folder, name, videos, seconds, photos, five, state, todo, cover: at('DSC0.JPG') });
+const days = [day(dir, '260517', 3, 754, 6, 2, 'editing', true), day(at('260516'), '260516', 0, 0, 40, 0, 'none', false), day(at('2026-05-10'), '2026-05-10', 2, 95, 12, 1, 'uploaded', false), day(at('260509'), '260509', 1, 30, 0, 0, 'rendered', true)];
 const scan = { photos: [photo(0, 4, 0, 3, false), photo(1, 3, 0, 3, false), photo(2, 5, 0, 3, true, '가장 선명 · 구도·색 점수 최고'), photo(3, 1, 1, 1, true, '', ['실수로 찍힘', '너무 어두움']), photo(4, 4, 2, 1, true), photo(5, 3, 3, 1, true)], learned: 0, taste: false, export: at('export') };
 
 const server = await createServer({ server: { port: 14243, strictPort: false, hmr: false, fs: { allow: [process.cwd(), dir] } }, logLevel: 'error' });
@@ -47,7 +50,7 @@ try {
     const scan=${JSON.stringify(scan)};
     // the sidecars as RapidRAW and this app see them: key -> mark
     window.__side={}; window.__calls=[];
-    const answers={recent_projects:()=>[], ai_engines:()=>[], render_list:()=>[], taste_status:()=>({liked:0,disliked:0,version:0,can_rollback:false,evaluation:null}),
+    const answers={recent_projects:()=>[], shoot_days:()=>${JSON.stringify(days)}, shoot_thumb:(a)=>a.file, ai_engines:()=>[], render_list:()=>[], taste_status:()=>({liked:0,disliked:0,version:0,can_rollback:false,evaluation:null}),
       'plugin:dialog|open':()=>${JSON.stringify(dir)},
       cull_scan:()=>({...scan,photos:scan.photos.map(p=>({...p,mark:__side[p.key]??null}))}),
       cull_rate:(a)=>{const m=a.rating||a.rejected?{rating:a.rating,rejected:a.rejected}:null; if(m)__side[a.files[0]]=m; else delete __side[a.files[0]]},
@@ -66,8 +69,26 @@ try {
   await wait(`!!document.querySelector('.home .row')`, 'the start screen');
   await js(`localStorage.setItem('theme','light');localStorage.removeItem('cullSort')`); await cdp('Page.reload'); await wait(`!!document.querySelector('.home .row')`);
 
-  // start screen → pick a folder → the photos, best first
-  await press('사진 고르기');
+  // start screen: register the shooting folder → its day folders, the ones to edit marked
+  await press('촬영 폴더 등록');
+  await wait(`document.querySelectorAll('.day').length===4`, 'the day folders');
+  assert.deepEqual(await js(`[...document.querySelectorAll('.day')].map(r=>r.querySelector('b').textContent+(r.classList.contains('todo')?'*':'')+' '+[...r.querySelectorAll('.dayOpen span')].map(s=>s.textContent).join('|'))`),
+    ['260517* 3 · 12:34|6|2|편집 중', '260516 0|40|0|편집 안 함', '2026-05-10 2 · 1:35|12|1|업로드함', '260509* 1 · 0:30|0|0|렌더함']);
+  assert.equal(await js(`localStorage.getItem('shootRoot')`), dir, 'kept for the next start');
+  await wait(`document.querySelectorAll('.day img').length===4`, 'the thumbnails');
+  await shot('home-days-light');
+  await press('편집할 것 2'); assert.equal(await js(`document.querySelectorAll('.day').length`), 2, 'only the folders to edit');
+  await js(`document.querySelector('.home > .theme').click()`); await shot('home-days-dark');
+  await js(`document.querySelector('.home > .theme').click()`);
+  await press('편집할 것 2'); assert.equal(await js(`document.querySelectorAll('.day').length`), 4);
+  // several folders → the batch screen starts with them
+  await js(`document.querySelectorAll('.day input')[0].click()`); await js(`document.querySelectorAll('.day input')[3].click()`);
+  await press('2개 일괄 편집'); await wait(`document.querySelectorAll('.batchRow').length===2`, 'the batch queue');
+  assert.deepEqual(await js(`[...document.querySelectorAll('.batchRow b')].map(b=>b.title)`), [dir, at('260509')]);
+  await press('닫기'); await wait(`document.querySelectorAll('.day').length===4`, 'back to the list');
+
+  // a day folder's star button → its photos, best first
+  await js(`document.querySelector('.day .icon').click()`);
   await wait(`document.querySelectorAll('.film button').length===6`, 'the photos');
   assert.equal(await badges(), 'a5 a4 a4 a3 a3 a1', 'score order, automatic stars outlined');
   assert.equal(await js(`document.querySelector('.info .stars').classList.contains('auto')&&document.querySelector('.info .stars em').textContent`), '자동');

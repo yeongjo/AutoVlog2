@@ -1,5 +1,7 @@
 // Small pieces shared by main.tsx and the edit screen's own files (importing them from main.tsx at run time would start the app twice).
 export const LOOP = 'M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3';
+export const YT = 'M2 8a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3zM10 9l5 3-5 3z';
+export const STAR = 'M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z';
 export const PLAY = 'M7 4l13 8-13 8z';
 export const PAUSE = 'M8 5v14M16 5v14';
 export const WAVE = 'M2 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0';
