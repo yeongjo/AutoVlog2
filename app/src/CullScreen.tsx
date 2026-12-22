@@ -153,7 +153,7 @@ export function CullScreen({ folder, name: title, onHome, onEdit }: { folder: st
     </div>}
     <main className="cullmain">
       {!cur ? <p className="empty">{prog ? '' : scan ? '사진이 없어요' : ''}</p> : compare && group.length > 1
-        ? <div className="compare" style={{ gridTemplateColumns: `repeat(${Math.min(group.length, group.length > 4 ? 3 : group.length)}, 1fr)` }}>
+        ? <div className="compare" style={{ gridTemplateColumns: `repeat(${Math.min(group.length, group.length > 4 ? 3 : group.length)}, 1fr)`, '--rows': group.length > 4 ? 2 : 1 } as React.CSSProperties}>
           {group.map((p) => <figure key={p.key} className={(p === cur ? 'on' : '') + (p.mark?.rejected ? ' rejected' : '')} onClick={() => setAt(ord.indexOf(list.indexOf(p)))}>
             <img src={convertFileSrc(p.view)} alt="" draggable={false} />
             <figcaption>{p.best && <i className="crown" title={p.why}><Icon d={CROWN} /></i>}<Stars p={p} /></figcaption>

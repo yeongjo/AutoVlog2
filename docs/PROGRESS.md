@@ -412,5 +412,15 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 화면: `docs/screens/home-days-light.png`, `home-days-dark.png`, `home-days-pick.png`, `set-menu-light.png`, `set-menu-dark.png`.
 - 한계: 실제 앱 창과 실제 업로드로는 확인하지 않았다(숨은 Edge + 모의 응답, 가짜 업로드). 빠진 폴더가 있는 채로 처음 연 묶음은 나중에 그 폴더가 돌아와도 타임라인에 자동으로 들어가지 않고 원본 보관함에 나온다. 한 폴더가 여러 묶음에 들면 목록에는 최근에 편집한 묶음만 보인다.
 
+## 세로 사진 넘침 고침 (2026-12-22)
+- 원인: 크게 보기(`.viewer`)의 격자 줄 높이가 사진 높이를 따라가서 `max-height: 100%`가 듣지 않았다. 세로 사진이 영역 아래로 약 900px 나갔다. 줄 높이를 영역 높이로 고정했다.
+- 비교: 7장 이상이면 줄이 눌려 사진이 별점과 아랫줄 사진을 덮던 것을 고쳤다(두 줄까지 한 화면, 나머지는 스크롤). 크기는 창이 아니라 비교 영역 높이로 계산하고, 4장까지는 한 줄이 높이를 다 쓴다.
+- 목록 썸네일: 위아래를 자르지 않고 사진 전체를 보인다.
+- 다른 화면: 편집 미리보기는 원래 전체가 들어온다(검사 추가). 원본 보관함·날짜 목록은 고정 크기 칸이라 넘치지 않고, 칸을 채우느라 가장자리가 잘리는 것은 그대로 뒀다.
+- 검사: `cull-screen.browser.mjs`가 2:3·9:16·EXIF 회전 6 사진을 1360x860·1000x640, 밝은·어두운 테마, 내보내기 결과 줄이 열린 상태로 본다(고치기 전 코드에서 실패 확인). 편집 미리보기는 `edit-screen.browser.mjs`.
+- 돌린 것: `npm test` 35개, `npm run build`, `test:ui`의 두 화면 검사.
+- 화면: `docs/screens/cull-portrait-before.png`(고치기 전), `cull-portrait-light.png`, `cull-portrait-dark-small.png`, `cull-portrait-compare.png`, `cull-portrait-compare-many.png`.
+- 한계: 숨은 Edge와 만든 사진으로 확인했고 실제 앱 창으로는 보지 않았다. JPG 없이 RAW만 있는 사진은 내장 미리보기에 RAW의 회전 정보를 옮기지 않으므로 세로 사진이 누워 보일 수 있다(코드로만 확인).
+
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 자막 교정 품질과 고른 구간을 실제 렌더로 보고 길이 규칙 조정.

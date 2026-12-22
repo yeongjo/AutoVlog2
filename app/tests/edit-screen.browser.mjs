@@ -182,6 +182,10 @@ try {
   const box = await js(`(()=>{const q=(s)=>document.querySelector(s).getBoundingClientRect();const f=q('footer'),p=q('.panel'),s=q('.stage'),t=q('.timeline');return {w:document.documentElement.scrollWidth,foot:f.bottom,panel:p.width,stage:s.height,over:p.bottom-t.top}})()`);
   assert.ok(box.w <= 1000 && box.foot <= 641 && box.panel > 400 && box.stage > 80 && box.over <= 1, JSON.stringify(box));
   await shot('edit-small');
+  // an upright photo is whole in the preview, and the preview inside its panel
+  await click(await mid('.strip .cut', 4)); await seen('.pv .photo img:not(.blur)');
+  assert.deepEqual(await js(`(()=>{const q=(s)=>document.querySelector(s).getBoundingClientRect(),i=document.querySelector('.pv .photo img:not(.blur)'),v=q('.pv'),p=q('.panel');return [i.naturalHeight>i.naturalWidth,getComputedStyle(i).objectFit,i.offsetHeight<=Math.ceil(v.height),v.top>=p.top&&v.bottom<=p.bottom]})()`), [true, 'contain', true, true]);
+  await shot('edit-portrait');
   await size(1360, 860); await click('header .theme'); await shot('edit-light');
   await click('header .tools button[title="더 보기"]'); await shot('menu-light'); await key('Escape'); await click('header .theme');
   await click('header .tools button[title="더 보기"]'); await shot('menu-dark'); await key('Escape');

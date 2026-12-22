@@ -12,12 +12,14 @@
 
 .cullmain { flex: 1; min-height: 0; display: flex; }
 .viewer, .compare { flex: 1; min-width: 0; background: #111; }
-.viewer { display: grid; place-items: center; padding: 12px; }
+/* the row is as high as the area, not as the photo: an auto row would leave max-height: 100% without effect and let upright photos run out */
+.viewer { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 12px; }
 .viewer img { max-width: 100%; max-height: 100%; object-fit: contain; }
-.compare { display: grid; gap: 8px; padding: 8px; align-content: center; overflow: auto; }
+/* up to two rows (--rows) share the height, more scroll; 48px: stars, border and gap of a row */
+.compare { container-type: size; display: grid; grid-auto-rows: max-content; gap: 8px; padding: 8px; align-content: safe center; overflow: auto; }
 .compare figure { margin: 0; position: relative; display: flex; flex-direction: column; min-height: 0; border: 2px solid transparent; border-radius: 6px; cursor: pointer; }
 .compare figure.on { border-color: var(--acc); }
-.compare img { width: 100%; max-height: calc((100vh - 260px) / 2); object-fit: contain; }
+.compare img { width: 100%; max-height: calc(100cqh / var(--rows) - 48px); object-fit: contain; }
 .compare figcaption { display: flex; align-items: center; gap: 6px; padding: 4px 6px; color: #eee; }
 .rejected img { opacity: .35; }
 
@@ -54,7 +56,7 @@
 .film button { position: relative; flex: none; width: 120px; height: 86px; padding: 0; border: 2px solid transparent; border-radius: 6px; overflow: hidden; background: #222; }
 .film button.on { border-color: var(--acc); }
 .film button.newgroup { margin-left: 8px; }
-.film img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.film img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .badge { position: absolute; left: 4px; bottom: 4px; display: flex; align-items: center; gap: 2px; padding: 1px 5px 1px 3px; border-radius: 9px; background: rgba(0,0,0,.6); color: #ddd; font-size: 11px; font-style: normal; font-weight: 600; }
 .badge svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2.4; }
 .badge.mine { background: #e5a54b; color: #1d1d1b; }

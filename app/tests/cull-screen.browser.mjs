@@ -2,7 +2,7 @@
 // Run through `npm run test:ui [screenshot folder]`. Needs ffmpeg on PATH and Edge (or EDGE=path).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'vite';
@@ -26,6 +26,13 @@ mkdirSync(at('b')); copyFileSync(at('DSC4.JPG'), at('b/DSC0.JPG')); copyFileSync
 const media = (f, minute) => ({ id: at(f), kind: 'photo', path: at(f), taken_at: `2026-05-17 10:${String(minute).padStart(2, '0')}:00`, duration: 2, excluded: false });
 const shotBy = { a: [media('DSC0.JPG', 0), media('DSC1.JPG', 10), media('DSC2.JPG', 20)], b: [media('b/DSC0.JPG', 5), media('b/DSC9.JPG', 30)] };
 const scan = { photos: [photo(0, 4, 0, 3, false), photo(1, 3, 0, 3, false), photo(2, 5, 0, 3, true, '가장 선명 · 구도·색 점수 최고'), photo(3, 1, 1, 1, true, '', ['실수로 찍힘', '너무 어두움']), photo(4, 4, 2, 1, true), photo(5, 3, 3, 1, true)], learned: 0, taste: false, export: at('export') };
+
+// upright photos larger than their area: 2:3, 9:16, and one stored lying down that its EXIF orientation (6) turns upright; tied in groups of 2, 6 and 7
+[['P23', '1200x1800'], ['P916', '1080x1920'], ['lying', '1800x1200']].forEach(([f, s]) => execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=${s}`, '-vf', 'drawbox=t=30:c=red', '-frames:v', '1', at(f + '.JPG')]));
+const jpg = readFileSync(at('lying.JPG')), exif = Buffer.from('ffe1002245786966000049492a00080000000100120103000100000006000000' + '00000000', 'hex');
+writeFileSync(at('PEXIF.JPG'), Buffer.concat([jpg.subarray(0, 2), exif, jpg.subarray(2)]));
+const upright = ['P23', 'P916', 'PEXIF'];
+const portraits = { ...scan, photos: [2, 6, 7].flatMap((size, group) => Array.from({ length: size }, (_, k) => ({ ...photo(0, 4, group, size, !k), key: `${group}-${k}`, files: [at(`${group}-${k}.JPG`)], view: at(upright[k % 3] + '.JPG'), thumb: at(upright[k % 3] + '.JPG') }))) };
 
 const server = await createServer({ server: { port: 14243, strictPort: false, hmr: false, fs: { allow: [process.cwd(), dir] } }, logLevel: 'error' });
 await server.listen();
@@ -65,7 +72,7 @@ try {
       scan:(a)=>(a.only??info(a.folder).folders).flatMap(f=>by[f]??[]).sort((x,y)=>x.taken_at.localeCompare(y.taken_at)), save_session:(a)=>localStorage.setItem('saved '+JSON.parse(a.json).folder,a.json), load_session:(a)=>localStorage.getItem('saved '+a.folder),
       recent_projects:()=>Object.keys(localStorage).filter(k=>k.startsWith('saved ')).map(k=>{const d=JSON.parse(localStorage.getItem(k)),i=info(d.folder);return {folder:d.folder,name:i.name,folders:i.folders,cuts:d.cuts.length,duration:9,modified:1766000000000,missing:false,thumb:['photo',d.cuts[0].path,0],rendered:false,uploaded:false}}), shoot_days:()=>${JSON.stringify(days)}, shoot_thumb:(a)=>a.file, ai_engines:()=>[], render_list:()=>[], taste_status:()=>({liked:0,disliked:0,version:0,can_rollback:false,evaluation:null}),
       'plugin:dialog|open':(a)=>a.options.multiple?window.__TAURI_INTERNALS__.pick:${JSON.stringify(dir)}, 'plugin:dialog|ask':()=>true, 'plugin:dialog|message':()=>'Yes',
-      cull_scan:()=>({...scan,photos:scan.photos.map(p=>({...p,mark:__side[p.key]??null}))}),
+      cull_scan:(a)=>a.folder===${JSON.stringify(at('260516'))}?${JSON.stringify(portraits)}:({...scan,photos:scan.photos.map(p=>({...p,mark:__side[p.key]??null}))}),
       cull_rate:(a)=>{const m=a.rating||a.rejected?{rating:a.rating,rejected:a.rejected}:null; if(m)__side[a.files[0]]=m; else delete __side[a.files[0]]},
       cull_marks:(a)=>a.shots.map(f=>[__side[f[0]]??null,false]),
       cull_open:(a)=>a.files.length,
@@ -101,6 +108,41 @@ try {
   await press('2개 따로 일괄 편집'); await wait(`document.querySelectorAll('.batchRow').length===2`, 'the batch queue');
   assert.deepEqual(await js(`[...document.querySelectorAll('.batchRow b')].map(b=>b.title)`), [dir, at('260509')]);
   await press('닫기'); await wait(`document.querySelectorAll('.day').length===5`, 'back to the list');
+
+  // upright photos: whole inside their area, nothing covered or pushed out, in both window sizes and with the report bar open
+  const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  const fits = async (what) => {
+    await js(`Promise.all([...document.images].map(i=>{i.loading='eager';return i.decode()}))`);
+    const bad = await js(`(()=>{const bad=[],box=(e)=>e.getBoundingClientRect(),out=(a,b)=>a.left<b.left-1||a.top<b.top-1||a.right>b.right+1||a.bottom>b.bottom+1;
+      const area=document.querySelector('.viewer, .compare'),a=box(area),many=document.querySelectorAll('.compare figure').length>6; area.scrollTop=0;
+      if(out(a,box(document.querySelector('.cullmain')))||box(document.querySelector('.film')).bottom>innerHeight+1) bad.push('the area itself');
+      const pics=[...area.querySelectorAll('img')]; if(!pics.length) bad.push('no photo');
+      pics.forEach((i,k)=>{const r=box(i); if(i.naturalWidth>=i.naturalHeight) bad.push(k+' not upright'); if(getComputedStyle(i).objectFit!=='contain'||r.height<100) bad.push(k+' cropped or tiny');
+        if(many?r.top<a.top||r.height>a.height||out(r,box(i.parentElement)):out(r,a)) bad.push(k+' outside: '+[r.top,r.bottom]+' in '+[a.top,a.bottom]);
+        const c=i.parentElement.querySelector('figcaption'); if(c&&(box(c).top<r.bottom-1||!many&&out(box(c),a))) bad.push(k+' stars covered or outside')});
+      for(const b of document.querySelectorAll('.info .stars button, .info .row button, .film .on')){const r=box(b),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2); if(!b.contains(h)) bad.push('covered: '+(b.title||b.ariaLabel))}
+      for(const i of document.querySelectorAll('.film img')) if(getComputedStyle(i).objectFit!=='contain'||out(box(i),box(i.parentElement))) {bad.push('thumbnail cropped');break}
+      return bad})()`);
+    if (bad.length) misfits.push(what + ': ' + bad.join('; '));
+  };
+  const misfits = [];
+  await js(`document.querySelectorAll('.day .icon')[1].click()`); await wait(`document.querySelectorAll('.film button').length===15`, 'the upright photos'); await press('시간순');
+  const pick = (k) => js(`document.querySelectorAll('.film button')[${k}].click()`);
+  for (const [w, h] of [[1360, 860], [1000, 640]]) {
+    await size(w, h);
+    for (const theme of ['light', 'dark']) {
+      if (await js(`(document.documentElement.dataset.theme??'light')!=='${theme}'`)) await js(`document.querySelector('header .theme').click()`);
+      for (const [k, f] of [[0, 'P23'], [1, 'P916'], [4, 'PEXIF']]) { await pick(k); await wait(`document.querySelector('.viewer img').src.endsWith('${f}.JPG')`); await fits(`${w}x${h} ${theme} ${f}`); await shot(`cull-portrait-${f}-${theme}-${w}`); }
+      for (const k of [0, 2, 8]) { await pick(k); await key('c'); await fits(`${w}x${h} ${theme} compare from ${k}`); await shot(`cull-portrait-compare${k}-${theme}-${w}`); await key('c'); }
+    }
+    await press('내보내기'); await wait(`!!document.querySelector('.sync')&&!document.querySelector('.renderbar')`, 'the report bar');
+    await fits(`${w}x${h} report`); await pick(2); await key('c'); await fits(`${w}x${h} report compare`); await key('c');
+    await js(`document.querySelector('.sync').click()`);
+  }
+  assert.deepEqual(misfits, []);
+  await size(1360, 860); await press('점수순'); await js(`document.querySelector('header .theme').click()`);
+  await js(`document.querySelector('header .icon').click()`); await wait(`document.querySelectorAll('.day').length===5`, 'back to the list');
+  await js(`window.__calls.length=0`);
 
   // a day folder's star button → its photos, best first
   await js(`document.querySelector('.day .icon').click()`);
