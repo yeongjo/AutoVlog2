@@ -69,6 +69,16 @@ export const unused = (pool: Cut[], cuts: Cut[]) => {
   return pool.filter((c) => !on.has(c.path)).sort((a, b) => a.taken_at.localeCompare(b.taken_at));
 };
 
+// `cuts` with new sources put in by capture time, each before the first cut taken later; the cuts keep their own order.
+export function insertByTime(cuts: Cut[], fresh: Cut[]): Cut[] {
+  const out = [...cuts];
+  for (const c of [...fresh].sort((a, b) => a.taken_at.localeCompare(b.taken_at))) {
+    const i = out.findIndex((x) => x.taken_at > c.taken_at);
+    out.splice(i < 0 ? out.length : i, 0, c);
+  }
+  return out;
+}
+
 // A source ready for the timeline: a video without analysis gets it here, on its best span kept off mid-sentence (as in load()).
 export async function ready(c: Cut, call: typeof invoke): Promise<Cut> {
   if (c.kind === 'photo') return c.end > c.start ? c : { ...c, start: 0, end: PHOTO_SECS };

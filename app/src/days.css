@@ -24,3 +24,8 @@
 .day.todo, .day.todo:hover { border-left-color: var(--amber); }
 .day .icon { width: 30px; height: 30px; flex: none; }
 .day .icon svg { width: 16px; height: 16px; }
+.dayOpen b em { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--sub); font-size: 12px; font-style: normal; font-weight: 400; }
+.dayOpen b em svg { width: 13px; height: 13px; flex: none; }
+.dayOpen b .tie { color: var(--acc); }
+.daysBar .go { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: 13px; }
+.daysBar .go svg { width: 15px; height: 15px; }

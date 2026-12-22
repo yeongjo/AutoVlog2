@@ -187,3 +187,8 @@ header .tools { margin-left: auto; }
 .dots i:nth-child(2) { animation-delay: .15s; }
 .dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes dot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+.project b svg { width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; color: var(--sub); }
+/* the header's folder menu of a set: its name, its folders */
+.setMenu { display: flex; flex-direction: column; min-width: 220px; }
+.setMenu input { margin: 4px 6px 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; font-weight: 600; }
+.setMenu em { margin-left: 8px; color: var(--red); font-style: normal; font-size: 12px; }

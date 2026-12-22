@@ -82,8 +82,8 @@ try {
   await cdp('Runtime.enable'); await cdp('Page.enable');
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `(()=>{
     const session=${JSON.stringify(JSON.stringify(session))};
-    const answers={recent_projects:()=>[{folder:${JSON.stringify(dir)},cuts:7,duration:17,modified:1766000000000,missing:false,thumb:['photo',${JSON.stringify(at('p0.jpg'))},0],rendered:true,uploaded:false}],
-      load_session:()=>localStorage.getItem('kept')??session, save_session:(a)=>{window.__saved=a.json}, missing_files:(a)=>{const g=JSON.parse(localStorage.getItem('gone')??'[]');return a.paths.filter(p=>g.includes(p))}, silences:()=>[], render:(a)=>{window.__rendered=a.cuts.length;throw 'stop'}, ai_engines:()=>[['claude','Claude',['sonnet']]], render_list:()=>[],
+    const answers={recent_projects:()=>[{folder:${JSON.stringify(dir)},name:'260517',folders:[${JSON.stringify(dir)}],cuts:7,duration:17,modified:1766000000000,missing:false,thumb:['photo',${JSON.stringify(at('p0.jpg'))},0],rendered:true,uploaded:false}],
+      project_info:(a)=>({name:'260517',set:false,folders:[a.folder],missing:[]}), load_session:()=>localStorage.getItem('kept')??session, save_session:(a)=>{window.__saved=a.json}, missing_files:(a)=>{const g=JSON.parse(localStorage.getItem('gone')??'[]');return a.paths.filter(p=>g.includes(p))}, silences:()=>[], render:(a)=>{window.__rendered=a.cuts.length;throw 'stop'}, ai_engines:()=>[['claude','Claude',['sonnet']]], render_list:()=>[],
       taste_status:()=>({liked:3,disliked:1,version:1,can_rollback:false,evaluation:null}), strip:(a)=>[a.proxy.replace('.mp4','.jpg'),a.proxy.replace('.mp4','.png')], frames:(a)=>[a.proxy.replace('.mp4','.jpg'),14]};
     let id=0;
     window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main',windowLabel:'main'}},transformCallback:()=>++id,unregisterCallback(){},convertFileSrc:(p)=>'/@fs/'+p.replaceAll('\\\\','/'),

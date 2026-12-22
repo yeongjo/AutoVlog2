@@ -2,7 +2,7 @@
 // Run through `npm run test:ui [screenshot folder]`. Needs ffmpeg on PATH and Edge (or EDGE=path).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'vite';
@@ -17,8 +17,14 @@ const looks = ['gradients=s=1200x800:seed=1:n=4', 'gradients=s=1200x800:seed=2:n
 looks.forEach((l, n) => execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', l, '-frames:v', '1', at(`DSC${n}.JPG`)]));
 const photo = (n, auto, group, size, best, why = '', reasons = []) => ({ key: at(`DSC${n}.JPG`), files: n === 4 ? [at(`DSC${n}.ARW`), at(`DSC${n}.JPG`)] : [at(`DSC${n}.JPG`)], view: at(`DSC${n}.JPG`), thumb: at(`DSC${n}.JPG`), taken_at: `2026-05-17 10:0${n}:00`, auto, reasons, mark: null, group, size, best, why, edited: false, exported: false });
 // the shooting folder's day folders as overview::list gives them; the first one is the folder whose photos are picked
-const day = (folder, name, videos, seconds, photos, five, state, todo) => ({ folder, name, videos, seconds, photos, five, state, todo, cover: at('DSC0.JPG') });
-const days = [day(dir, '260517', 3, 754, 6, 2, 'editing', true), day(at('260516'), '260516', 0, 0, 40, 0, 'none', false), day(at('2026-05-10'), '2026-05-10', 2, 95, 12, 1, 'uploaded', false), day(at('260509'), '260509', 1, 30, 0, 0, 'rendered', true)];
+// 2026-05-10 is one row for two folders; the last two days are tied into one video
+const day = (folder, name, videos, seconds, photos, five, state, todo, more = {}) => ({ folder, folders: [folder], set: null, bundle: null, name, videos, seconds, photos, five, state, todo, cover: at('DSC0.JPG'), ...more });
+const tied = { set: 'set:7', bundle: '260508–260509' };
+const days = [day(dir, '260517', 3, 754, 6, 2, 'editing', true), day(at('260516'), '260516', 0, 0, 40, 0, 'none', false), day(at('2026-05-10'), '260510 제주', 2, 95, 12, 1, 'uploaded', false, { folders: [at('2026-05-10'), at('260510 제주')] }), day(at('260509'), '260509', 1, 30, 0, 0, 'rendered', true, tied), day(at('260508'), '260508', 2, 61, 9, 0, 'rendered', false, tied)];
+// photos of two folders that share a file name, as the backend's scan gives them in time order
+mkdirSync(at('b')); copyFileSync(at('DSC4.JPG'), at('b/DSC0.JPG')); copyFileSync(at('DSC5.JPG'), at('b/DSC9.JPG'));
+const media = (f, minute) => ({ id: at(f), kind: 'photo', path: at(f), taken_at: `2026-05-17 10:${String(minute).padStart(2, '0')}:00`, duration: 2, excluded: false });
+const shotBy = { a: [media('DSC0.JPG', 0), media('DSC1.JPG', 10), media('DSC2.JPG', 20)], b: [media('b/DSC0.JPG', 5), media('b/DSC9.JPG', 30)] };
 const scan = { photos: [photo(0, 4, 0, 3, false), photo(1, 3, 0, 3, false), photo(2, 5, 0, 3, true, '가장 선명 · 구도·색 점수 최고'), photo(3, 1, 1, 1, true, '', ['실수로 찍힘', '너무 어두움']), photo(4, 4, 2, 1, true), photo(5, 3, 3, 1, true)], learned: 0, taste: false, export: at('export') };
 
 const server = await createServer({ server: { port: 14243, strictPort: false, hmr: false, fs: { allow: [process.cwd(), dir] } }, logLevel: 'error' });
@@ -39,7 +45,7 @@ try {
   const js = async (expression) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description); return r.result.value; };
   const shot = async (name) => { if (shots) { await js(`Promise.all([...document.images].map(i=>i.decode().catch(()=>{})))`); await sleep(300); writeFileSync(join(shots, name + '.png'), Buffer.from((await cdp('Page.captureScreenshot')).data, 'base64')); } };
   const key = async (key, code = key) => { const windowsVirtualKeyCode = { ArrowRight: 39, ArrowLeft: 37, ArrowDown: 40, ArrowUp: 38 }[key] ?? key.toUpperCase().charCodeAt(0); await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode }); await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode }); await sleep(80); };
-  const wait = async (expr, what = expr) => { for (let k = 0; k < 100; k++) { if (await js(expr).catch(() => false)) return sleep(150); await sleep(100); } throw Error('waited 10 s for ' + what); };
+  const wait = async (expr, what = expr) => { for (let k = 0; k < 100; k++) { if (await js(expr).catch(() => false)) return sleep(150); await sleep(100); } throw Error('waited 10 s for ' + what + (errors.length ? '; page errors: ' + errors.join(' | ').slice(0, 1500) : '')); };
   const press = (text) => js(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim().startsWith(${JSON.stringify(text)})).click()`);
   const on = () => js(`[...document.querySelectorAll('.film button')].findIndex(b=>b.classList.contains('on'))`);
   const badges = () => js(`[...document.querySelectorAll('.film .badge')].map(b=>(b.classList.contains('out')?'x':b.classList.contains('mine')?'m':'a')+b.textContent).join(' ')`);
@@ -50,8 +56,15 @@ try {
     const scan=${JSON.stringify(scan)};
     // the sidecars as RapidRAW and this app see them: key -> mark
     window.__side={}; window.__calls=[];
-    const answers={recent_projects:()=>[], shoot_days:()=>${JSON.stringify(days)}, shoot_thumb:(a)=>a.file, ai_engines:()=>[], render_list:()=>[], taste_status:()=>({liked:0,disliked:0,version:0,can_rollback:false,evaluation:null}),
-      'plugin:dialog|open':()=>${JSON.stringify(dir)},
+    // two sets: set:7 as the list has it, others as set_open makes them; media of a folder outside the test's own is empty
+    const by={[${JSON.stringify(dir)}]:${JSON.stringify(shotBy.a)},[${JSON.stringify(at('b'))}]:${JSON.stringify(shotBy.b)}};
+    const kept=(k,v)=>{const s=JSON.parse(localStorage.getItem('sets')??'{}');if(v){s[k]=v;localStorage.setItem('sets',JSON.stringify(s))}return s[k]};
+    const info=(k)=>{const s=kept(k);return s?{name:s.name,set:true,folders:s.folders,missing:s.folders.filter(f=>f.endsWith('/gone'))}:{name:k.split(/[\\\\/]/).pop(),set:false,folders:[k],missing:[]}};
+    const answers={set_open:(a)=>{const id='set:'+a.folders.length;if(!kept(id))kept(id,{name:'260516–260517',folders:a.folders});return {id}}, project_info:(a)=>info(a.folder),
+      set_update:(a)=>{kept(a.folder,{name:a.name||'260516–260517',folders:a.folders});return info(a.folder)}, outside:(a)=>a.paths.filter(p=>!a.folders.some(f=>(by[f]??[]).some(m=>m.path===p))), missing_files:()=>[],
+      scan:(a)=>(a.only??info(a.folder).folders).flatMap(f=>by[f]??[]).sort((x,y)=>x.taken_at.localeCompare(y.taken_at)), save_session:(a)=>localStorage.setItem('saved '+JSON.parse(a.json).folder,a.json), load_session:(a)=>localStorage.getItem('saved '+a.folder),
+      recent_projects:()=>Object.keys(localStorage).filter(k=>k.startsWith('saved ')).map(k=>{const d=JSON.parse(localStorage.getItem(k)),i=info(d.folder);return {folder:d.folder,name:i.name,folders:i.folders,cuts:d.cuts.length,duration:9,modified:1766000000000,missing:false,thumb:['photo',d.cuts[0].path,0],rendered:false,uploaded:false}}), shoot_days:()=>${JSON.stringify(days)}, shoot_thumb:(a)=>a.file, ai_engines:()=>[], render_list:()=>[], taste_status:()=>({liked:0,disliked:0,version:0,can_rollback:false,evaluation:null}),
+      'plugin:dialog|open':(a)=>a.options.multiple?window.__TAURI_INTERNALS__.pick:${JSON.stringify(dir)}, 'plugin:dialog|ask':()=>true, 'plugin:dialog|message':()=>'Yes',
       cull_scan:()=>({...scan,photos:scan.photos.map(p=>({...p,mark:__side[p.key]??null}))}),
       cull_rate:(a)=>{const m=a.rating||a.rejected?{rating:a.rating,rejected:a.rejected}:null; if(m)__side[a.files[0]]=m; else delete __side[a.files[0]]},
       cull_marks:(a)=>a.shots.map(f=>[__side[f[0]]??null,false]),
@@ -71,21 +84,23 @@ try {
 
   // start screen: register the shooting folder → its day folders, the ones to edit marked
   await press('촬영 폴더 등록');
-  await wait(`document.querySelectorAll('.day').length===4`, 'the day folders');
+  await wait(`document.querySelectorAll('.day').length===5`, 'the day folders');
   assert.deepEqual(await js(`[...document.querySelectorAll('.day')].map(r=>r.querySelector('b').textContent+(r.classList.contains('todo')?'*':'')+' '+[...r.querySelectorAll('.dayOpen span')].map(s=>s.textContent).join('|'))`),
-    ['260517* 3 · 12:34|6|2|편집 중', '260516 0|40|0|편집 안 함', '2026-05-10 2 · 1:35|12|1|업로드함', '260509* 1 · 0:30|0|0|렌더함']);
+    ['260517* 3 · 12:34|6|2|편집 중', '260516 0|40|0|편집 안 함', '260510 제주2 2 · 1:35|12|1|업로드함', '260509260508–260509* 1 · 0:30|0|0|렌더함', '260508260508–260509 2 · 1:01|9|0|렌더함']);
   assert.equal(await js(`localStorage.getItem('shootRoot')`), dir, 'kept for the next start');
-  await wait(`document.querySelectorAll('.day img').length===4`, 'the thumbnails');
+  await wait(`document.querySelectorAll('.day img').length===5`, 'the thumbnails');
   await shot('home-days-light');
   await press('편집할 것 2'); assert.equal(await js(`document.querySelectorAll('.day').length`), 2, 'only the folders to edit');
   await js(`document.querySelector('.home > .theme').click()`); await shot('home-days-dark');
   await js(`document.querySelector('.home > .theme').click()`);
-  await press('편집할 것 2'); assert.equal(await js(`document.querySelectorAll('.day').length`), 4);
+  await press('편집할 것 2'); assert.equal(await js(`document.querySelectorAll('.day').length`), 5);
   // several folders → the batch screen starts with them
   await js(`document.querySelectorAll('.day input')[0].click()`); await js(`document.querySelectorAll('.day input')[3].click()`);
-  await press('2개 일괄 편집'); await wait(`document.querySelectorAll('.batchRow').length===2`, 'the batch queue');
+  assert.ok(await js(`[...document.querySelectorAll('.daysBar button')].some(b=>b.textContent==='한 영상으로 묶기')`), 'one video or one each');
+  await shot('home-days-pick');
+  await press('2개 따로 일괄 편집'); await wait(`document.querySelectorAll('.batchRow').length===2`, 'the batch queue');
   assert.deepEqual(await js(`[...document.querySelectorAll('.batchRow b')].map(b=>b.title)`), [dir, at('260509')]);
-  await press('닫기'); await wait(`document.querySelectorAll('.day').length===4`, 'back to the list');
+  await press('닫기'); await wait(`document.querySelectorAll('.day').length===5`, 'back to the list');
 
   // a day folder's star button → its photos, best first
   await js(`document.querySelector('.day .icon').click()`);
@@ -128,6 +143,39 @@ try {
   assert.equal(await js(`document.documentElement.dataset.theme`), 'dark');
   // the editor takes over the folder
   await press('영상 만들기'); await wait(`!document.querySelector('.cull')`, 'the editor');
+
+  // several days as one video: tie two rows, one timeline by capture time, equal file names kept apart
+  const cuts = () => js(`__av.plan().map(c=>c.path.split('/').slice(-2).join('/').replace(/^av-cull-[^/]*\\//,''))`);
+  const menu = async () => { await js(`document.querySelector('header .pick').click()`); await wait(`!!document.querySelector('.setMenu')`, 'the set menu'); };
+  const openSaved = async () => { await cdp('Page.reload'); await wait(`document.querySelectorAll('.day').length===5&&!!document.querySelector('.project')`, 'the start screen again'); await js(`document.querySelector('.project').click()`); await wait(`__av.plan().length>0&&!!document.querySelector('.strip')`, 'the saved set'); };
+  await js(`localStorage.setItem('sets','{}');Object.keys(localStorage).filter(k=>k.startsWith('saved ')).forEach(k=>localStorage.removeItem(k))`);
+  await cdp('Page.reload'); await wait(`document.querySelectorAll('.day').length===5`, 'the list');
+  await js(`document.querySelectorAll('.day input')[0].click();document.querySelectorAll('.day input')[1].click()`);
+  await press('한 영상으로 묶기'); await wait(`__av.plan().length===3`, 'the tied days');
+  assert.deepEqual((await calls('set_open')).at(-1).folders, [dir, at('260516')]);
+  assert.ok(await js(`document.querySelector('header .pick').textContent.startsWith('260516–260517')`), 'named after the dates');
+  // an edit, then another folder: the edited cuts stay, the new ones go where their time says
+  await js(`document.querySelectorAll('.strip .cut')[1].querySelector('.cutacts button[title="고정"]').click()`);
+  await js(`window.__TAURI_INTERNALS__.pick=${JSON.stringify([at('b')])}`); await menu(); await shot('set-menu-dark'); await press('폴더 추가');
+  await wait(`__av.plan().length===5`, 'the added folder');
+  assert.deepEqual(await cuts(), ['DSC0.JPG', 'b/DSC0.JPG', 'DSC1.JPG', 'DSC2.JPG', 'b/DSC9.JPG']);
+  assert.equal(await js(`__av.plan()[2].pinned`), true, 'the edit made before');
+  // renamed, saved, and there again after a restart
+  await menu(); await js(`(()=>{const e=document.querySelector('.setMenu input');e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'제주 여행');e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  await js(`window.dispatchEvent(new Event('pointerdown'))`); await wait(`document.querySelector('header .pick').textContent.startsWith('제주 여행')`, 'the new name');
+  await wait(`Object.keys(localStorage).some(k=>k.startsWith('saved set:')&&JSON.parse(localStorage.getItem(k)).cuts.length===5)`, 'the autosave');
+  await openSaved(); assert.equal((await cuts()).length, 5); assert.ok(await js(`document.querySelector('header .pick').textContent.startsWith('제주 여행')`));
+  await js(`document.querySelector('header .theme').click()`); await menu(); await shot('set-menu-light');
+  // a folder taken out takes only its own cuts along
+  await js(`document.querySelector('.setMenu [aria-label^="b "]').click()`); await wait(`__av.plan().length===3`, 'the folder taken out');
+  assert.deepEqual(await cuts(), ['DSC0.JPG', 'DSC1.JPG', 'DSC2.JPG']); assert.equal(await js(`__av.plan()[1].pinned`), true);
+  // rows: a tied day opens its set, one date in two folders opens as their set
+  await js(`document.querySelector('header .icon').click()`); await wait(`document.querySelectorAll('.day').length===5`, 'the list');
+  await js(`localStorage.setItem('sets',JSON.stringify({...JSON.parse(localStorage.getItem('sets')),'set:7':{name:'260508–260509',folders:[${JSON.stringify(dir)}]}}))`);
+  await js(`document.querySelectorAll('.dayOpen')[3].click()`); await wait(`__av.plan().length===3`, 'the set of a tied day');
+  assert.equal((await calls('load_session')).at(-1).folder, 'set:7');
+  await js(`document.querySelector('header .icon').click()`); await wait(`document.querySelectorAll('.day').length===5`, 'the list');
+  await js(`document.querySelectorAll('.dayOpen')[2].click()`); await wait(`__calls.some(c=>c[0]==='set_open'&&c[1].folders.join()===${JSON.stringify([at('2026-05-10'), at('260510 제주')].join())})`, 'the two folders of a day');
   assert.deepEqual(errors, []);
   console.log('cull screen ok');
 } finally {

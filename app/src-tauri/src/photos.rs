@@ -9,10 +9,14 @@ use std::path::{Path, PathBuf};
 /// Stricter threshold than PhotoPick uses to call two photos "similar" (Hamming distance of 64-bit dHash).
 const SIMILAR: u32 = 10;
 
+/// Where a day folder's export may be: `<root>/export/<day>`, `<day>/export`.
+pub fn export_dirs(photos: &Path) -> Vec<PathBuf> {
+    let outer = photos.file_name().and_then(|day| Some(photos.parent()?.parent()?.join("export").join(day)));
+    outer.into_iter().chain([photos.join("export")]).collect()
+}
+
 pub fn export_dir(photos: &Path) -> Option<PathBuf> {
-    let day = photos.file_name()?;
-    [photos.parent()?.parent()?.join("export").join(day), photos.join("export")]
-        .into_iter()
+    export_dirs(photos).into_iter()
         .find(|d| d.is_dir() && std::fs::read_dir(d).map(|r| r.flatten().any(|e| is_image(&e.path()))).unwrap_or(false))
 }
 
@@ -70,6 +74,22 @@ pub fn mark_bursts(list: &mut [Media]) {
             start += run.len() + 1;
         }
     }
+}
+
+/// The photos and videos to edit from these folders, in capture order. A day with an export folder uses exactly those
+/// photos; otherwise the spares of each burst are marked `excluded`. `known` = files an edit already uses (the copy to keep
+/// of a file stored twice), `only` = just what these folders of the set bring.
+pub fn material(folders: &[String], known: &[String], only: Option<&[String]>) -> Vec<Media> {
+    let mut out = vec![];
+    for (mut list, exported) in crate::media::parts(folders, known) {
+        if let Some(only) = only {
+            list.retain(|m| crate::sets::home(folders, &m.path).is_some_and(|f| only.iter().any(|o| crate::session::norm(o) == crate::session::norm(f))));
+        }
+        if !exported { mark_bursts(&mut list); }
+        out.extend(list);
+    }
+    out.sort_by(|a, b| a.taken_at.cmp(&b.taken_at)); // stable: a folder's own order stays
+    out
 }
 
 #[cfg(test)]

@@ -23,14 +23,22 @@ pub fn write(file: &Path, json: &str) -> Result<(), String> {
     std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, file)).map_err(|e| e.to_string())
 }
 
+/// ms since the epoch
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Writes one folder's (or set's) own file, not the latest session.
+pub fn store(dir: &Path, folder: &str, json: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir.join("sessions")).map_err(|e| e.to_string())?;
+    write(&folder_file(dir, folder), json)
+}
+
 pub fn save(dir: &Path, json: &str) -> Result<(), String> {
     let v = serde_json::from_str::<Value>(json).map_err(|e| format!("세션 형식 오류: {e}"))?;
     write(&dir.join("session.json"), json)?;
     match v["folder"].as_str().filter(|f| !f.trim().is_empty()) {
-        Some(f) => {
-            std::fs::create_dir_all(dir.join("sessions")).map_err(|e| e.to_string())?;
-            write(&folder_file(dir, f), json)
-        }
+        Some(f) => store(dir, f, json),
         None => Ok(()),
     }
 }
@@ -48,14 +56,18 @@ pub fn load(dir: &Path, folder: Option<&str>) -> Option<String> {
 }
 
 /// One card of the start screen.
-#[derive(serde::Serialize, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct Project {
+    /// a folder or a set's id (sets.rs)
     pub folder: String,
+    pub name: String,
+    /// the real folders behind it
+    pub folders: Vec<String>,
     pub cuts: usize,
     pub duration: f64,
     /// last save, ms since the epoch
     pub modified: u64,
-    /// the source folder is gone
+    /// the source folder is gone (every one of a set's)
     pub missing: bool,
     /// the first cut: (photo | video, file to show, second to show for a video's proxy)
     pub thumb: Option<(String, String, f64)>,
@@ -65,10 +77,12 @@ pub struct Project {
 }
 
 /// Every folder edited before, newest save first: the per-folder files, plus `session.json` when its folder has none
-/// (sessions saved before per-folder files).
+/// (sessions saved before per-folder files). A folder whose edit a same-day set took over is listed again only when it
+/// was edited on its own since.
 pub fn recent(dir: &Path) -> Vec<Project> {
     let files = std::fs::read_dir(dir.join("sessions")).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json")).chain([dir.join("session.json")]);
+    let sets = crate::sets::all(dir).unwrap_or_default();
     let mut out: Vec<Project> = Vec::new();
     for file in files {
         let Some(v) = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { continue };
@@ -84,17 +98,23 @@ pub fn recent(dir: &Path) -> Vec<Project> {
         });
         let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+        let set = sets.iter().find(|s| s.id == folder);
+        let folders = set.map_or_else(|| vec![folder.to_string()], |s| s.folders.clone());
         out.push(Project {
+            name: set.map_or_else(|| crate::sets::basename(folder), crate::sets::Set::title),
+            missing: !folders.iter().any(|f| Path::new(f).is_dir()),
             folder: folder.into(),
+            folders,
             duration: cuts.iter().map(|c| c["end"].as_f64().unwrap_or(0.0) - c["start"].as_f64().unwrap_or(0.0)).sum(),
             cuts: cuts.len(),
             modified,
-            missing: !Path::new(folder).is_dir(),
             thumb,
             rendered: false,
             uploaded: false,
         });
     }
+    let taken: Vec<_> = sets.iter().filter(|s| crate::sets::same_day(&s.folders) && out.iter().any(|p| p.folder == s.id)).collect();
+    out.retain(|p| !taken.iter().any(|s| p.modified <= s.at && s.folders.iter().any(|f| norm(f) == norm(&p.folder))));
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
     out
 }

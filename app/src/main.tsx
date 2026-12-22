@@ -13,13 +13,14 @@ import { ChoicesPanel } from './ChoicesPanel';
 import { Workspace } from './Workspace';
 import { CullScreen } from './CullScreen';
 import { Days } from './Days';
+import { SetMenu, type Info } from './SetMenu';
 import { Inspector } from './Inspector';
 import { CutActions, type CutAction } from './CutActions';
 import { ThemeButton } from './theme';
 import { pick, gather, step } from './multi';
-import { COPY, DOWN, Icon, NEXT, PLAY, PREV, SHAKY, STAR, TRASH, UP, WAVE, YT, clock, fmt } from './ui';
+import { COPY, DOWN, FOLDER, Icon, LINK, NEXT, PLAY, PREV, SHAKY, STAR, TRASH, UP, WAVE, YT, clock, fmt } from './ui';
 import { changes, styles, variant, type Signal } from './choices';
-import { archive, carry, hydrate, inspect, keepPinned, lost, missing, ready, replaceRun, run, slim, unused, type Problem, type Version } from './assist';
+import { archive, carry, hydrate, insertByTime, inspect, keepPinned, lost, missing, ready, replaceRun, run, slim, unused, type Problem, type Version } from './assist';
 import { CheckPanel, ICONS, RedoPanel, SaveState, SourceBin, useAutosave, VersionsPanel, type Range } from './AssistPanels';
 export type Clip = { sourceId: string; start: number; dur: number; subtitle: string | null; reason?: string | null };
 type Cand = { start: number; end: number; score: number; audio: number; motion: number; aesthetic?: number; shake?: number };
@@ -34,8 +35,8 @@ export type Seg = { start: number; end: number; text: string };
 // caption: the subscription AI's corrected subtitle for the whole cut (wins over the raw speech lines; '' = none)
 export type Cut = Media & { start: number; end: number; analysis?: Analysis; speech?: Seg[]; onsets?: number[]; caption?: string; reason?: string; pinned?: boolean };
 type Beats = { beats: number[]; downbeats: number[]; bpm: number; regular: boolean; manual: boolean; length: number };
-// a folder edited before, as the start screen lists it (session::Project)
-type Project = { folder: string; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
+// a folder or set edited before, as the start screen lists it (session::Project); `folder` = the set's id for a set
+type Project = { folder: string; name: string; folders: string[]; cuts: number; duration: number; modified: number; missing: boolean; thumb: ['photo' | 'video', string, number] | null; rendered: boolean; uploaded: boolean };
 // one entry of the render history (renders.rs); `gone` = file deleted, only the YouTube link is left;
 // `folder: ''` = an older version's render of no known folder ("이전 렌더")
 type Render = { thumb?: string | null; folder: string; file: string; at: number; duration: number; url: string | null; gone: boolean; keep: boolean };
@@ -48,7 +49,6 @@ const aiPick: { engine?: string; model?: string; length?: number } = (() => { tr
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const PRIVACY: Record<string, string> = { unlisted: '일부공개', private: '비공개', public: '공개' };
 const name = (p: string) => p.split(/[\\/]/).pop();
-const FOLDER = 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
 const MORE = 'M12 6h.01M12 12h.01M12 18h.01';
 const UPLOAD = 'M12 15V3m0 0L8 7m4-4 4 4M5 21h14';
 const CARET = 'm6 9 6 6 6-6';
@@ -68,13 +68,13 @@ function Home({ projects, hover, error, onOpen, onPick, onCull, onBatch, onMenu,
       {days}
       {projects.length > 0 && <section><h2>최근 프로젝트</h2><div className="projects">
         {projects.map((p) => (
-          <button key={p.folder} className={'project' + (p.missing ? ' gone' : '')} title={p.missing ? `원본 폴더가 없습니다: ${p.folder}` : p.folder}
+          <button key={p.folder} className={'project' + (p.missing ? ' gone' : '')} title={(p.missing ? '원본 폴더가 없습니다: ' : '') + p.folders.join('\n')}
             onClick={() => onOpen(p.folder)} onContextMenu={(e) => { e.preventDefault(); onMenu(e, p); }}>
             {p.thumb?.[0] === 'photo' ? <img src={convertFileSrc(p.thumb[1])} loading="lazy" alt="" />
               : p.thumb ? <video src={convertFileSrc(p.thumb[1]) + `#t=${p.thumb[2]}`} preload="metadata" muted />
               : <span className="blank" />}
             {(p.rendered || p.uploaded) && <i className="badge" title={p.uploaded ? '유튜브에 올림' : '렌더 있음'}><Icon d={p.uploaded ? YT : PLAY} /></i>}
-            <b>{name(p.folder)}</b>
+            <b>{p.folders.length > 1 && <Icon d={LINK} />}{p.name}</b>
             <span>{p.cuts}컷 · {clock(p.duration)}<em>{when(p.modified)}</em></span>
           </button>
         ))}
@@ -255,8 +255,12 @@ function App() {
     if (cmd === 'taste_reset' && !(await ask('취향 응답, 모델, 이전 모델을 모두 지웁니다. 원본과 저장한 컷은 그대로입니다.', { title: '취향 초기화', kind: 'warning' }))) return;
     try { setError(''); setTaste(await invoke<Taste>(cmd)); if (cmd === 'taste_reset') { setAnswers({}); saved.current = {}; feedback.current = new WeakMap(); } } catch (e) { setError(String(e)); }
   }
-  // 날짜 화면의 업로드/지우기: the day is the folder name (260725)
-  const day = name(folder.replace(/[\\/]+$/, '')) ?? '';
+  // name and real folders of what is open: a folder, or a set of them (sets.rs), whose id stands in `folder`
+  const [opened, setOpened] = useState<(Info & { of: string }) | null>(null);
+  const info = opened?.of === folder ? opened : null;
+  useEffect(() => { if (!folder) return; let off = false; invoke<Info>('project_info', { folder }).then((i) => { if (!off && i) setOpened({ ...i, of: folder }); }).catch((e) => setError(String(e))); return () => { off = true; }; }, [folder]);
+  // 날짜 화면의 업로드/지우기: the day is the folder name (260725) or the set's
+  const day = info?.name ?? (folder.startsWith('set:') ? '' : name(folder.replace(/[\\/]+$/, '')) ?? '');
   const [sync, setSync] = useState<Record<string, any> | null>(null);
   // a YouTube upload in progress (the bar), `at` = when its current file started
   const [up, setUp] = useState<{ step: UploadStep; at: number } | null>(null);
@@ -265,7 +269,7 @@ function App() {
   async function runSync(what: 'photos' | 'cleanup') {
     if (what === 'cleanup' && !(await ask(`${day}: 구글포토에 올라간 export 사진을 휴지통으로 옮깁니다. 영상과 올리지 않은 사진은 그대로 둡니다.`, { title: '원본 지우기', kind: 'warning' }))) return;
     setError(''); setSync(null); setBusy(what === 'photos' ? '구글포토 올리는 중' : '정리 중');
-    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day })) }); } catch (e) { setError(String(e)); }
+    try { setSync({ what, ...(await invoke<Record<string, any>>('sync', { what, day, folder })) }); } catch (e) { setError(String(e)); }
     setBusy('');
   }
   // the render just made, as an unlisted video titled after the day; the script refuses a second upload of the same file
@@ -509,6 +513,8 @@ function App() {
     setFolder(f); setExcluded([]); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
       const media = await invoke<Media[]>('scan', { folder: f, includeExcluded: true });
+      const { missing } = await invoke<Info>('project_info', { folder: f });
+      if (missing.length) setError(`없는 폴더는 빼고 열었어요: ${missing.map(name).join(', ')}`);
       setExcluded(media.filter(m => m.excluded).map(m => ({ ...m, start: 0, end: PHOTO_SECS })));
       const list: Cut[] = media.filter(m => !m.excluded).map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(VIDEO_SECS, m.duration) }));
       setCuts(list);
@@ -535,6 +541,50 @@ function App() {
       }));
     } catch (e) { setError(String(e)); }
     setBusy('');
+  }
+
+  // the folders of a set. Added ones bring their sources into the timeline by capture time, on their best spans; removed ones
+  // take their cuts along. The other cuts stay as they were edited.
+  async function saveSet(name: string, folders: string[]) {
+    const i = await invoke<Info>('set_update', { folder, name, folders });
+    setOpened({ ...i, of: folder });
+    return i;
+  }
+  const inUse = () => [...cutsRef.current, ...excluded].map((c) => c.path);
+  async function addFolders() {
+    const picked = await open({ directory: true, multiple: true });
+    if (!info || !picked?.length) return;
+    setError(''); setBusy('폴더 읽는 중');
+    try {
+      const had = new Set(info.folders), only = (await saveSet(info.name, [...info.folders, ...picked])).folders.filter((f) => !had.has(f));
+      const known = inUse(), used = new Set(known);
+      const media = only.length ? (await invoke<Media[]>('scan', { folder, includeExcluded: true, known, only })).filter((m) => !used.has(m.path)) : [];
+      const list = media.map((m): Cut => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : 0 }));
+      const queue = list.filter((c) => !c.excluded), n = queue.length, got: Cut[] = [];
+      await Promise.all([0, 1].map(async () => {
+        for (let c = queue.shift(); c; c = queue.shift()) {
+          setBusy(`분석 ${n - queue.length}/${n}`);
+          try { got.push(await ready(c, invoke)); } catch (e) { setError(`${name(c.path)}: ${e}`); }
+        }
+      }));
+      setExcluded((p) => archive(p, list.filter((c) => c.excluded)));
+      if (got.length) { edit(insertByTime(cutsRef.current, got)); setNote({ text: `${got.length}컷 추가됨`, sel: -1 }); }
+    } catch (e) { setError(String(e)); }
+    setBusy('');
+  }
+  async function removeFolder(f: string) {
+    if (!info) return;
+    try {
+      const folders = info.folders.filter((x) => x !== f), out = new Set(await invoke<string[]>('outside', { folders, paths: inUse() }));
+      const keep = cutsRef.current.filter((c) => !out.has(c.path)), gone = cutsRef.current.length - keep.length;
+      if (!keep.length) { setError('이 폴더를 빼면 남는 컷이 없어요'); return; }
+      if (gone && !(await ask(`${name(f)}의 ${gone}컷이 타임라인에서 빠집니다. 원본 파일은 그대로예요.`, { title: '묶음에서 빼기', kind: 'warning' }))) return;
+      await saveSet(info.name, folders);
+      if (gone) replace(keep, '폴더 빼기');
+      // no undo back to cuts of a folder the set no longer has
+      past.current = []; future.current = []; setNote(null); setSel(0);
+      setExcluded((p) => p.filter((c) => !out.has(c.path)));
+    } catch (e) { setError(String(e)); }
   }
 
   // 로컬 AI: every source once, in shooting order, on its best recommended span (kept off mid-sentence), photos at the default length
@@ -649,7 +699,7 @@ function App() {
     if (panel?.kind === 'bin') { setPanel(null); return; }
     setPanel({ kind: 'bin' }); setBinBusy(true);
     // the folder as it is now: also what older edits dropped and files added since
-    try { const all = await invoke<Media[]>('folder_media', { folder }); setExcluded((p) => archive(p, unused(all.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : 0 })), cutsRef.current))); }
+    try { const all = await invoke<Media[]>('folder_media', { folder, known: inUse() }); setExcluded((p) => archive(p, unused(all.map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : 0 })), cutsRef.current))); }
     catch (e) { setError(String(e)); }
     setBinBusy(false);
   }
@@ -673,7 +723,10 @@ function App() {
     invoke<Version[]>('version_list', { folder }).then(setVersions).catch((e) => { setVersions([]); setError(String(e)); });
   }
   async function restoreVersion(v: Version) {
-    const list = hydrate(v.cuts, [...cutsRef.current, ...excluded]);
+    // cuts of a folder taken out of the set since then stay out
+    const out = new Set(info?.set ? await invoke<string[]>('outside', { folders: info.folders, paths: v.cuts.map((c) => c.path) }) : []);
+    const list = hydrate(v.cuts.filter((c) => !out.has(c.path)), [...cutsRef.current, ...excluded]);
+    if (!list.length) { setError('묶음에서 뺀 폴더의 편집이에요'); return; }
     // a source this session never analyzed (the folder was read again since) is analyzed now; one that fails stays for the render check
     const bare = new Set(list.filter((c) => c.kind === 'video' && !c.analysis).map((c) => c.path));
     if (bare.size) setBusy('원본 분석 중');
@@ -705,7 +758,8 @@ function App() {
   const autosave = useAutosave(cuts.length > 0, () => JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }), [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
   const [batch, setBatch] = useState<string[] | null>(null); // null = not open; the folders it starts with
-  const [cull, setCull] = useState(''); // the folder whose photos are being picked
+  const [cull, setCull] = useState<{ folder: string; name: string; edit: string } | null>(null); // whose photos are being picked, and what to edit after
+  const [names, setNames] = useState<Record<string, string>>({}); // of the sets handed to the batch screen
   const [home, setHome] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
   const [hover, setHover] = useState(false);
@@ -723,7 +777,7 @@ function App() {
   }, []);
   async function pickFolder() { const d = await open({ directory: true }); if (typeof d === 'string') await load(d); }
   async function openProject(p: Project) {
-    if (p.missing) { setError(`원본 폴더가 없습니다: ${p.folder}`); return; }
+    if (p.missing) { setError(`원본 폴더가 없습니다: ${p.folders.join(', ')}`); return; }
     await load(p.folder);
   }
   async function resume(j: string) {
@@ -774,9 +828,9 @@ function App() {
 
   return (
     <div className="app">
-      {cull ? <CullScreen folder={cull} onHome={() => { setCull(''); setHome(true); }} onEdit={() => { const f = cull; setCull(''); void load(f); }} />
-        : batch ? <Batch engines={engines} initial={batch} recent={projects.filter(p => !p.missing).map(p => p.folder)} progress={prog} reset={() => setProg(null)} close={() => setBatch(null)} />
-        : home ? <Home onBatch={() => setBatch([])} days={<Days onOpen={(f) => void load(f)} onCull={setCull} onBatch={setBatch} />} onCull={async () => { const d = await open({ directory: true }); if (typeof d === 'string') setCull(d); }} projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
+      {cull ? <CullScreen folder={cull.folder} name={cull.name} onHome={() => { setCull(null); setHome(true); }} onEdit={() => { setCull(null); void load(cull.edit); }} />
+        : batch ? <Batch engines={engines} names={{ ...Object.fromEntries(projects.map((p) => [p.folder, p.name])), ...names }} initial={batch} recent={projects.filter(p => !p.missing).map(p => p.folder)} progress={prog} reset={() => setProg(null)} close={() => setBatch(null)} />
+        : home ? <Home onBatch={() => setBatch([])} days={<Days onOpen={(f) => void load(f)} onCull={setCull} onBatch={(rows) => { setNames(Object.fromEntries(rows)); setBatch(rows.map((r) => r[0])); }} />} onCull={async () => { const d = await open({ directory: true }); if (typeof d === 'string') setCull({ folder: d, name: name(d)!, edit: d }); }} projects={projects} hover={hover} error={error} onOpen={(f) => openProject(projects.find((p) => p.folder === f)!)} onPick={pickFolder}
         onMenu={(e, p) => setMenu({ x: e.clientX, y: e.clientY, kind: 'project', folder: p.folder })} /> : <>
       <header>
         <button className="icon" title="처음 화면" disabled={!!busy} onClick={async () => {
@@ -787,7 +841,7 @@ function App() {
         }}><Icon d="M3 11 12 4l9 7M5 10v10h5v-6h4v6h5V10" /></button>
         {/* ① 불러오기 · ② AI 편집 · ③ 렌더·업로드 */}
         <span className="grp"><i>1</i>
-          <button className="txt pick" title={folder} disabled={!!busy} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'load')}>{day || '폴더'}<Icon d={CARET} /></button>
+          <button className="txt pick" title={info?.folders.join('\n') ?? folder} disabled={!!busy} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => menuAt(e, 'load')}>{day || '폴더'}<Icon d={CARET} /></button>
         </span>
         <span className="grp grow"><i>2</i>
           <select title="편집안을 만들 AI" value={engine} disabled={!!busy} onChange={(e) => setEngine(e.target.value)}>
@@ -917,6 +971,7 @@ function App() {
             <button role="menuitem" className="danger" onClick={() => { remove(targets(menu.i)); setMenu(null); }}><Icon d={TRASH} />삭제<kbd>Del</kbd></button>
           </>}
           {menu.kind === 'load' && <>
+            {info?.set && <SetMenu info={info} busy={!!busy} rename={(n) => saveSet(n, info.folders).catch((e) => setError(String(e)))} add={() => { setMenu(null); void addFolders(); }} remove={(f) => { setMenu(null); void removeFolder(f); }} />}
             <button role="menuitem" onClick={() => { setMenu(null); void pickFolder(); }}><Icon d={FOLDER} />다른 폴더 열기</button>
             <button role="menuitem" disabled={!folder} onClick={() => { setMenu(null); void load(folder, true); }}><Icon d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6" />처음부터 다시 분석</button>
           </>}
@@ -936,7 +991,7 @@ function App() {
             <button role="menuitem" disabled={!cuts.length} onClick={() => { setMenu(null); void exportEdit(); }}><Icon d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14" />편집안 내보내기</button>
             <button role="menuitem" disabled={!cuts.length} onClick={() => { setMenu(null); void importEdit(); }}><Icon d="M12 15V3m0 0L8 7m4-4 4 4M5 21h14" />편집안 불러오기</button>
           </>}
-          {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); setCull(f); }}><Icon d={STAR} />사진 고르기</button>}
+          {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); setCull({ folder: f, name: projects.find((p) => p.folder === f)!.name, edit: f }); }}><Icon d={STAR} />사진 고르기</button>}
           {menu.kind === 'project' && <button role="menuitem" onClick={() => { const f = menu.folder!; setMenu(null); invoke('forget_project', { folder: f }).then(() => setProjects((l) => l.filter((p) => p.folder !== f))).catch((e) => setError(String(e))); }}><Icon d="M6 6l12 12M18 6 6 18" />목록에서 빼기</button>}
         </div>
       )}

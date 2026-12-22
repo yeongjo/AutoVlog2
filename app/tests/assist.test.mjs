@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { keepPinned, run, replaceRun, carry, archive, unused, ready, slim, hydrate, overflows, subtitleProblems, inspect } from '../src/assist.ts';
+import { insertByTime, keepPinned, run, replaceRun, carry, archive, unused, ready, slim, hydrate, overflows, subtitleProblems, inspect } from '../src/assist.ts';
 import { fromClips, timelineOf } from '../src/batch.ts';
 import { styles, variant } from '../src/choices.ts';
 
@@ -70,6 +70,13 @@ test('the pool keeps every dropped source once and lists what is off the timelin
   assert.ok(pool[1].analysis && !pool[1].pinned && pool[1].caption === undefined);
   assert.equal(archive(pool, [raw]), pool, 'nothing new: same list');
   assert.deepEqual(unused(pool, [photo('q')]).map((c) => c.path), ['a', 'p']);
+});
+
+test('a folder added to a set comes in by time and leaves the edit alone', () => {
+  const cuts = [v('e', 3, 4), v('b', 1, 2, pin), v('b', 8, 9), photo('g')]; // reordered by hand, one source used twice
+  const out = insertByTime(cuts, [photo('h'), photo('c'), v('a', 0, 2), photo('f')]);
+  assert.deepEqual(out.map((c) => c.id), ['a', 'c', 'e', 'b', 'b', 'f', 'g', 'h']);
+  assert.deepEqual(out.filter((c) => cuts.includes(c)), cuts, 'the same cuts, in their own order');
 });
 
 test('a source is analyzed once, on its best span, and photos need nothing', async () => {

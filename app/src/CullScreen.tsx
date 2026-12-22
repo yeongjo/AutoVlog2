@@ -32,7 +32,7 @@ function Badge({ p }: { p: Photo }) {
   return <i className={'badge' + (p.mark ? ' mine' : '')}><svg viewBox="0 0 24 24"><path d={STAR} /></svg>{stars(p)}</i>;
 }
 
-export function CullScreen({ folder, onHome, onEdit }: { folder: string; onHome: () => void; onEdit: () => void }) {
+export function CullScreen({ folder, name: title, onHome, onEdit }: { folder: string; name: string; onHome: () => void; onEdit: () => void }) {
   const [scan, setScan] = useState<Scan | null>(null);
   const [prog, setProg] = useState<[number, number] | null>(null);
   const [sort, setSort] = useState<Sort>(() => (localStorage.getItem('cullSort') as Sort) || 'score');
@@ -129,7 +129,7 @@ export function CullScreen({ folder, onHome, onEdit }: { folder: string; onHome:
   return <div className="app cull">
     <header>
       <button className="icon" title="처음 화면" onClick={onHome}><Icon d={HOME} /></button>
-      <b className="day" title={folder}>{name(folder)}</b>
+      <b className="day" title={title}>{title}</b>
       {scan && <span className="counts">
         <span title="5점 (채택)"><svg viewBox="0 0 24 24"><path d={STAR} /></svg>{five}</span>
         <span title="내가 별점 준 사진">평가 {mine}/{list.length}</span>

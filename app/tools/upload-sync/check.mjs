@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { photoResultId, photoTrashable, classify, trashPlan, finalTitle, finalAction } from './sync.mjs';
+import { photoResultId, photoTrashable, classify, trashPlan, finalTitle, finalAction, checkDay } from './sync.mjs';
 // 포토: 성공 응답이 확인되기 전엔 id가 없고, id 없으면 지우지 않는다
 assert.equal(photoResultId({ newMediaItemResults: [{ status: { message: 'Success' }, mediaItem: { id: 'p1' } }] }), 'p1');
 assert.equal(photoResultId({ newMediaItemResults: [{ status: { code: 3, message: 'fail' } }] }), null);
@@ -18,6 +18,9 @@ assert.deepEqual(plan.trash.map(x => x.path), ['p1']);
 assert.deepEqual(plan.keep.map(x => x.path), ['p2', 'p3', 'nope']);
 // 완성본: 날짜 제목, 같은 파일은 다시 안 올림
 assert.equal(finalTitle('260725'), '260725 브이로그');
+assert.equal(finalTitle('260724–260726 제주/성산 <3'), '260724–260726 제주/성산 3 브이로그');
+for (const ok of ['260725', '2026-10-03', '260522 제주', '260415_체육관꽃']) assert.equal(checkDay(ok), ok);
+for (const bad of ['', '..', '../260725', 'a\\b', 'C:']) assert.throws(() => checkDay(bad), bad);
 assert.equal(finalAction({ hash: 'h', size: 1 }), 'upload');
 assert.equal(finalAction({ hash: 'h', videoId: 'v', final: true }), 'already');
 console.log('check ok');

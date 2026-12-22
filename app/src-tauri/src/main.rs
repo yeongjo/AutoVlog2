@@ -17,6 +17,7 @@ mod rapidraw;
 #[cfg(test)]
 mod real;
 mod render;
+mod sets;
 mod renders;
 mod thumbnail;
 mod selector;
@@ -34,13 +35,39 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 /// The webview may only load files from the folder the user chose, the day's export folder (which may sit outside it)
-/// and the proxy cache. The scope is not persisted, so a restored session asks again. Returns the export folder.
-fn allow(app: &tauri::AppHandle, folder: &str) -> Result<Option<PathBuf>, String> {
-    let export = photos::export_dir(std::path::Path::new(folder));
-    for d in [Some(PathBuf::from(folder)), export.clone(), Some(data_dir(app)?.join("cache"))].into_iter().flatten() {
+/// and the proxy cache. The scope is not persisted, so a restored session asks again. Returns the real folders.
+/// `folder` may be a set (sets.rs), here and in every command below.
+fn allow(app: &tauri::AppHandle, folder: &str) -> Result<Vec<String>, String> {
+    let dir = data_dir(app)?;
+    let folders = sets::folders(&dir, folder)?;
+    let exports = folders.iter().filter_map(|f| photos::export_dir(std::path::Path::new(f)));
+    for d in folders.iter().map(PathBuf::from).chain(exports).chain([dir.join("cache")]) {
         app.asset_protocol_scope().allow_directory(d, true).map_err(|e| e.to_string())?;
     }
-    Ok(export)
+    Ok(folders)
+}
+
+/// The set of these folders (made when there is none), to be opened by its id like a folder.
+#[tauri::command(async)]
+fn set_open(app: tauri::AppHandle, folders: Vec<String>) -> Result<sets::Set, String> {
+    sets::open(&data_dir(&app)?, folders)
+}
+
+#[tauri::command]
+fn set_update(app: tauri::AppHandle, folder: String, name: String, folders: Vec<String>) -> Result<sets::Info, String> {
+    sets::update(&data_dir(&app)?, &folder, &name, folders)
+}
+
+/// Name and real folders of a project (a folder or a set).
+#[tauri::command(async)]
+fn project_info(app: tauri::AppHandle, folder: String) -> Result<sets::Info, String> {
+    sets::info(&data_dir(&app)?, &folder)
+}
+
+/// Which of these files are in none of the folders (a folder taken out of a set).
+#[tauri::command]
+fn outside(folders: Vec<String>, paths: Vec<String>) -> Vec<String> {
+    paths.into_iter().filter(|p| sets::home(&folders, p).is_none()).collect()
 }
 
 #[tauri::command]
@@ -49,27 +76,24 @@ fn allow_folder(app: tauri::AppHandle, folder: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn scan(app: tauri::AppHandle, folder: String, include_excluded: Option<bool>) -> Result<Vec<media::Media>, String> {
+async fn scan(app: tauri::AppHandle, folder: String, include_excluded: Option<bool>, known: Option<Vec<String>>, only: Option<Vec<String>>) -> Result<Vec<media::Media>, String> {
     if folder.trim().is_empty() {
         return Err("폴더를 고르세요".into());
     }
-    let export = allow(&app, &folder)?;
+    let folders = allow(&app, &folder)?;
     tauri::async_runtime::spawn_blocking(move || {
-        // an export folder for the day wins; otherwise keep the best photo of each duplicate group
-        let mut list = media::scan(&folder);
-        if export.is_none() {
-            photos::mark_bursts(&mut list);
-            if include_excluded != Some(true) { list.retain(|m| !m.excluded); }
-        }
+        let mut list = photos::material(&folders, &known.unwrap_or_default(), only.as_deref());
+        if include_excluded != Some(true) { list.retain(|m| !m.excluded); }
         list
     }).await.map_err(|e| e.to_string())
 }
 
-/// Every photo and video of the folder as it is now, without the (slow) burst choice of `scan`.
+/// Every photo and video of the project as it is now, without the (slow) burst choice of `scan`. `known` = the files the
+/// edit has, so a file stored twice is offered as the copy already there.
 #[tauri::command]
-async fn folder_media(app: tauri::AppHandle, folder: String) -> Result<Vec<media::Media>, String> {
-    allow(&app, &folder)?;
-    tauri::async_runtime::spawn_blocking(move || media::scan(&folder)).await.map_err(|e| e.to_string())
+async fn folder_media(app: tauri::AppHandle, folder: String, known: Option<Vec<String>>) -> Result<Vec<media::Media>, String> {
+    let folders = allow(&app, &folder)?;
+    tauri::async_runtime::spawn_blocking(move || media::parts(&folders, &known.unwrap_or_default()).into_iter().flat_map(|p| p.0).collect()).await.map_err(|e| e.to_string())
 }
 
 /// Which of these files are gone. Off the main thread: a dropped network drive answers slowly.
@@ -163,7 +187,8 @@ async fn render(app: tauri::AppHandle, batch: Option<bool>, folder: String, cuts
 /// A day folder's renders and those of no known folder, newest first (files deleted outside the app drop out).
 #[tauri::command]
 fn render_list(app: tauri::AppHandle, folder: String) -> Result<Vec<thumbnail::Row>, String> {
-    Ok(renders::of(&data_dir(&app)?, &folder)?.into_iter().map(|render| {
+    let dir = data_dir(&app)?;
+    Ok(renders::of(&dir, &sets::keys(&folder, &sets::folders(&dir, &folder)?))?.into_iter().map(|render| {
         let thumb = out_file(&app, &render.file).ok()
             .map(|_| PathBuf::from(&render.file).with_extension("jpg"))
             .filter(|p| p.is_file() && !p.is_symlink() && app.asset_protocol_scope().allow_file(p).is_ok());
@@ -373,8 +398,8 @@ fn recent_projects(app: tauri::AppHandle) -> Result<Vec<session::Project>, Strin
     let mut list = session::recent(&dir);
     let history = renders::all(&dir).unwrap_or_default();
     for p in &mut list {
-        let key = session::norm(&p.folder);
-        let mine: Vec<_> = history.iter().filter(|r| session::norm(&r.folder) == key).collect();
+        let keys: Vec<String> = sets::keys(&p.folder, &p.folders).iter().map(|k| session::norm(k)).collect();
+        let mine: Vec<_> = history.iter().filter(|r| keys.contains(&session::norm(&r.folder))).collect();
         (p.rendered, p.uploaded) = (mine.iter().any(|r| !r.gone), mine.iter().any(|r| r.url.is_some()));
     }
     let scope = app.asset_protocol_scope();
@@ -392,7 +417,7 @@ async fn shoot_days(app: tauri::AppHandle, root: String) -> Result<Vec<overview:
     app.asset_protocol_scope().allow_directory(dir.join("cache"), true).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let history = renders::all(&dir).unwrap_or_default();
-        overview::list(std::path::Path::new(&root), &dir, &session::recent(&dir), &history)
+        overview::list(std::path::Path::new(&root), &dir, &session::recent(&dir), &sets::all(&dir)?, &history)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -403,10 +428,12 @@ async fn shoot_thumb(app: tauri::AppHandle, file: String) -> Result<String, Stri
     tauri::async_runtime::spawn_blocking(move || overview::thumb(&file, &dir)).await.map_err(|e| e.to_string())?
 }
 
-/// Drops a folder from the start screen (its saved edit only; the source files stay).
+/// Drops a folder or a set from the start screen (its saved edit only; the source files stay).
 #[tauri::command]
 fn forget_project(app: tauri::AppHandle, folder: String) -> Result<(), String> {
-    session::forget(&data_dir(&app)?, &folder)
+    let dir = data_dir(&app)?;
+    session::forget(&dir, &folder)?;
+    if sets::is_set(&folder) { sets::forget(&dir, &folder) } else { Ok(()) }
 }
 
 /// Beats/downbeats of a music file (beat_this sidecar, cached).
@@ -437,8 +464,9 @@ fn beat_snap(cuts: Vec<beat::CutIn>, beats: beat::Beats, bgm_start: Option<f64>,
     Ok(beat::snap(&cuts, &beats, pin))
 }
 
-/// Google Photos / YouTube upload and cleanup for one day folder, through the original sync script (node).
-/// `what` is photos | cleanup | final (the rendered `file`, titled after the day); the script prints one JSON report.
+/// Google Photos / YouTube upload and cleanup for a project, through the original sync script (node).
+/// `what` is photos | cleanup (each of its folders' export in turn, one report) | final (the rendered `file`, titled `day`);
+/// the script prints one JSON report.
 #[tauri::command]
 async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<String>, folder: Option<String>) -> Result<serde_json::Value, String> {
     if !["photos", "cleanup", "final"].contains(&what.as_str()) {
@@ -453,10 +481,18 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
     let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/upload-sync/sync.mjs");
     let script = [dev, std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().join("tools/upload-sync/sync.mjs")]
         .into_iter().find(|p| p.exists()).ok_or("sync.mjs 없음")?;
+    let mut days = vec![day];
+    if let Some(f) = folder.as_deref().filter(|_| what != "final") {
+        days = sets::folders(&dir, f)?.iter().map(|f| sets::basename(f)).collect();
+        days.sort();
+        days.dedup();
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let mut c = std::process::Command::new("node");
-        c.args([script.to_str().unwrap(), &what, &day]).args(&file);
-        let v = run_sync(c, |p| { let _ = app.emit("upload-progress", p); })?;
+        let v = sync_days(&days, |day| {
+            let mut c = std::process::Command::new("node");
+            c.args([script.to_str().unwrap(), &what, day]).args(&file);
+            run_sync(c, |p| { let _ = app.emit("upload-progress", p); })
+        })?;
         if let (Some(f), Some(url)) = (&file, v["url"].as_str()) {
             renders::uploaded(&dir, f, url, folder.as_deref().unwrap_or(""))?;
         }
@@ -464,16 +500,36 @@ async fn sync(app: tauri::AppHandle, what: String, day: String, file: Option<Str
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Runs `one` for each day and joins the reports' lists. One day's error is listed as a failure so the others still go,
+/// except a cancel, or when it is the only day.
+fn sync_days(days: &[String], mut one: impl FnMut(&str) -> Result<serde_json::Value, String>) -> Result<serde_json::Value, String> {
+    let mut all = serde_json::Value::Null;
+    for day in days {
+        let v = match one(day) {
+            Err(e) if days.len() > 1 && e != SYNC_CANCELLED => serde_json::json!({ "uploaded": [], "trashed": [], "kept": [], "failed": [format!("{day}: {e}")] }),
+            r => r?,
+        };
+        if all.is_null() { all = v; continue; }
+        for (k, x) in v.as_object().into_iter().flatten() {
+            match (all[k].as_array_mut(), x.as_array()) {
+                (Some(a), Some(x)) => a.extend(x.iter().cloned()),
+                _ => all[k] = x.clone(),
+            }
+        }
+    }
+    Ok(all)
+}
+
 static CULL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Every shot of a day folder scored, grouped and with the person's stars; emits `cull-progress` (done, total).
 #[tauri::command]
 async fn cull_scan(app: tauri::AppHandle, folder: String) -> Result<cull::Scan, String> {
-    allow(&app, &folder)?;
-    let d = cull::Dirs::new(&data_dir(&app)?, &folder);
+    let folders = allow(&app, &folder)?;
+    let data = data_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _g = CULL_LOCK.lock().map_err(|e| e.to_string())?;
-        cull::scan(&folder, &d, |i, n| { let _ = app.emit("cull-progress", (i, n)); })
+        cull::scan(&folders, &data, |i, n| { let _ = app.emit("cull-progress", (i, n)); })
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -481,7 +537,9 @@ async fn cull_scan(app: tauri::AppHandle, folder: String) -> Result<cull::Scan, 
 #[tauri::command]
 async fn cull_rate(app: tauri::AppHandle, folder: String, files: Vec<String>, rating: u8, rejected: bool) -> Result<(), String> {
     if rating > 5 || files.is_empty() { return Err("별점은 0~5".into()); }
-    let d = cull::Dirs::new(&data_dir(&app)?, &folder);
+    let data = data_dir(&app)?;
+    let folder = sets::home(&sets::folders(&data, &folder)?, &files[0]).ok_or("이 폴더의 사진이 아닙니다")?.clone();
+    let d = cull::Dirs::new(&data, &folder);
     tauri::async_runtime::spawn_blocking(move || {
         let _g = CULL_LOCK.lock().map_err(|e| e.to_string())?;
         let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
@@ -508,24 +566,25 @@ fn cull_marks(shots: Vec<Vec<String>>) -> Vec<(Option<rapidraw::Mark>, bool)> {
 
 /// Opens photos of the folder in RapidRAW; returns how many went (the command line has a length limit).
 #[tauri::command]
-fn cull_open(folder: String, files: Vec<String>) -> Result<usize, String> {
-    let root = session::norm(&folder);
-    if files.iter().any(|f| !session::norm(f).starts_with(&format!("{root}/"))) {
+fn cull_open(app: tauri::AppHandle, folder: String, files: Vec<String>) -> Result<usize, String> {
+    let folders = sets::folders(&data_dir(&app)?, &folder)?;
+    if files.iter().any(|f| sets::home(&folders, f).is_none()) {
         return Err("이 폴더의 사진이 아닙니다".into());
     }
     rapidraw::open(&files)
 }
 
-/// Brings the day's export folder in line with the 5-star photos (RapidRAW develops edited and RAW-only ones).
+/// Brings the export folder of each day in line with the 5-star photos (RapidRAW develops edited and RAW-only ones).
 #[tauri::command]
 async fn cull_export(app: tauri::AppHandle, folder: String) -> Result<cull::Report, String> {
     let data = data_dir(&app)?;
-    let d = cull::Dirs::new(&data, &folder);
+    let folders = sets::folders(&data, &folder)?;
     let r = tauri::async_runtime::spawn_blocking(move || {
         let _g = CULL_LOCK.lock().map_err(|e| e.to_string())?;
-        let scan = cull::scan(&folder, &d, |_, _| {})?;
+        let scan = cull::scan(&folders, &data, |_, _| {})?;
+        let d = cull::Dirs::new(&data, "");
         let mut ledger = cull::Ledger::load(&d.ledger);
-        let r = cull::export(&scan.photos, std::path::Path::new(&scan.export), &mut ledger, &rapidraw::export, |i, n| { let _ = app.emit("cull-progress", (i, n)); });
+        let r = cull::export_all(&folders, &scan.photos, &mut ledger, &rapidraw::export, |i, n| { let _ = app.emit("cull-progress", (i, n)); });
         ledger.save(&d.ledger)?;
         Ok::<_, String>(r)
     }).await.map_err(|e| e.to_string())??;
@@ -576,13 +635,23 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, shoot_days, shoot_thumb, forget_project, cull_scan, cull_rate, cull_marks, cull_open, cull_export])
+        .invoke_handler(tauri::generate_handler![set_open, set_update, project_info, outside, scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, shoot_days, shoot_thumb, forget_project, cull_scan, cull_rate, cull_marks, cull_open, cull_export])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_set_uploads_every_day_and_joins_the_reports() {
+        let days = ["260724".to_string(), "260725".to_string()];
+        let one = |d: &str| if d == "260724" { Err("x".into()) } else { Ok(serde_json::json!({ "uploaded": [d], "failed": [] })) };
+        let v = super::sync_days(&days, one).unwrap();
+        assert_eq!((&v["uploaded"], &v["failed"]), (&serde_json::json!(["260725"]), &serde_json::json!(["260724: x"])));
+        assert!(super::sync_days(&days[..1], one).is_err());
+        assert!(super::sync_days(&days, |_| Err(super::SYNC_CANCELLED.into())).is_err());
+    }
+
     #[test]
     fn sync_progress_lines_stream_and_the_last_line_is_the_result() {
         let mut c = std::process::Command::new("node");

@@ -27,13 +27,12 @@ fn is_raw(p: &Path) -> bool {
     RAW.contains(&ext(p).as_str())
 }
 
-/// Every shot under `folder`: the files sharing a folder and a stem (`DSC1.JPG` + `DSC1.ARW`), in name order.
-/// The export folder and Sony's video thumbnails are not shots.
-pub fn shots(folder: &Path) -> Vec<Vec<PathBuf>> {
+#[cfg(test)]
+fn shots(folder: &Path) -> Vec<Vec<PathBuf>> {
     group(crate::media::files(folder))
 }
 
-/// The photo files of `files` grouped into shots (see `shots`).
+/// The photo files of `files` grouped into shots: those sharing a folder and a stem (`DSC1.JPG` + `DSC1.ARW`), in name order.
 pub fn group(files: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
     let mut by: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for p in files.into_iter().filter(|p| is_photo(p)) {
@@ -264,17 +263,44 @@ pub struct Scan {
     pub export: String,
 }
 
-/// Analyzes (or reads from cache) every shot of the folder and scores, groups and marks them, in capture order.
-pub fn scan(folder: &str, d: &Dirs, mut progress: impl FnMut(usize, usize)) -> Result<Scan, String> {
+/// Analyzes (or reads from cache) every shot of the folders and scores, groups and marks them together, in capture order.
+/// Each folder keeps its own cache, so a folder seen alone is not analyzed again as part of a set.
+pub fn scan(folders: &[String], data: &Path, mut progress: impl FnMut(usize, usize)) -> Result<Scan, String> {
+    let all: Vec<Vec<Vec<PathBuf>>> = crate::media::unique(folders, &[]).into_iter().map(group).collect();
+    let n = all.iter().map(Vec::len).sum();
+    let mut found: Vec<(Vec<PathBuf>, Feat)> = vec![];
+    let mut done = 0;
+    for (folder, shots) in folders.iter().zip(all) {
+        let d = Dirs::new(data, folder);
+        analyze_all(shots, &d, folders.len() > 1, &mut found, |i| progress(done + i, n))?;
+        done = found.len();
+    }
+    let d = Dirs::new(data, "");
+    found.sort_by(|a, b| a.1.taken_at.cmp(&b.1.taken_at).then_with(|| a.0.cmp(&b.0)));
+
+    let marks: Vec<Option<Mark>> = found.iter().map(|(files, _)| person(files)).collect();
+    let mut taste = Taste::load(&d.taste);
+    for ((files, f), m) in found.iter().zip(&marks) {
+        let key = files[0].to_string_lossy();
+        taste.note(&key, f, *m, crate::sets::home(folders, &key).unwrap_or(&folders[0]));
+    }
+    taste.save(&d.taste)?;
+    let ranker = taste.ranker();
+    let ledger = Ledger::load(&d.ledger);
+    let photos = score(&found, &marks, &ranker, &ledger);
+    let mut export: Vec<String> = folders.iter().map(|f| export_dir(f).to_string_lossy().into()).collect();
+    export.dedup();
+    Ok(Scan { photos, learned: ranker.count, taste: ranker.active, export: export.join("\n") })
+}
+
+/// One folder's shots with their analysis, added to `found`. `keep` = do not drop cached shots that were not asked for.
+fn analyze_all(shots: Vec<Vec<PathBuf>>, d: &Dirs, keep: bool, found: &mut Vec<(Vec<PathBuf>, Feat)>, mut progress: impl FnMut(usize)) -> Result<(), String> {
     std::fs::create_dir_all(&d.thumbs).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(d.cache.parent().unwrap()).map_err(|e| e.to_string())?;
     let mut cache: Cache = std::fs::read_to_string(&d.cache).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let all = shots(Path::new(folder));
-    let n = all.len();
-    let mut fresh: Cache = BTreeMap::new();
-    let mut found: Vec<(Vec<PathBuf>, Feat)> = vec![];
-    for (i, files) in all.into_iter().enumerate() {
-        progress(i, n);
+    let mut fresh: Cache = if keep { cache.clone() } else { BTreeMap::new() };
+    for (i, files) in shots.into_iter().enumerate() {
+        progress(i);
         let key = crate::analysis::cache_key(&files[0].to_string_lossy());
         let f = match cache.remove(&key) {
             Some(f) if Path::new(&f.thumb).is_file() => Some(f),
@@ -286,19 +312,7 @@ pub fn scan(folder: &str, d: &Dirs, mut progress: impl FnMut(usize, usize)) -> R
         }
         if i % 20 == 19 { let _ = crate::session::write(&d.cache, &serde_json::to_string(&fresh).unwrap_or_default()); }
     }
-    crate::session::write(&d.cache, &serde_json::to_string(&fresh).map_err(|e| e.to_string())?)?;
-    found.sort_by(|a, b| a.1.taken_at.cmp(&b.1.taken_at).then_with(|| a.0.cmp(&b.0)));
-
-    let marks: Vec<Option<Mark>> = found.iter().map(|(files, _)| person(files)).collect();
-    let mut taste = Taste::load(&d.taste);
-    for ((files, f), m) in found.iter().zip(&marks) {
-        taste.note(&files[0].to_string_lossy(), f, *m, folder);
-    }
-    taste.save(&d.taste)?;
-    let ranker = taste.ranker();
-    let ledger = Ledger::load(&d.ledger);
-    let photos = score(&found, &marks, &ranker, &ledger);
-    Ok(Scan { photos, learned: ranker.count, taste: ranker.active, export: export_dir(folder).to_string_lossy().into() })
+    crate::session::write(&d.cache, &serde_json::to_string(&fresh).map_err(|e| e.to_string())?)
 }
 
 /// Scores, groups and recommends (pure apart from the `edited` and `exported` file checks).
@@ -420,6 +434,26 @@ pub fn method(files: &[PathBuf]) -> (PathBuf, bool) {
     }
 }
 
+/// Brings each folder's export folder in line with its own 5-star photos (see `export`).
+pub fn export_all(folders: &[String], photos: &[Photo], ledger: &mut Ledger, develop: &dyn Fn(&Path, &Path) -> Result<(), String>, mut progress: impl FnMut(usize, usize)) -> Report {
+    // a folder that is away (an unplugged drive) has no photos now; its export stays as it is
+    let mut by: BTreeMap<PathBuf, Vec<Photo>> = folders.iter().filter(|f| Path::new(f).is_dir()).map(|f| (export_dir(f), vec![])).collect();
+    for p in photos {
+        if let Some(list) = crate::sets::home(folders, &p.key).and_then(|f| by.get_mut(&export_dir(f))) { list.push(p.clone()); }
+    }
+    let n = photos.iter().filter(|p| p.stars() == 5).count();
+    let mut all = Report { dir: by.keys().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join("\n"), ..Default::default() };
+    let mut done = 0;
+    for (dir, list) in &by {
+        let r = export(list, dir, ledger, develop, |i, _| progress(done + i, n));
+        done += list.iter().filter(|p| p.stars() == 5).count();
+        (all.made, all.same, all.removed) = (all.made + r.made, all.same + r.same, all.removed + r.removed);
+        all.kept.extend(r.kept);
+        all.failed.extend(r.failed);
+    }
+    all
+}
+
 /// Makes the export folder match the 5-star photos: new or changed ones are (re)made, unchanged ones skipped, and this
 /// app's own files whose photo lost its 5th star are removed. Files the app did not make are never touched.
 pub fn export(photos: &[Photo], dir: &Path, ledger: &mut Ledger, develop: &dyn Fn(&Path, &Path) -> Result<(), String>, mut progress: impl FnMut(usize, usize)) -> Report {
@@ -444,13 +478,16 @@ pub fn export(photos: &[Photo], dir: &Path, ledger: &mut Ledger, develop: &dyn F
             return r;
         }
     }
+    let mut names = std::collections::HashSet::new();
     for (i, p) in chosen.iter().enumerate() {
         progress(i, chosen.len());
         let files: Vec<PathBuf> = p.files.iter().map(PathBuf::from).collect();
         let (source, develop_it) = method(&files);
         let from_now = || files.iter().flat_map(|f| [stamp(f), stamp(&rapidraw::rrdata(f))]).collect::<Vec<_>>().join("|") + if develop_it { "|rr" } else { "" };
         let from = from_now();
-        let stem = source.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let base = source.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        // two different photos of one name (another card folder) do not overwrite each other
+        let stem = std::iter::once(base.clone()).chain((2..).map(|k| format!("{base}-{k}"))).find(|s| names.insert(s.to_lowercase())).unwrap();
         let out = dir.join(format!("{stem}.jpg"));
         let mine = ledger.made.iter().position(|m| m.out.eq_ignore_ascii_case(&out.to_string_lossy()));
         if out.is_file() {
@@ -535,6 +572,35 @@ mod tests {
         assert_eq!((p[0].auto, p[1].auto), (4, 5), "only one 5 per group");
         assert_eq!(p.iter().map(Photo::stars).collect::<Vec<_>>(), [4, 5, 2, 5, 0], "a person's 2 beats auto 5, a person's 5 beats auto 2");
         assert_eq!((p[2].auto, p[3].auto), (5, 2), "the automatic score is kept apart, not overwritten");
+    }
+
+    #[test]
+    fn a_set_exports_each_day_into_its_own_folder() {
+        let d = std::env::temp_dir().join(format!("autovlog_cull_set_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("export")).unwrap();
+        // the same name on two days and in two card folders of one day: three different photos
+        let folders: Vec<String> = ["260724", "260725"].iter().map(|n| d.join("cam").join(n).to_string_lossy().into()).collect();
+        let shots = [("260724", "100/DSC1.JPG"), ("260724", "101/DSC1.JPG"), ("260725", "DSC1.JPG")];
+        let photos: Vec<Photo> = shots.iter().map(|(day, f)| {
+            let p = d.join("cam").join(day).join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("{day} {f}")).unwrap();
+            let key = p.to_string_lossy().to_string();
+            Photo { files: vec![key.clone()], key, view: String::new(), thumb: String::new(), taken_at: String::new(), auto: 5, reasons: vec![], mark: None, group: 0, size: 1, best: true, why: String::new(), edited: false, exported: false }
+        }).collect();
+        let mut ledger = Ledger::default();
+        let mut run = |photos: &[Photo]| export_all(&folders, photos, &mut ledger, &|_, _| Err("no RapidRAW".into()), |_, _| {});
+        let r = run(&photos);
+        assert_eq!((r.made, r.failed.len()), (3, 0));
+        let read = |f: &str| std::fs::read_to_string(d.join("export").join(f)).unwrap();
+        assert_eq!([read("260724/DSC1.jpg"), read("260724/DSC1-2.jpg"), read("260725/DSC1.jpg")], ["260724 100/DSC1.JPG", "260724 101/DSC1.JPG", "260725 DSC1.JPG"]);
+        assert_eq!(run(&photos).same, 3);
+        // an unplugged day's export is not taken for photos that lost their stars
+        std::fs::remove_dir_all(d.join("cam/260725")).unwrap();
+        assert_eq!(run(&photos[..2]).removed, 0);
+        assert!(d.join("export/260725/DSC1.jpg").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -707,10 +773,10 @@ mod real_export {
         let folder = day.to_string_lossy().to_string();
         let d = Dirs::new(&data, &folder);
         let t = std::time::Instant::now();
-        let s = scan(&folder, &d, |_, _| {}).unwrap();
+        let s = scan(std::slice::from_ref(&folder), &data, |_, _| {}).unwrap();
         println!("scan {} photos in {:?}", s.photos.len(), t.elapsed());
         let t = std::time::Instant::now();
-        scan(&folder, &d, |_, _| {}).unwrap();
+        scan(std::slice::from_ref(&folder), &data, |_, _| {}).unwrap();
         println!("cached scan in {:?}", t.elapsed());
         for p in &s.photos { println!("{} auto {} {:?} g{} best {} {}", Path::new(&p.key).file_name().unwrap().to_string_lossy(), p.auto, p.reasons, p.group, p.best, p.why); }
         // the person: 5 stars on two (one edited in "RapidRAW"), and every automatic 5 dropped to 3 so only these two count
@@ -724,7 +790,7 @@ mod real_export {
         let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&side).unwrap()).unwrap();
         v["adjustments"] = serde_json::json!({ "exposure": 1.5 });
         std::fs::write(&side, v.to_string()).unwrap();
-        let s = scan(&folder, &d, |_, _| {}).unwrap();
+        let s = scan(std::slice::from_ref(&folder), &data, |_, _| {}).unwrap();
         assert_eq!(s.photos.iter().filter(|p| p.stars() == 5).count(), 2);
         let mut ledger = Ledger::load(&d.ledger);
         let t = std::time::Instant::now();
@@ -741,7 +807,7 @@ mod real_export {
         let r = export(&s.photos, Path::new(&s.export), &mut ledger, &rapidraw::export, |_, _| {});
         assert_eq!((r.made, r.same), (0, 2));
         rapidraw::write(&files(0), Mark { rating: 4, rejected: false }).unwrap();
-        let s = scan(&folder, &d, |_, _| {}).unwrap();
+        let s = scan(std::slice::from_ref(&folder), &data, |_, _| {}).unwrap();
         let r = export(&s.photos, Path::new(&s.export), &mut ledger, &rapidraw::export, |_, _| {});
         assert_eq!((r.made, r.same, r.removed), (0, 1, 1));
         assert!(!out(0).exists() && out(1).exists() && Path::new(&s.photos[0].files[0]).exists());

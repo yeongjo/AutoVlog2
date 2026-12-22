@@ -78,9 +78,14 @@ pub fn all(dir: &Path) -> Result<Vec<Render>, String> {
     })
 }
 
-/// One folder's renders and those of no known folder (`folder: ""`), newest first.
-pub fn of(dir: &Path, folder: &str) -> Result<Vec<Render>, String> {
-    Ok(all(dir)?.into_iter().filter(|r| r.folder.is_empty() || norm(&r.folder) == norm(folder)).collect())
+/// One project's renders (see `sets::keys`) and those of no known folder (`folder: ""`), newest first.
+pub fn of(dir: &Path, keys: &[String]) -> Result<Vec<Render>, String> {
+    Ok(all(dir)?.into_iter().filter(|r| r.folder.is_empty() || keys.iter().any(|k| norm(&r.folder) == norm(k))).collect())
+}
+
+/// The renders of a set that is untied stay as those of no known folder.
+pub fn release(dir: &Path, folder: &str) -> Result<(), String> {
+    edit(dir, |l| l.iter_mut().filter(|r| norm(&r.folder) == norm(folder)).for_each(|r| { r.folder.clear(); r.keep = true; }))
 }
 
 /// Records a finished render and deletes the folder's earlier files. A file that cannot be deleted (open in a player)
@@ -141,12 +146,12 @@ mod tests {
         let b1 = mk("b1.mp4", r"C:\v\260101", 3);
         let a3 = mk("a3.mp4", "c:/v/260725/", 4);
         // a1 (uploaded) keeps its link without a file, a2 is gone entirely, the other folder is untouched
-        let l = of(&d, r"C:\v\260725").unwrap();
+        let l = of(&d, &[r"C:\v\260725".into()]).unwrap();
         assert_eq!(l.iter().map(|r| (r.at, r.gone, r.url.is_some())).collect::<Vec<_>>(), [(4, false, false), (1, true, true)]);
         assert!(!a1.exists() && !a2.exists() && a3.exists() && b1.exists());
         // a file deleted outside the app drops out; removing deletes file + record
         std::fs::remove_file(&b1).unwrap();
-        assert!(of(&d, r"C:\v\260101").unwrap().is_empty());
+        assert!(of(&d, &[r"C:\v\260101".into()]).unwrap().is_empty());
         remove(&d, &a3.to_string_lossy()).unwrap();
         assert!(!a3.exists());
         assert_eq!(all(&d).unwrap().len(), 1);
@@ -155,7 +160,7 @@ mod tests {
         std::fs::write(&batch, "x").unwrap();
         add(&d, Render { folder: "day".into(), file: batch.to_string_lossy().into(), at: 6, duration: 60.0, url: None, gone: false, keep: true }).unwrap();
         assert!(manual.exists() && batch.exists());
-        assert_eq!(of(&d, "day").unwrap().len(), 2);
+        assert_eq!(of(&d, &["day".into()]).unwrap().len(), 2);
     }
 
     #[test]
@@ -175,7 +180,7 @@ mod tests {
         let (a, old) = (mp4("a.mp4", "2"), mp4("old.mp4", "3"));
         std::fs::write(d.join("out/half.mp4"), "not yet an mp4").unwrap();
         // a matches folder a's length; old matches nothing; half (unreadable) waits
-        let l = of(&d, r"C:\v\a").unwrap();
+        let l = of(&d, &[r"C:\v\a".into()]).unwrap();
         let mut got: Vec<_> = l.iter().map(|r| (r.folder.as_str(), r.keep, (r.duration * 10.0).round())).collect();
         got.sort_by(|x, y| x.0.cmp(y.0));
         assert_eq!(got, [("", true, 30.0), (r"C:\v\a", true, 20.0)]);
@@ -186,6 +191,6 @@ mod tests {
         assert_eq!(all(&d).unwrap().iter().filter(|r| r.file == new).count(), 1);
         // uploading the old one moves it into the open folder
         uploaded(&d, &old, "https://youtu.be/y", r"C:\v\b").unwrap();
-        assert_eq!(of(&d, r"C:\v\b").unwrap().iter().map(|r| r.file.as_str()).collect::<Vec<_>>(), [old.as_str()]);
+        assert_eq!(of(&d, &[r"C:\v\b".into()]).unwrap().iter().map(|r| r.file.as_str()).collect::<Vec<_>>(), [old.as_str()]);
     }
 }

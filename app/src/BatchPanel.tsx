@@ -5,8 +5,9 @@ import { enqueue, runBatch, type Job } from './batch';
 import { renderStatus, type RenderStep } from './preview';
 import './batch.css';
 
-export function Batch({ engines, initial, recent, progress, reset, close }: {
+export function Batch({ engines, names, initial, recent, progress, reset, close }: {
   engines: [string, string, string[]][];
+  names: Record<string, string>; // of sets, whose id is no name
   initial: string[];
   recent: string[];
   progress: RenderStep | null;
@@ -20,6 +21,7 @@ export function Batch({ engines, initial, recent, progress, reset, close }: {
   const [stopping, setStopping] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const count = (stage: Job['stage']) => jobs.filter(j => j.stage === stage).length;
+  const label = (f: string) => f.startsWith('set:') ? names[f] ?? '묶음' : f;
   const done = count('완료'), failed = count('실패'), waiting = count('대기') + count('취소');
   const step = progress && count('4K 렌더') ? renderStatus(progress, 0) : null;
   async function add() {
@@ -76,14 +78,14 @@ export function Batch({ engines, initial, recent, progress, reset, close }: {
       </>}
       {error && <p role="alert">{error}</p>}
       {jobs.map(j => <div className="batchRow" key={j.folder}>
-        <b title={j.folder}>{j.folder}</b>
+        <b title={label(j.folder)}>{label(j.folder)}</b>
         <span className={j.stage === '실패' ? 'err' : ''}>{j.stage} {j.detail} {j.stage === '4K 렌더' && step?.label}</span>
         <div className="batchActions">{j.out && <button className="txt link" title={j.out} onClick={() => invoke('open_out', { target: j.out, folder: true }).catch(e => setError(String(e)))}>결과 폴더</button>}
-        {!running && <button className="txt" aria-label={j.folder + ' 대기열에서 빼기'} onClick={() => setJobs(jobs.filter(row => row !== j))}>빼기</button>}</div>
+        {!running && <button className="txt" aria-label={label(j.folder) + ' 대기열에서 빼기'} onClick={() => setJobs(jobs.filter(row => row !== j))}>빼기</button>}</div>
       </div>)}
     </section>
     {!running && !!recent.length && <section><h2>최근 프로젝트</h2>
-      <div className="batchRecent">{recent.map(f => <button key={f} title={f} className="txt" disabled={enqueue(jobs, [f]).length === jobs.length} onClick={() => setJobs(enqueue(jobs, [f]))}>{f.split(/[\\/]/).pop()}</button>)}</div>
+      <div className="batchRecent">{recent.map(f => <button key={f} title={label(f)} className="txt" disabled={enqueue(jobs, [f]).length === jobs.length} onClick={() => setJobs(enqueue(jobs, [f]))}>{names[f] ?? f.split(/[\\/]/).pop()}</button>)}</div>
     </section>}
   </div>;
 }

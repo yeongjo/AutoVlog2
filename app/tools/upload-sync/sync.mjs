@@ -43,8 +43,8 @@ export function trashPlan(files, db) {
   return { trash: files.filter(ok), keep: files.filter(f => !ok(f)) };
 }
 
-// 완성본 제목: 날짜 폴더 이름 + 브이로그 (260725 브이로그)
-export const finalTitle = day => `${day} 브이로그`;
+// 완성본 제목: 날짜 폴더나 묶음 이름 + 브이로그 (260725 브이로그). 유튜브 제목은 <>를 못 쓰고 100자까지다.
+export const finalTitle = day => `${day.replace(/[<>]/g, '').trim().slice(0, 80)} 브이로그`;
 // 같은 파일(해시가 같은 기록)에 영상 id가 있으면 다시 올리지 않는다.
 export const finalAction = rec => (rec?.videoId ? 'already' : 'upload');
 
@@ -102,6 +102,7 @@ async function accessToken() {
 
 // ---- 구글포토 ----
 async function uploadPhoto(tok, file, mime) {
+  if (DRY) return 'dry' + randomBytes(4).toString('hex');
   const bytes = await readFile(file); // ponytail: 통째로 메모리에. 포토 한도 200MB라 충분
   const up = await fetch('https://photoslibrary.googleapis.com/v1/uploads', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/octet-stream', 'X-Goog-Upload-Content-Type': mime, 'X-Goog-Upload-Protocol': 'raw' }, body: bytes });
   if (!up.ok) throw new Error('포토 업로드 ' + up.status + ' ' + (await up.text()).slice(0, 200));
@@ -160,7 +161,8 @@ async function scan(day) { // export/<날짜> 바로 아래 JPG만
   }
   return out;
 }
-const checkDay = d => { if (!/^[\w.-]+$/.test(d || '')) throw new Error('날짜 폴더 이름이 이상함: ' + d); return d; };
+// 폴더 이름 하나(한글·빈칸 가능: 260522 제주). 다른 폴더로 나가는 이름은 안 된다.
+export const checkDay = d => { if (!/^[^\\/:*?"<>|]+$/.test(d || '') || /^\.+$/.test(d)) throw new Error('날짜 폴더 이름이 이상함: ' + d); return d; };
 
 async function open_db() {
   const db = await readJson(dbFile, { files: {} }), byHash = new Map(Object.values(db.files).map(r => [r.hash, r]));
@@ -188,7 +190,7 @@ async function uploadPhotos(day) {
 
 // 완성본 하나를 같은 계정·일부공개로. 이미 올린 파일(해시 기준)이면 그 영상을 알려 준다.
 async function uploadFinal(day, file) {
-  checkDay(day);
+  if (!day) throw new Error('제목 없음');
   if (extname(file).toLowerCase() !== '.mp4') throw new Error('MP4만 올릴 수 있음');
   const size = (await stat(file)).size, tok = await accessToken(), { rec, keep } = await open_db();
   const r = await rec({ path: file, size }), action = finalAction(r);
