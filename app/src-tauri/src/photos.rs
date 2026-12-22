@@ -60,6 +60,7 @@ pub fn mark_bursts(list: &mut [Media]) {
         if group.len() < 2 { continue; }
         let mut items = vec![];
         for m in group.iter() {
+            if crate::ff::stopped() { return; }
             let Ok(img) = analysis::decode(Path::new(&m.path)) else {
                 items.push(None);
                 continue;

@@ -182,6 +182,7 @@ pub fn candidates(audio: &BTreeMap<usize, f64>, motion: &BTreeMap<usize, f64>, c
 pub fn analyze(src: &str, duration: f64, cache: &Path) -> Result<Analysis, String> {
     let key = cache_key(src);
     let (proxy, json) = (cache.join(format!("{key}.mp4")), cache.join(format!("{key}.json")));
+    let _claim = crate::ff::claim(&key)?;
     if let Some(a) = std::fs::read_to_string(&json).ok().and_then(|s| serde_json::from_str::<Analysis>(&s).ok()) {
         if a.version == VERSION && Path::new(&a.proxy).exists() {
             return Ok(a);
@@ -193,7 +194,7 @@ pub fn analyze(src: &str, duration: f64, cache: &Path) -> Result<Analysis, Strin
     if !proxy.exists() {
     ffmpeg(&["-y", "-v", "error", "-i", src, "-vf", "scale=640:-2", "-c:v", "libx264", "-preset", "ultrafast",
         "-crf", "30", "-g", "12", "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
-        "-f", "mp4", tmp.to_str().unwrap()])?;
+        "-f", "mp4", tmp.to_str().unwrap()]).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
     std::fs::rename(&tmp, &proxy).map_err(|e| e.to_string())?;
     }
     // ametadata prints to the log; metadata=print:file=- to stdout. Absent audio just yields no points.
@@ -214,6 +215,8 @@ pub fn analyze(src: &str, duration: f64, cache: &Path) -> Result<Analysis, Strin
         c.shake = span_mean(&shake, c.start, c.end);
         c.aesthetic = e.map_or(0.0, |e| crate::clip::norm(e.aesthetic));
     }
+    // the steps above read a stopped tool as "nothing found": that must not become the cached analysis
+    crate::ff::go_on()?;
     let a = Analysis { proxy: p, candidates: cands, cuts, audio: dense(&audio, secs), motion: dense(&motion, secs), shake, gyro, version: VERSION };
     let _ = std::fs::write(&json, serde_json::to_string(&a).unwrap());
     Ok(a)
@@ -268,6 +271,40 @@ pub fn cache_key(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stopped while the proxy is encoded, then while it is measured: nothing half made is left to be read as a result,
+    /// a finished proxy is used again, and the next run gives the full analysis.
+    #[test]
+    fn a_stopped_analysis_leaves_no_false_cache() {
+        let dir = std::env::temp_dir().join("autovlog_stop_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a.mp4").to_string_lossy().into_owned();
+        ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=40", "-f", "lavfi", "-i", "sine=frequency=440:duration=40",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", &src]).unwrap();
+        let cache = dir.join("cache");
+        let key = cache_key(&src);
+        let (proxy, part, json) = (cache.join(format!("{key}.mp4")), cache.join(format!("{key}.part.mp4")), cache.join(format!("{key}.json")));
+        let stop_when = |job: &'static str, seen: &Path| {
+            let (s, c) = (src.clone(), cache.clone());
+            let run = std::thread::spawn(move || crate::ff::with_job(Some(job.into()), || analyze(&s, 40.0, &c)));
+            let t = std::time::Instant::now();
+            while !seen.exists() { assert!(t.elapsed().as_secs() < 60 && !run.is_finished()); std::thread::sleep(std::time::Duration::from_millis(5)); }
+            let t = std::time::Instant::now();
+            crate::ff::stop(job.into());
+            assert!(run.join().unwrap().is_err());
+            println!("{job}: ffmpeg gone {} ms after the stop", t.elapsed().as_millis());
+            assert!(!json.exists() && !part.exists());
+        };
+        stop_when("while encoding", &part);
+        assert!(!proxy.exists());
+        stop_when("while measuring", &proxy);
+        let made = std::fs::metadata(&proxy).unwrap().modified().unwrap();
+        let a = analyze(&src, 40.0, &cache).unwrap();
+        assert_eq!(std::fs::metadata(&proxy).unwrap().modified().unwrap(), made, "the finished proxy is used again");
+        assert!(json.exists() && a.audio.len() == 40 && a.audio.iter().any(|v| *v > 0.0) && !a.shake.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn loud_busy_second_wins_and_spans_do_not_overlap() {
         let log: String = (0..30)

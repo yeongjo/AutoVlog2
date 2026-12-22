@@ -72,9 +72,7 @@ pub fn analyze(music: &str, key: &str, cache: &Path) -> Result<Beats, String> {
     let script = [dev, std::env::current_exe().map_err(|e| e.to_string())?.parent().unwrap().join("tools/beat_this_cli.py")].into_iter().find(|p| p.exists()).ok_or("beat_this_cli.py 없음")?;
     let mut c = std::process::Command::new(crate::ff::venv_python("AUTOVLOG_BEAT_PYTHON"));
     c.args([script.to_str().unwrap(), music]);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
-    let o = c.output().map_err(|e| format!("python 실행 실패: {e}"))?;
+    let o = crate::ff::output(c)?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| format!("beat_this 실패: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")))?;
     let list = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
     let length = crate::ff::ffprobe_json(&["-show_entries", "format=duration", music]).ok().and_then(|j| j["format"]["duration"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0);

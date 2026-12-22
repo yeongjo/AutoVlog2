@@ -45,10 +45,9 @@ pub fn score(s: &Setup, proxy: &str, cands: &[Candidate], work: &Path) -> Vec<Op
         ffmpeg(&["-y", "-v", "error", "-ss", &format!("{:.2}", (c.start + c.end) / 2.0), "-i", proxy, "-frames:v", "1", "-vf", "scale=-2:512", img.to_str()?]).ok()?;
         let mut cmd = Command::new(&s.cli);
         cmd.args(["-m", s.model.to_str()?, "--mmproj", s.mmproj.to_str()?, "--image", img.to_str()?, "-p", PROMPT, "-n", "8", "--temp", "0", "-st", "-rea", "off", "--simple-io", "-co", "off", "--log-disable"]);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-        let out = cmd.output().ok()?;
+        let out = crate::ff::output(cmd);
         let _ = std::fs::remove_file(&img);
+        let out = out.ok()?;
         parse_score(&answer(&String::from_utf8_lossy(&out.stdout)))
     }).collect()
 }

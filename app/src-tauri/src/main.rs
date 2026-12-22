@@ -47,6 +47,19 @@ fn allow(app: &tauri::AppHandle, folder: &str) -> Result<Vec<String>, String> {
     Ok(folders)
 }
 
+/// Blocking work of a reading the screen can stop with `read_cancel(job)`; Err once it was stopped.
+async fn reading<R: Send + 'static>(job: Option<String>, f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
+    tauri::async_runtime::spawn_blocking(move || ff::with_job(job, f)).await.map_err(|e| e.to_string())?
+}
+
+/// Stops everything running for `job`, its child processes included. `opened` = the project whose opening it was:
+/// a set tied just for that is untied again.
+#[tauri::command]
+fn read_cancel(app: tauri::AppHandle, job: String, opened: Option<String>) -> Result<(), String> {
+    ff::stop(job);
+    match opened { Some(id) => sets::forget_unused(&data_dir(&app)?, &id), None => Ok(()) }
+}
+
 /// The set of these folders (made when there is none), to be opened by its id like a folder.
 #[tauri::command(async)]
 fn set_open(app: tauri::AppHandle, folders: Vec<String>) -> Result<sets::Set, String> {
@@ -76,16 +89,16 @@ fn allow_folder(app: tauri::AppHandle, folder: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn scan(app: tauri::AppHandle, folder: String, include_excluded: Option<bool>, known: Option<Vec<String>>, only: Option<Vec<String>>) -> Result<Vec<media::Media>, String> {
+async fn scan(app: tauri::AppHandle, folder: String, include_excluded: Option<bool>, known: Option<Vec<String>>, only: Option<Vec<String>>, job: Option<String>) -> Result<Vec<media::Media>, String> {
     if folder.trim().is_empty() {
         return Err("폴더를 고르세요".into());
     }
     let folders = allow(&app, &folder)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    reading(job, move || {
         let mut list = photos::material(&folders, &known.unwrap_or_default(), only.as_deref());
         if include_excluded != Some(true) { list.retain(|m| !m.excluded); }
         list
-    }).await.map_err(|e| e.to_string())
+    }).await
 }
 
 /// Every photo and video of the project as it is now, without the (slow) burst choice of `scan`. `known` = the files the
@@ -130,25 +143,33 @@ async fn frames(proxy: String, duration: f64) -> Result<(String, usize), String>
 }
 
 #[tauri::command]
-async fn analyze(app: tauri::AppHandle, path: String, duration: f64, taken_at: String) -> Result<analysis::Analysis, String> {
+async fn analyze(app: tauri::AppHandle, path: String, duration: f64, taken_at: String, job: Option<String>) -> Result<analysis::Analysis, String> {
     let dir = data_dir(&app)?;
+    reading(job, move || analyze_in(&dir, &path, duration, &taken_at)).await?
+}
+
+fn analyze_in(dir: &std::path::Path, path: &str, duration: f64, taken_at: &str) -> Result<analysis::Analysis, String> {
     let cache = dir.join("cache");
-    let key = path.clone();
-    let mut a = tauri::async_runtime::spawn_blocking(move || analysis::analyze(&path, duration, &cache)).await.map_err(|e| e.to_string())??;
+    let key = analysis::cache_key(path);
+    let mut a = analysis::analyze(path, duration, &cache)?;
     // Gemma scene scores (cached per video, keyed by span start); no model/runtime -> desc stays 0 and ranking is unchanged
     if let Some(g) = gemma::find() {
-        let cache = dir.join("cache");
-        let file = cache.join(format!("{}.gemma2.json", analysis::cache_key(&key)));
+        let file = cache.join(format!("{key}.gemma2.json"));
         let cached: Option<Vec<(f64, f64)>> = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok());
-        let cached = cached.filter(|v| a.candidates.iter().all(|c| v.iter().any(|x| x.0 == c.start)));
-        let by_start: Vec<(f64, f64)> = cached.unwrap_or_else(|| {
-            let v: Vec<(f64, f64)> = gemma::score(&g, &a.proxy, &a.candidates, &cache).into_iter().zip(&a.candidates).map(|(x, c)| (c.start, x.unwrap_or(0.0))).collect();
-            let _ = std::fs::write(&file, serde_json::to_string(&v).unwrap());
-            v
-        });
+        let by_start = match cached.filter(|v| a.candidates.iter().all(|c| v.iter().any(|x| x.0 == c.start))) {
+            Some(v) => v,
+            None => {
+                let work = cache.join("tmp").join(&key); // its own: two videos are scored at a time
+                std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+                let v: Vec<(f64, f64)> = gemma::score(&g, &a.proxy, &a.candidates, &work).into_iter().zip(&a.candidates).map(|(x, c)| (c.start, x.unwrap_or(0.0))).collect();
+                ff::go_on()?; // the scores a stop cut off are no zeros to keep
+                let _ = std::fs::write(&file, serde_json::to_string(&v).unwrap());
+                v
+            }
+        };
         a.candidates.iter_mut().for_each(|c| c.desc = by_start.iter().find(|x| x.0 == c.start).map_or(0.0, |x| x.1));
     }
-    rank_in(&dir, &key, &taken_at, &mut a);
+    rank_in(dir, path, taken_at, &mut a);
     Ok(a)
 }
 
@@ -331,9 +352,9 @@ fn taste_reset(app: tauri::AppHandle) -> Result<prefs::Status, String> {
 
 /// Speech segments of a video (from its proxy); Err when SenseVoice is unavailable.
 #[tauri::command]
-async fn transcribe(app: tauri::AppHandle, path: String, proxy: String) -> Result<Vec<speech::Seg>, String> {
+async fn transcribe(app: tauri::AppHandle, path: String, proxy: String, job: Option<String>) -> Result<Vec<speech::Seg>, String> {
     let cache = data_dir(&app)?.join("cache");
-    tauri::async_runtime::spawn_blocking(move || speech::transcribe(&proxy, &analysis::cache_key(&path), &cache)).await.map_err(|e| e.to_string())?
+    reading(job, move || speech::transcribe(&proxy, &analysis::cache_key(&path), &cache)).await?
 }
 
 #[tauri::command]
@@ -438,11 +459,11 @@ fn forget_project(app: tauri::AppHandle, folder: String) -> Result<(), String> {
 
 /// Beats/downbeats of a music file (beat_this sidecar, cached).
 #[tauri::command]
-async fn analyze_beats(app: tauri::AppHandle, music: String) -> Result<beat::Beats, String> {
+async fn analyze_beats(app: tauri::AppHandle, music: String, job: Option<String>) -> Result<beat::Beats, String> {
     // the webview plays the music while the user taps along
     app.asset_protocol_scope().allow_file(&music).map_err(|e| e.to_string())?;
     let cache = data_dir(&app)?.join("cache");
-    tauri::async_runtime::spawn_blocking(move || beat::analyze(&music, &analysis::cache_key(&music), &cache)).await.map_err(|e| e.to_string())?
+    reading(job, move || beat::analyze(&music, &analysis::cache_key(&music), &cache)).await?
 }
 
 #[tauri::command]
@@ -452,9 +473,9 @@ fn taps_to_beats(taps: Vec<f64>, music_len: f64) -> Option<beat::Beats> {
 
 /// Strong sounds of a video, strongest first (empty when the clip has no usable audio).
 #[tauri::command]
-async fn clip_onsets(app: tauri::AppHandle, path: String, proxy: String) -> Result<Vec<f64>, String> {
+async fn clip_onsets(app: tauri::AppHandle, path: String, proxy: String, job: Option<String>) -> Result<Vec<f64>, String> {
     let cache = data_dir(&app)?.join("cache");
-    tauri::async_runtime::spawn_blocking(move || beat::clip_onsets(&proxy, &analysis::cache_key(&path), &cache)).await.map_err(|e| e.to_string())?
+    reading(job, move || beat::clip_onsets(&proxy, &analysis::cache_key(&path), &cache)).await?
 }
 
 #[tauri::command]
@@ -522,15 +543,15 @@ fn sync_days(days: &[String], mut one: impl FnMut(&str) -> Result<serde_json::Va
 
 static CULL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Every shot of a day folder scored, grouped and with the person's stars; emits `cull-progress` (done, total).
+/// Every shot of a day folder scored, grouped and with the person's stars; emits `cull-progress` (done, total, job).
 #[tauri::command]
-async fn cull_scan(app: tauri::AppHandle, folder: String) -> Result<cull::Scan, String> {
+async fn cull_scan(app: tauri::AppHandle, folder: String, job: Option<String>) -> Result<cull::Scan, String> {
     let folders = allow(&app, &folder)?;
     let data = data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    reading(job.clone(), move || {
         let _g = CULL_LOCK.lock().map_err(|e| e.to_string())?;
-        cull::scan(&folders, &data, |i, n| { let _ = app.emit("cull-progress", (i, n)); })
-    }).await.map_err(|e| e.to_string())?
+        cull::scan(&folders, &data, |i, n| { let _ = app.emit("cull-progress", (i, n, &job)); })
+    }).await?
 }
 
 /// A person's stars (0 = none) or rejection for one shot, written into its RapidRAW/XMP sidecars and the photo taste.
@@ -584,7 +605,7 @@ async fn cull_export(app: tauri::AppHandle, folder: String) -> Result<cull::Repo
         let scan = cull::scan(&folders, &data, |_, _| {})?;
         let d = cull::Dirs::new(&data, "");
         let mut ledger = cull::Ledger::load(&d.ledger);
-        let r = cull::export_all(&folders, &scan.photos, &mut ledger, &rapidraw::export, |i, n| { let _ = app.emit("cull-progress", (i, n)); });
+        let r = cull::export_all(&folders, &scan.photos, &mut ledger, &rapidraw::export, |i, n| { let _ = app.emit("cull-progress", (i, n, None::<String>)); });
         ledger.save(&d.ledger)?;
         Ok::<_, String>(r)
     }).await.map_err(|e| e.to_string())??;
@@ -635,7 +656,7 @@ fn sync_cancel() {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![set_open, set_update, project_info, outside, scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, shoot_days, shoot_thumb, forget_project, cull_scan, cull_rate, cull_marks, cull_open, cull_export])
+        .invoke_handler(tauri::generate_handler![set_open, set_update, project_info, outside, read_cancel, scan, folder_media, missing_files, silences, version_list, version_add, allow_folder, strip, frames, analyze, render, taste_answer, taste_status, taste_evaluate, taste_approve, taste_rollback, taste_reset, transcribe, protect, export_edit, import_edit, ai_engines, ai_edit, ai_cancel, analyze_beats, taps_to_beats, clip_onsets, beat_snap, sync, sync_cancel, render_cancel, render_list, render_remove, open_out, batch_session, save_session, load_session, recent_projects, shoot_days, shoot_thumb, forget_project, cull_scan, cull_rate, cull_marks, cull_open, cull_export])
         .run(tauri::generate_context!())
         .expect("AutoVlog 실행 실패");
 }

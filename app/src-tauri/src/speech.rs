@@ -52,21 +52,24 @@ pub fn parse_srt(srt: &str) -> Vec<Seg> {
 /// Err when python, sherpa-onnx or the model files are missing.
 pub fn transcribe(src_proxy: &str, key: &str, cache: &Path) -> Result<Vec<Seg>, String> {
     let json = cache.join(format!("{key}.sensevoice.speech.json"));
+    let _claim = crate::ff::claim(key)?;
     if let Some(v) = std::fs::read_to_string(&json).ok().and_then(|s| serde_json::from_str(&s).ok()) {
         return Ok(v);
     }
     let script = script().ok_or("sensevoice_cli.py 없음")?;
     let model = crate::ff::tools_dir().map(|d| d.join("sensevoice")).filter(|d| d.join("model.int8.onnx").exists()).ok_or("SenseVoice 모델 없음 (%LOCALAPPDATA%\\AutoVlog\\sensevoice)")?;
     let wav = cache.join(format!("{key}.wav"));
-    ffmpeg(&["-y", "-v", "error", "-i", src_proxy, "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav.to_str().unwrap()])?;
     let srt = cache.join(format!("{key}.srt"));
+    // both are gone afterwards, also when stopped half way: a leftover srt would pass for the next run's result
+    let clean_up = || { let _ = (std::fs::remove_file(&wav), std::fs::remove_file(&srt)); };
+    clean_up();
+    ffmpeg(&["-y", "-v", "error", "-i", src_proxy, "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav.to_str().unwrap()]).inspect_err(|_| clean_up())?;
     let mut c = std::process::Command::new(crate::ff::venv_python("AUTOVLOG_SPEECH_PYTHON"));
     c.args([script.to_str().unwrap(), wav.to_str().unwrap(), srt.to_str().unwrap(), model.to_str().unwrap()]);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
-    let o = c.output().map_err(|e| format!("python 실행 실패: {e}"))?;
-    let text = std::fs::read_to_string(&srt).map_err(|_| format!("자막 생성 실패: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")))?;
-    let _ = (std::fs::remove_file(&wav), std::fs::remove_file(&srt));
+    let o = crate::ff::output(c).inspect_err(|_| clean_up())?;
+    let text = std::fs::read_to_string(&srt);
+    clean_up();
+    let text = text.map_err(|_| format!("자막 생성 실패: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")))?;
     let segs = parse_srt(&text);
     let _ = std::fs::write(&json, serde_json::to_string(&segs).unwrap());
     Ok(segs)

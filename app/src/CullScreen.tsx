@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ThemeButton } from './theme';
-import { Icon, CLOSE } from './ui';
+import { Icon, CLOSE, PREV } from './ui';
 import { action, marked, nextGroup, order, stars, toOpen, type Mark, type Photo, type Scan, type Sort } from './cull';
+import { reading, type Reading } from './reading';
 import './cull.css';
 
 const STAR = 'M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z';
@@ -48,16 +49,24 @@ export function CullScreen({ folder, name: title, onHome, onEdit }: { folder: st
   const cur = list[ord[at]];
   const group = cur ? list.filter((p) => p.group === cur.group) : [];
 
+  const job = useRef<Reading | null>(null); // the scoring under way
+  const open = useRef(true);
+  const stop = () => { void job.current?.stop().catch(() => {}); job.current = null; };
   async function load() {
+    if (!open.current) return;
+    stop();
+    const r = job.current = reading();
     setError(''); setProg([0, 0]);
-    try { setScan(await invoke<Scan>('cull_scan', { folder })); setVer((v) => v + 1); setAt(0); }
+    try { setScan(await r.call<Scan>('cull_scan', { folder })); setVer((v) => v + 1); setAt(0); }
     catch (e) { setError(String(e)); }
-    setProg(null);
+    job.current = null; setProg(null);
   }
   useEffect(() => {
-    const off = listen<[number, number]>('cull-progress', (e) => setProg(e.payload));
+    open.current = true;
+    // [done, total, job]: an export has no job
+    const off = listen<[number, number, string | null]>('cull-progress', (e) => { if (e.payload[2] === (job.current?.id ?? null)) setProg([e.payload[0], e.payload[1]]); });
     void load();
-    return () => { off.then((f) => f()); };
+    return () => { open.current = false; stop(); off.then((f) => f()); };
   }, [folder]); // eslint-disable-line
 
   // stars changed in RapidRAW come back by themselves: on returning to the window and every few seconds
@@ -105,7 +114,9 @@ export function CullScreen({ folder, name: title, onHome, onEdit }: { folder: st
   }
 
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  const scanning = !!prog && !busy;
   keyRef.current = (e) => {
+    if (e.key === 'Escape' && scanning) { onHome(); return; }
     if (!cur || busy || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest('input, select, textarea')) return;
     const a = action(e.key);
     if (!a) return;
@@ -128,7 +139,8 @@ export function CullScreen({ folder, name: title, onHome, onEdit }: { folder: st
 
   return <div className="app cull">
     <header>
-      <button className="icon" title="처음 화면" onClick={onHome}><Icon d={HOME} /></button>
+      {scanning ? <button className="txt back" title="멈추고 처음 화면으로 (Esc)" onClick={onHome}><Icon d={PREV} />뒤로</button>
+        : <button className="icon" title="처음 화면" onClick={onHome}><Icon d={HOME} /></button>}
       <b className="day" title={title}>{title}</b>
       {scan && <span className="counts">
         <span title="5점 (채택)"><svg viewBox="0 0 24 24"><path d={STAR} /></svg>{five}</span>

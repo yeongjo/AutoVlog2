@@ -299,7 +299,16 @@ fn analyze_all(shots: Vec<Vec<PathBuf>>, d: &Dirs, keep: bool, found: &mut Vec<(
     std::fs::create_dir_all(d.cache.parent().unwrap()).map_err(|e| e.to_string())?;
     let mut cache: Cache = std::fs::read_to_string(&d.cache).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let mut fresh: Cache = if keep { cache.clone() } else { BTreeMap::new() };
+    // written half way, it keeps what is not looked at yet, so a stopped scan forgets nothing
+    let so_far = |fresh: &Cache, cache: &Cache| {
+        let all: BTreeMap<_, _> = cache.iter().chain(fresh).collect();
+        let _ = crate::session::write(&d.cache, &serde_json::to_string(&all).unwrap_or_default());
+    };
     for (i, files) in shots.into_iter().enumerate() {
+        if let Err(e) = crate::ff::go_on() {
+            so_far(&fresh, &cache);
+            return Err(e);
+        }
         progress(i);
         let key = crate::analysis::cache_key(&files[0].to_string_lossy());
         let f = match cache.remove(&key) {
@@ -310,7 +319,7 @@ fn analyze_all(shots: Vec<Vec<PathBuf>>, d: &Dirs, keep: bool, found: &mut Vec<(
             fresh.insert(key, f.clone());
             found.push((files, f));
         }
-        if i % 20 == 19 { let _ = crate::session::write(&d.cache, &serde_json::to_string(&fresh).unwrap_or_default()); }
+        if i % 20 == 19 { so_far(&fresh, &cache); }
     }
     crate::session::write(&d.cache, &serde_json::to_string(&fresh).map_err(|e| e.to_string())?)
 }
@@ -537,6 +546,25 @@ mod tests {
         assert_eq!(auto(&q(300.0, 0.95, 0.1, "0"), Some(6.0), None, 300.0), (1, vec!["너무 밝음"]));
         assert_eq!(auto(&ok, Some(4.0), Some(4.6), 300.0).0, 5, "learned taste wins over the aesthetic score");
         assert_eq!(auto(&ok, None, None, 300.0).0, 4);
+    }
+
+    /// Stopped at the second of three shots: the scan ends there, and what earlier scans found out is still cached.
+    #[test]
+    fn a_stopped_scan_keeps_the_scores_it_had() {
+        let d = std::env::temp_dir().join("autovlog_cull_stop");
+        let _ = std::fs::remove_dir_all(&d);
+        let (day, data) = (d.join("cam/260517"), d.join("data"));
+        std::fs::create_dir_all(&day).unwrap();
+        for n in 0..3 { crate::ff::ffmpeg(&["-y", "-v", "error", "-f", "lavfi", "-i", &format!("gradients=s=320x200:seed={}:n=4", n + 1), "-frames:v", "1", day.join(format!("DSC{n}.JPG")).to_str().unwrap()]).unwrap(); }
+        let folders = [day.to_string_lossy().to_string()];
+        assert_eq!(scan(&folders, &data, |_, _| {}).unwrap().photos.len(), 3);
+        let cached = || serde_json::from_str::<Cache>(&std::fs::read_to_string(Dirs::new(&data, &folders[0]).cache).unwrap()).unwrap().len();
+        assert_eq!(cached(), 3);
+        let mut seen = vec![];
+        let r = crate::ff::with_job(Some("cull".into()), || scan(&folders, &data, |i, _| { seen.push(i); if i == 1 { crate::ff::stop("cull".into()); } }).is_err());
+        assert_eq!((r.unwrap_err().as_str(), seen), (crate::ff::STOPPED, vec![0, 1]));
+        assert_eq!(cached(), 3);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

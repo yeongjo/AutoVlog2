@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { enqueue, runBatch, type Job } from './batch';
 import { renderStatus, type RenderStep } from './preview';
+import { reading, type Reading } from './reading';
 import './batch.css';
 
 export function Batch({ engines, names, initial, recent, progress, reset, close }: {
@@ -20,6 +21,7 @@ export function Batch({ engines, names, initial, recent, progress, reset, close 
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const controller = useRef<AbortController | null>(null);
+  const job = useRef<Reading | null>(null);
   const count = (stage: Job['stage']) => jobs.filter(j => j.stage === stage).length;
   const label = (f: string) => f.startsWith('set:') ? names[f] ?? '묶음' : f;
   const done = count('완료'), failed = count('실패'), waiting = count('대기') + count('취소');
@@ -33,11 +35,13 @@ export function Batch({ engines, names, initial, recent, progress, reset, close 
   async function start(retry: boolean) {
     if (controller.current) return;
     const ctrl = controller.current = new AbortController();
+    // every command carries the job's id, so a cancel ends a folder being read or analyzed at once
+    const { id } = job.current = reading();
     setRunning(true);
     setError('');
     const rows = jobs.map((j): Job => (retry ? j.stage === '실패' : j.stage === '취소') ? { folder: j.folder, stage: '대기' } : j);
     try {
-      await runBatch(rows, engine, ctrl.signal, invoke, next => {
+      await runBatch(rows, engine, ctrl.signal, ((cmd, args) => invoke(cmd, { ...args, job: id })) as typeof invoke, next => {
         if (!next.some(j => j.stage === '4K 렌더')) reset();
         setJobs(next);
       });
@@ -51,6 +55,7 @@ export function Batch({ engines, names, initial, recent, progress, reset, close 
   function cancel() {
     setStopping(true);
     controller.current?.abort();
+    job.current?.stop().catch(e => setError(String(e)));
     const command = count('4K 렌더') ? 'render_cancel' : count('AI 편집') ? 'ai_cancel' : '';
     if (command) invoke(command).catch(e => setError(String(e)));
   }

@@ -90,6 +90,13 @@ progress { width: 160px; }
 .aibar.run b { font-variant-numeric: tabular-nums; min-width: 40px; }
 .aibar .step { flex: 1; min-width: 0; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--acc); border-radius: 50%; animation: spin .8s linear infinite; }
+/* a folder being read, before its first cuts are there; a saved edit opens too fast for it to show */
+.back { display: flex; align-items: center; gap: 4px; height: 34px; }
+.back svg { width: 16px; height: 16px; }
+.reading { flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--sub); animation: late .15s .2s both; }
+.reading b { color: var(--ink); font-size: 18px; }
+.reading .spin { width: 32px; height: 32px; border-width: 3px; }
+@keyframes late { from { opacity: 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 .reason { margin: 0; color: var(--sub); font-size: 13px; text-align: center; }
 .caption { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); text-align: center; }

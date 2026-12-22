@@ -230,6 +230,11 @@ pub fn forget(dir: &Path, id: &str) -> Result<(), String> {
     save(dir, &sets)
 }
 
+/// Unties a set that was opened but never got an edit (its first reading was stopped).
+pub fn forget_unused(dir: &Path, id: &str) -> Result<(), String> {
+    if is_set(id) && session::load(dir, Some(id)).is_none() { forget(dir, id) } else { Ok(()) }
+}
+
 /// The folder of `folders` this file is in (its export folders count), the deepest one when they are nested.
 pub fn home<'a>(folders: &'a [String], path: &str) -> Option<&'a String> {
     let p = norm(path);
@@ -280,7 +285,12 @@ mod tests {
         assert_eq!(folders(&d, &s.id).unwrap().len(), 2);
         assert!(update(&d, &s.id, "x", vec![]).is_err());
         assert_eq!(folders(&d, "C:/cam/260724").unwrap(), ["C:/cam/260724"], "a folder stands for itself");
-        forget(&d, &s.id).unwrap();
+        // a first reading that is stopped unties the set again, but never one with an edit
+        session::store(&d, &s.id, &json!({ "folder": s.id, "cuts": [{ "path": "x" }] }).to_string()).unwrap();
+        forget_unused(&d, &s.id).unwrap();
+        assert!(folders(&d, &s.id).is_ok() && session::load(&d, Some(&s.id)).is_some());
+        session::forget(&d, &s.id).unwrap();
+        forget_unused(&d, &s.id).unwrap();
         assert!(folders(&d, &s.id).is_err());
         // an unreadable list is never overwritten
         std::fs::write(d.join("sets.json"), "{broken").unwrap();

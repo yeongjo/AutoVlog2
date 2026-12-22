@@ -422,5 +422,16 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - 화면: `docs/screens/cull-portrait-before.png`(고치기 전), `cull-portrait-light.png`, `cull-portrait-dark-small.png`, `cull-portrait-compare.png`, `cull-portrait-compare-many.png`.
 - 한계: 숨은 Edge와 만든 사진으로 확인했고 실제 앱 창으로는 보지 않았다. JPG 없이 RAW만 있는 사진은 내장 미리보기에 RAW의 회전 정보를 옮기지 않으므로 세로 사진이 누워 보일 수 있다(코드로만 확인).
 
+## 폴더를 읽는 중에 뒤로 가기 (2026-12-22)
+- 원인: 읽기·분석이 도는 동안 헤더의 처음 화면 버튼이 꺼져 있었고, 화면에도 Rust 쪽에도 읽기를 멈추는 길이 없었다. 분석 중 자동 저장이 돌아서 잘못 연 폴더가 바로 "편집 중"이 되기도 했다.
+- **화면**: 폴더를 여는 동안 헤더 맨 앞이 `뒤로`(Esc도 됨)로 바뀐다. 첫 컷이 나오기 전에는 가운데에 폴더 이름과 도는 표시가 나온다. 누르면 바로 시작 화면으로 간다. 분석 중에 컷을 고쳤을 때만 먼저 묻는다. 사진 고르기의 점수 매기는 중도 같다. 열린 편집 안에서 읽는 일(묶음에 폴더 추가, 원본 보관함·이전 편집의 영상 분석, BGM 박자 분석)은 위쪽 막대의 `취소`로 멈추고 편집은 그대로다. 폴더 추가를 취소하면 묶음의 폴더 목록도 되돌린다. 일괄 편집의 `전체 취소`는 분석 중인 영상도 바로 멈춘다(전엔 그 영상이 끝나야 멈췄다).
+- **작업 번호**(`reading.ts`, `ff.rs`): 읽기 한 번이 번호를 갖고 그 명령(`scan`·`analyze`·`transcribe`·`clip_onsets`·`analyze_beats`·`cull_scan`)에 `job`으로 붙는다. `read_cancel(job)`은 그 번호로 도는 자식 프로세스를 끄고 이후 명령은 시작하지 않는다. 화면에서 멈춘 읽기의 응답은 끝나지 않는 약속이 되어, 늦은 결과·오류가 다음 화면에 닿지 않는다. 진행률(`cull-progress`)에도 번호가 있다.
+- **프로세스 끄기**: Windows 작업 개체(`Tree`)로 자식의 자식까지 한 번에 끈다. 처음엔 `taskkill /T`를 썼는데 바쁜 PC에서 ffmpeg가 12.1초 뒤에야 사라졌다. 바꾼 뒤 같은 검사에서 0.85초(프록시 만드는 중), 0.09초(분석 중), 0.32초(cmd가 띄운 ping까지). 렌더·AI 취소도 같은 방식이다(업로드 취소는 그대로 `taskkill`).
+- **캐시**: 끝난 프록시·분석은 남아 다음에 쓴다. 멈춘 분석·장면 점수를 "0점"으로 저장하지 않고, 반쯤 쓴 `.part.mp4`·`.wav`·`.srt`는 지운다. 같은 영상을 바로 다시 열면 앞 작업이 사라질 때까지 기다린다(`claim`). 사진 점수는 멈춰도 전에 매긴 것을 잃지 않는다.
+- **세션**: 폴더를 다 읽은 뒤부터 자동 저장한다. 그래서 처음 여는 폴더를 멈추면 흔적이 없고, `처음부터 다시 분석`을 멈추면 이전 편집이 그대로다. 묶자마자 멈춘 묶음은 풀린다(편집이 있는 묶음과 같은 날 묶음은 그대로).
+- 검사(깨지면 실패): `stop-reading.browser.mjs`(모든 길의 뒤로·Esc, 늦은 결과·오류·진행률, 세션 보존, 묶음 되돌리기, 일괄 편집), `stopping_a_job_kills_its_processes_and_starts_no_more`, `a_stopped_analysis_leaves_no_false_cache`, `a_stopped_scan_keeps_the_scores_it_had`, `a_set_is_kept_renamed_and_changes_folders`(풀기).
+- 화면: `docs/screens/reading-light.png`, `reading-dark.png`, `analyzing-light.png`, `analyzing-dark.png`.
+- 한계: 숨은 Edge와 만든 영상으로 확인했고 실제 앱 창으로는 보지 않았다. 앱 안에서 도는 사진 한 장의 점수 계산은 그 장이 끝나야 멈춘다. 분석이 끝나기 전에 앱을 끄면 그사이 고친 컷은 저장되지 않는다(분석 캐시는 남는다). 분석 중 보이는 타임라인 띠 그림을 만드는 짧은 ffmpeg는 멈추지 않고 끝까지 돈다.
+
 ## 다음 할 일
 귀로 듣는 박자 확인(지연 상수 조정), apad 원인, 구독 AI 자막 교정 품질과 고른 구간을 실제 렌더로 보고 길이 규칙 조정.

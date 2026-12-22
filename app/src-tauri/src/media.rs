@@ -47,7 +47,7 @@ fn video_info(p: &Path) -> (NaiveDateTime, f64) {
 /// Every file under `folder` (any depth) except the export folder and Sony's video thumbnails (`THMBNL`).
 pub fn files(folder: &Path) -> Vec<PathBuf> {
     let skip = |e: &walkdir::DirEntry| e.depth() > 0 && e.file_type().is_dir() && matches!(e.file_name().to_string_lossy().to_lowercase().as_str(), "export" | "thmbnl");
-    WalkDir::new(folder).into_iter().filter_entry(|e| !skip(e)).flatten().filter(|e| e.file_type().is_file()).map(|e| e.into_path()).collect()
+    WalkDir::new(folder).into_iter().filter_entry(|e| !skip(e)).take_while(|_| !crate::ff::stopped()).flatten().filter(|e| e.file_type().is_file()).map(|e| e.into_path()).collect()
 }
 
 fn ext(p: &Path) -> String {
@@ -117,10 +117,12 @@ pub fn parts(folders: &[String], known: &[String]) -> Vec<(Vec<Media>, bool)> {
             .filter(|p| exports.len() < 2 || seen.insert(stamp(p))).collect();
         let mut v: Vec<(NaiveDateTime, Media)> = vec![];
         for p in (if exports.is_empty() { &all } else { &picked }).iter().filter(|p| ["jpg", "jpeg", "png"].contains(&ext(p).as_str())) {
+            if crate::ff::stopped() { break; }
             let t = photo_time(p);
             v.push((t, mk("photo", p, t, 2.0)));
         }
         for p in all.iter().filter(|p| is_video(p)) {
+            if crate::ff::stopped() { break; }
             let (t, d) = video_info(p);
             v.push((t, mk("video", p, t, d)));
         }
