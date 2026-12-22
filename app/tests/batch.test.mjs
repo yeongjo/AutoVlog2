@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { enqueue, runBatch } from '../src/batch.ts';
+import { enqueue, refill, runBatch } from '../src/batch.ts';
 
 test('serial renders, manual edits stay intact, only the failed render retries', async () => {
   let rows = enqueue([], ['D:/A', 'd:/a/', 'B', 'C']);
@@ -67,4 +67,24 @@ test('cancel an active render without losing previous results or starting anothe
   assert.deepEqual(calls, ['a', 'b']);
   assert.deepEqual(rows.map(j => j.stage), ['완료', '취소', '취소']);
   assert.equal(rows[0].out, 'a.mp4');
+});
+
+test('a half-read saved edit is read on before its render, and a drag begun before that does not undo it', async () => {
+  const cut = (id, path, more) => ({ id, path, kind: 'video', duration: 9, start: 0, end: 2.5, ...more });
+  const cuts = [cut('1', 'a', { analysis: {}, onsets: [], start: 5, end: 7 }), cut('2', 'b'), cut('3', 'b', { end: 2 }), cut('4', 'b', { pinned: true })];
+  const read = [];
+  let sent;
+  const mock = async (cmd, a) => {
+    if (cmd === 'batch_session') { assert.ok(!a.json); return JSON.stringify({ folder: 'D', cuts, todo: ['b'] }); }
+    if (cmd === 'analyze') { read.push(a.path); return { proxy: 'p', candidates: [{ start: 3, end: 5 }] }; }
+    if (cmd === 'transcribe' || cmd === 'clip_onsets') return [];
+    if (cmd === 'protect') return [a.start, a.end + 1];
+    sent = a.cuts;
+    return { decode_ok: true, out: 'x' };
+  };
+  await runBatch(enqueue([], ['D']), '', new AbortController().signal, mock, () => {});
+  assert.deepEqual([read, sent.map((c) => [c.start, c.dur])], [['b'], [[5, 2], [3, 3], [0, 2], [0, 2.5]]]);
+  const now = [cut('2', 'b', { analysis: {}, speech: [], onsets: [] })];
+  assert.ok(refill([cut('2', 'b', { end: 1 })], now)[0].onsets);
+  assert.equal(refill(now, now), now);
 });

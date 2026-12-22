@@ -1,11 +1,12 @@
 import { Batch } from './BatchPanel';
-import { PHOTO_SECS, VIDEO_SECS, sources, timelineOf, fromClips, shakeOf, renderCuts } from './batch';
+import { PHOTO_SECS, VIDEO_SECS, sources, timelineOf, fromClips, shakeOf, renderCuts, readVideo, refill } from './batch';
 import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { open, ask } from '@tauri-apps/plugin-dialog';
+import { open, ask, message } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { musicStart, dropAt, renderStatus, uploadStatus, type RenderStep, type UploadStep } from './preview';
 
@@ -213,19 +214,35 @@ function App() {
   async function stopReading() {
     const r = job.current;
     if (!r) return;
-    if (r.opening && past.current.length && !(await ask('분석을 멈추고 나가면 지금 고친 컷은 저장되지 않아요.', { title: '뒤로', kind: 'warning' }))) return;
-    if (job.current !== r) return; // finished while asking
+    let undo = r.undo, failed = '';
+    if (r.opening && edited) {
+      const buttons = { yes: '저장하고 나가기', no: '버리기', cancel: '계속 편집' };
+      const say = await message('지금까지 고친 컷을 저장할까요? 저장하면 다음에 열 때 남은 영상을 이어서 분석해요. 버리면 열기 전 편집으로 돌아가요.', { title: '뒤로', kind: 'warning', buttons });
+      if (say !== buttons.yes && say !== buttons.no) return;
+      // also when discarding: no save is left waiting that would come after the old edit is put back
+      try { await autosave.flush(); } catch (e) { if (say === buttons.yes) { setError(`저장 실패: ${e}`); return; } }
+      if (say === buttons.no) {
+        const { json } = before.current, f = folderRef.current;
+        setCuts([]);
+        undo = () => json ? invoke('save_session', { json }) : invoke('forget_project', { folder: f });
+      }
+    }
+    // the reading may have finished while asking; the answer still counts
     job.current = null;
-    // the edit saved before stays on disk: nothing of a reading is saved until it is done
-    try { await r.stop(r.opening ? folderRef.current : undefined); await r.undo?.(); } catch (e) { setError(String(e)); }
+    try { await r.stop(r.opening ? folderRef.current : undefined); await undo?.(); } catch (e) { failed = String(e); setError(failed); }
     if (job.current) return;
     setReadingNow(''); setBusy(''); setAdding('');
     if (!r.opening) return;
-    setError(''); setFolder(''); setCuts([]); setExcluded([]); setSel(0); setNote(null); setPanel(null); setMenu(null); setBgmRaw(''); setBgmStart(0); setBgmEnd(null); setBeats(null);
+    setError(failed); setFolder(''); setCuts([]); setExcluded([]); setTodo([]); setSel(0); setNote(null); setPanel(null); setMenu(null); setBgmRaw(''); setBgmStart(0); setBgmEnd(null); setBeats(null);
     past.current = []; future.current = [];
     setHome(true);
   }
   const [excluded, setExcluded] = useState<Cut[]>([]);
+  // videos of the open edit not read to the end yet (paths); saved with it, so opening it again goes on with them
+  const [todo, setTodo] = useState<string[]>([]);
+  // while a folder is being read, only an edit of the user's starts the saving; `before` = what was saved when it was opened
+  const [edited, setEdited] = useState(false);
+  const before = useRef<{ json: string | null; fresh: boolean }>({ json: null, fresh: false });
   const [plans, setPlans] = useState<Cut[][] | null>(null);
   const feedback = useRef(new WeakMap<Cut[], Record<string, Signal>>());
   const [cuts, setCuts] = useState<Cut[]>([]);
@@ -366,6 +383,8 @@ function App() {
   const [menu, setMenu] = useState<{ x: number; y: number; kind: 'cut' | 'load' | 'out' | 'more' | 'project'; i?: number; folder?: string } | null>(null);
   const menuAt = (e: React.MouseEvent, kind: 'load' | 'out' | 'more') => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMenu(menu?.kind === kind ? null : { x: r.left, y: r.bottom + 4, kind }); };
   const edit = (next: Cut[], key = '', manual = false) => {
+    next = refill(next, cutsRef.current);
+    setEdited(true);
     if (manual || key) feedback.current.set(next, changes(feedback.current.get(cutsRef.current) ?? {}, cutsRef.current, next));
     else if (feedback.current.has(cutsRef.current)) {
       const retained = new Set(next);
@@ -536,34 +555,36 @@ function App() {
     try { await autosave.flush(); } catch (e) { setError(`저장 실패: ${e}`); return; } // the last second's edit, before another folder replaces it
     const r = begin('open'), { call } = r;
     setError(''); setReport(null); setPosted(null); setHome(false); setPicked([]); setPanel(null); setNote(null);
-    setFolder(f); setExcluded([]); setCuts([]); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
+    setFolder(f); setExcluded([]); setCuts([]); setTodo([]); setEdited(false); setSel(0); past.current = []; future.current = []; setBusy('읽는 중');
     try {
-      const j = fresh ? null : await call<string | null>('load_session', { folder: f }).catch(() => null);
-      if (j) { await resume(j, r); r.end(); return; }
-      const media = await call<Media[]>('scan', { folder: f, includeExcluded: true });
-      const { missing } = await call<Info>('project_info', { folder: f });
-      if (missing.length) setError(`없는 폴더는 빼고 열었어요: ${missing.map(name).join(', ')}`);
-      setExcluded(media.filter(m => m.excluded).map(m => ({ ...m, start: 0, end: PHOTO_SECS })));
-      const list: Cut[] = media.filter(m => !m.excluded).map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(VIDEO_SECS, m.duration) }));
-      setCuts(list);
-      const vids = list.filter((c) => c.kind === 'video');
+      const j = await call<string | null>('load_session', { folder: f });
+      before.current = { json: j, fresh };
+      let vids: Cut[];
+      if (j && !fresh) vids = await resume(j, r);
+      else {
+        const media = await call<Media[]>('scan', { folder: f, includeExcluded: true });
+        const { missing } = await call<Info>('project_info', { folder: f });
+        if (missing.length) setError(`없는 폴더는 빼고 열었어요: ${missing.map(name).join(', ')}`);
+        setExcluded(media.filter(m => m.excluded).map(m => ({ ...m, start: 0, end: PHOTO_SECS })));
+        const list: Cut[] = media.filter(m => !m.excluded).map((m) => ({ ...m, start: 0, end: m.kind === 'photo' ? PHOTO_SECS : Math.min(VIDEO_SECS, m.duration) }));
+        vids = list.filter((c) => c.kind === 'video');
+        setCuts(list); setTodo(vids.map((c) => c.path));
+      }
       let done = 0;
-      setBusy(`분석 0/${vids.length}`);
+      if (vids.length) setBusy(`분석 0/${vids.length}`);
       // two at a time: ffmpeg already uses several cores per job
       const queue = [...vids];
       await Promise.all([0, 1].map(async () => {
         for (let c = queue.shift(); c; c = queue.shift()) {
-          const id = c.id;
+          const path = c.path;
+          // on screen at once, so no edit is made from a list without it
           try {
-            const analysis = await call<Analysis>('analyze', { path: c.path, duration: c.duration, takenAt: c.taken_at });
-            const best = analysis.candidates[0];
-            setCuts((all) => all.map((x) => x.id === id ? { ...x, analysis, ...(best && !x.pinned ? { start: best.start, end: best.end } : {}) } : x));
-            // speech keeps the first pick from starting/ending mid-sentence; no SenseVoice -> no speech info, cut stays
-            const speech = await call<Seg[]>('transcribe', { path: c.path, proxy: analysis.proxy }).catch(() => [] as Seg[]);
-            const [s, e] = best ? await call<[number, number]>('protect', { start: best.start, end: best.end, segs: speech, duration: c.duration }) : [0, 0];
-            const onsets = await call<number[]>('clip_onsets', { path: c.path, proxy: analysis.proxy }).catch(() => [] as number[]);
-            setCuts((all) => all.map((x) => x.id === id ? { ...x, speech, onsets, ...(best && !x.pinned && x.start === best.start && x.end === best.end ? { start: s, end: e } : {}) } : x));
-          } catch (e) { setError(`${name(c.path)}: ${e}`); }
+            await readVideo(c, call, (change, last) => {
+              const to = (l: Cut[]) => { const n = change(l), signals = feedback.current.get(l); if (signals) feedback.current.set(n, signals); return n; };
+              past.current = past.current.map(to); future.current = future.current.map(to);
+              flushSync(() => { setCuts(to); setExcluded(change); if (last) setTodo((t) => t.filter((p) => p !== path)); });
+            });
+          } catch (e) { setError(`${name(path)}: ${e}`); }
           setBusy(`분석 ${++done}/${vids.length}`);
         }
       }));
@@ -785,9 +806,15 @@ function App() {
   }, [paths]);
   const away = lost(cuts, bgm, gone);
 
-  // session: autosaved while there are cuts; opening its folder brings it back. Not while the folder is being read: a reading
-  // that is stopped leaves the edit saved before, or none
-  const autosave = useAutosave(cuts.length > 0 && readingNow !== 'open', () => JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded }), [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded, readingNow !== 'open']);
+  // session: autosaved while there are cuts; opening its folder brings it back. While the folder is being read only once
+  // the user changed something: a folder opened by mistake leaves no edit
+  const saving = readingNow !== 'open' || edited;
+  const autosave = useAutosave(cuts.length > 0 && saving, () => JSON.stringify({ folder, bgm, bgmStart, bgmEnd, subs, stab, cuts, excluded, ...(todo.length ? { todo } : {}) }), [cuts, folder, bgm, bgmStart, bgmEnd, subs, stab, excluded, todo, saving]);
+  // read from scratch, the first change writes over the edit before: that one stays among the versions
+  useEffect(() => {
+    const { json, fresh } = before.current;
+    if (edited && fresh && json && readingNow === 'open') invoke('version_add', { version: { folder, at: Date.now(), kind: '다시 분석', cuts: slim(JSON.parse(json).cuts) } }).catch((e) => setError(`이전 편집 저장 실패: ${e}`));
+  }, [edited]);
   // start screen: shown at launch and from the header's home button; a folder dropped on the window opens it
   const [batch, setBatch] = useState<string[] | null>(null); // null = not open; the folders it starts with
   const [cull, setCull] = useState<{ folder: string; name: string; edit: string } | null>(null); // whose photos are being picked, and what to edit after
@@ -812,15 +839,18 @@ function App() {
     if (p.missing) { setError(`원본 폴더가 없습니다: ${p.folders.join(', ')}`); return; }
     await load(p.folder);
   }
-  async function resume(j: string, r: Reading) {
+  // gives back the videos still to be read
+  async function resume(j: string, r: Reading): Promise<Cut[]> {
     const d = JSON.parse(j);
     // sessions saved before the single folder kept photos/videos apart; the video (cam) folder is the day's folder
     const f = d.folder ?? d.videos ?? d.photos ?? '';
     if (f) await r.call('allow_folder', { folder: f });
     setFolder(f); setSubs(d.subs ?? true); setStab(d.stab ?? false);
     setExcluded(d.excluded ?? []);
-    setCuts(d.cuts); setSel(0); setPanel({ kind: 'gone' }); // shows only when something is gone
+    const known: Cut[] = [...d.cuts, ...(d.excluded ?? [])], left = ((d.todo ?? []) as string[]).flatMap((p) => known.find((c) => c.path === p) ?? []);
+    setCuts(d.cuts); setTodo(left.map((c) => c.path)); setSel(0); setPanel({ kind: 'gone' }); // shows only when something is gone
     await setBgm(d.bgm ?? '', d.bgmStart ?? 0, d.bgmEnd ?? null, r);
+    return left;
   }
 
   if (import.meta.env.DEV) (window as any).__av = { invoke, load, setCull, setHome, setStab, setFolder, setEngine, setModel, setRequest, setLength, applyPlan, render, setBgm, setSel, plan: () => cutsRef.current, beats: () => beats, report: () => report, error: () => error };
@@ -990,8 +1020,8 @@ function App() {
           const f = await open({ filters: [{ name: '음악', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
           if (typeof f === 'string') { await setBgm(f); setChoosingStart(true); }
         }}><Icon d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></button>
-        <label className="check" title="흔들린 컷만 보정합니다 (자이로가 있으면 Gyroflow, 없으면 vidstab)"><input type="checkbox" checked={stab} onChange={(e) => setStab(e.target.checked)} />손떨림</label>
-        <label className="check"><input type="checkbox" checked={subs} onChange={(e) => setSubs(e.target.checked)} />자막</label>
+        <label className="check" title="흔들린 컷만 보정합니다 (자이로가 있으면 Gyroflow, 없으면 vidstab)"><input type="checkbox" checked={stab} onChange={(e) => { setStab(e.target.checked); setEdited(true); }} />손떨림</label>
+        <label className="check"><input type="checkbox" checked={subs} onChange={(e) => { setSubs(e.target.checked); setEdited(true); }} />자막</label>
       </footer>
       </>}
       {menu && (
