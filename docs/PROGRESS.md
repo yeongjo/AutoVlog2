@@ -430,6 +430,7 @@ Flutter → Tauri(React+TS 화면, Rust 처리) 이전 끝. 새 앱은 `app/`에
 - **캐시**: 끝난 프록시·분석은 남아 다음에 쓴다. 멈춘 분석·장면 점수를 "0점"으로 저장하지 않고, 반쯤 쓴 `.part.mp4`·`.wav`·`.srt`는 지운다. 같은 영상을 바로 다시 열면 앞 작업이 사라질 때까지 기다린다(`claim`). 사진 점수는 멈춰도 전에 매긴 것을 잃지 않는다.
 - **세션**: 폴더를 다 읽은 뒤부터 자동 저장한다. 그래서 처음 여는 폴더를 멈추면 흔적이 없고, `처음부터 다시 분석`을 멈추면 이전 편집이 그대로다. 묶자마자 멈춘 묶음은 풀린다(편집이 있는 묶음과 같은 날 묶음은 그대로).
 - 검사(깨지면 실패): `stop-reading.browser.mjs`(모든 길의 뒤로·Esc, 늦은 결과·오류·진행률, 세션 보존, 묶음 되돌리기, 일괄 편집), `stopping_a_job_kills_its_processes_and_starts_no_more`, `a_stopped_analysis_leaves_no_false_cache`, `a_stopped_scan_keeps_the_scores_it_had`, `a_set_is_kept_renamed_and_changes_folders`(풀기).
+- 돌린 것: `cargo test` 101개 통과(선택 11개 제외), `npm test` 35개, `npm run build`, `npm run test:ui`의 세 화면 검사.
 - 화면: `docs/screens/reading-light.png`, `reading-dark.png`, `analyzing-light.png`, `analyzing-dark.png`.
 - 한계: 숨은 Edge와 만든 영상으로 확인했고 실제 앱 창으로는 보지 않았다. 앱 안에서 도는 사진 한 장의 점수 계산은 그 장이 끝나야 멈춘다. 분석이 끝나기 전에 앱을 끄면 그사이 고친 컷은 저장되지 않는다(분석 캐시는 남는다). 분석 중 보이는 타임라인 띠 그림을 만드는 짧은 ffmpeg는 멈추지 않고 끝까지 돈다.
 
